@@ -6,10 +6,11 @@ Last updated: 2026-12-24
 
 - Repository scaffold, bootstrap script and design documents
 - M1: UEFI loader, kernel entry, serial log, framebuffer console, disk image builder, QEMU test runner
+- M2: GDT, TSS, IDT and exception reports, frame allocator, the kernel's own page tables, CPU protections, heap, guarded kernel stacks, guest tests with expected faults
 
 ## In progress
 
-- Nothing. M2 is next.
+- Nothing. M3 is next.
 
 ## Blocked
 
@@ -17,21 +18,26 @@ Last updated: 2026-12-24
 
 ## Not started
 
-- M2 to M10
+- M3 to M10
 
 ## Known issues
 
 | Issue | Fix by |
 |---|---|
-| The direct map gives kernel text and rodata a writable alias | M2, with a test that writes to text through the direct map |
-| The direct map covers holes and device memory as write-back, which conflicts with the uncached framebuffer mapping on machines with RAM above it | M2, map RAM regions only |
-| The firmware GDT and IDT stay loaded until the kernel replaces them | M2, before any frame is allocated |
-| A panic while the log lock is held reaches serial only, so a machine without a UART shows nothing | M2 |
-| Killing `xtask` with a signal leaves its QEMU process running | M2 |
+| Every exception stops the kernel | M4, which kills the user process that caused it instead |
+| The loader's page tables stay marked as loader memory and are never reused | Not planned. They take well under 1 MiB |
+| Page tables that become empty when a stack is unmapped are kept for the next one | Not planned. Their number is bounded by the stack range |
+| Heap allocation time grows with the number of free blocks, and the heap never shrinks | M9, if the measured load needs it |
 | `make run` discards guest disk writes | M6 |
 | `crates/diskimage` handles 512-byte sectors only | M10 |
 
-M1 is untested on physical hardware, with a framebuffer above 4 GiB, and with RGB pixel order or padded stride in a real boot.
+Unverified:
+
+- Nothing has run on physical hardware. That includes the PIC delays and a CPU without SMEP, SMAP or UMIP, which was only emulated.
+- A framebuffer above 4 GiB, and RGB pixel order or padded stride in a real boot.
+- A panic in the middle of drawing to the screen. The test covers a panic while the log lock is held.
+- A second fault during a report. It halted as intended in a manual run, but no test repeats that.
+- The error paths of `memory::init` in a boot. The checks on the memory map are unit tested.
 
 ## Decisions
 
@@ -43,3 +49,12 @@ M1 is untested on physical hardware, with a framebuffer above 4 GiB, and with RG
 | 2026-12-24 | Monolithic kernel | Fewer IPC paths to build and test before drivers work |
 | 2026-12-24 | QEMU runs under TCG | The host is arm64, so x86_64 guests have no hardware acceleration. Test time limits allow for this |
 | 2026-12-24 | Work lands on `m<N>/<item>` branches, then fast-forwards to `main` after review | Keeps `main` buildable |
+| 2026-12-24 | Guest tests exist only in a kernel built with the `guest-tests` feature, and QEMU's fw_cfg names the one to run | The released kernel has no code that could trigger a fault, so nothing can select one by accident. `make test` checks that it lacks the fw_cfg name |
+| 2026-12-24 | A fault case accepts one exact exception, error code and address, and any other failure line fails it | Ignoring `[panic]` lines would hide a different fault, or a fault that didn't happen |
+| 2026-12-24 | Frames with kernel text or rodata stay in the direct map, read-only | All RAM keeps one address, and a write through the alias is reported as a protection fault |
+| 2026-12-24 | ACPI memory is read-only in the direct map, and reserved memory isn't mapped | The kernel only parses the tables. Reserved ranges can be device memory |
+| 2026-12-24 | Frames below 1 MiB are never handed out | Firmware on real machines is known to write there |
+| 2026-12-24 | Frame bitmap instead of a buddy allocator | Drivers need contiguous runs only at setup, so the simpler structure is enough |
+| 2026-12-24 | First-fit heap over an address-sorted free list | Neighbouring blocks merge without extra metadata |
+| 2026-12-24 | Page faults run on their own stack, besides double faults and NMI | A stack overflow is then reported as the page fault it is, with the address |
+| 2026-12-24 | `xtask test` runs QEMU under a supervisor process, and `xtask run` replaces itself with QEMU | SIGKILL can't be caught, so another process has to notice that `xtask` is gone |

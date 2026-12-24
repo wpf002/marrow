@@ -28,7 +28,9 @@ cd marrow
 | `make build` | Compile the loader and the kernel in release mode |
 | `make iso` | Build, then write the disk image `build/marrow.img` |
 | `make run` | Build the image and boot it in a QEMU window with the serial console on stdio |
-| `make test` | Run the host unit tests, then boot the image in headless QEMU and check serial output and screen |
+| `make test` | Run the host unit tests, then boot the released and the guest test image in headless QEMU and check serial output and screen |
+| `make guest-test-iso` | Build the kernel with its built-in tests and write `build/marrow-guest-tests.img` |
+| `make check-released-kernel` | Check that the released kernel contains no guest tests |
 | `make check` | Check formatting and lints |
 | `make clean` | Remove build output |
 | `make help` | List the targets |
