@@ -43,9 +43,10 @@ mod kernel_memory {
 
     /// Replaces the loader's page tables and makes frames, heap and kernel stacks available.
     ///
-    /// The firmware's descriptor tables may lie in memory that this hands out, so the kernel must
-    /// have loaded its own before.
-    pub fn init(handoff: &Handoff) -> Result<(), MemoryError> {
+    /// # Safety
+    /// The kernel must have loaded its own descriptor tables, because the firmware's may lie in
+    /// memory that this hands out. `handoff` must describe the running machine.
+    pub unsafe fn init(handoff: &Handoff) -> Result<(), MemoryError> {
         let mut current = ADDRESS_SPACE.lock();
         if current.is_some() {
             return Err(MemoryError::AlreadyInitialized);
@@ -55,8 +56,8 @@ mod kernel_memory {
         info!("protections: {protections}");
         let memory_map = MemoryMap::new(handoff.regions, handoff.info.direct_map_size)?;
         // SAFETY: `current` is empty, so the loader's tables are still in use and nothing has
-        // been allocated from the map, and `boot::run` calls this once the CPU no longer needs
-        // the firmware's memory. `handoff` passed the checks in `handoff::read`.
+        // been allocated from the map, and the caller guarantees that the CPU no longer
+        // needs the firmware's memory. `handoff` passed the checks in `handoff::read`.
         let mut address_space = unsafe { AddressSpace::build(handoff.info, memory_map) }?;
         // SAFETY: `build` mapped the kernel image, the boot stack this runs on, the framebuffer
         // and the boot information where the loader had them.

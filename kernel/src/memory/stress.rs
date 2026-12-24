@@ -45,6 +45,10 @@ pub enum StressFailure {
     StackContents(u64),
     StackMapping(u64),
     StackSlotNotReused(u64),
+    /// A write to a reused address didn't reach the new frame.
+    StaleTranslation(u64),
+    /// The check for stale translations needs a new frame behind the same address.
+    FrameNotReplaced(u64),
 }
 
 impl fmt::Display for StressFailure {
@@ -84,6 +88,12 @@ impl fmt::Display for StressFailure {
             }
             Self::StackSlotNotReused(address) => {
                 write!(formatter, "the freed stack slot at {address:#x} was not reused")
+            }
+            Self::StaleTranslation(address) => {
+                write!(formatter, "a write to {address:#x} went to the frame it had before")
+            }
+            Self::FrameNotReplaced(address) => {
+                write!(formatter, "{address:#x} got the same frame again")
             }
         }
     }
@@ -328,6 +338,8 @@ fn stress_stacks() -> Result<(), StressFailure> {
     {
         return Err(StressFailure::StackSlotNotReused(*guard_page));
     }
+    refuse_stale_translation()?;
+    expect_free_frames(before)?;
     info!("stress: {} guarded stacks written, verified and freed", PAGE_COUNTS.len());
     Ok(())
 }
@@ -358,6 +370,40 @@ fn use_stacks(page_counts: &[u64]) -> Result<Vec<u64>, StressFailure> {
         Some(top) => Err(StressFailure::StackMapping(*top)),
         None => Ok(guard_pages),
     }
+}
+
+/// Uses an address, unmaps it and maps it to another frame. If the CPU kept the old translation,
+/// the second write misses the new frame.
+fn refuse_stale_translation() -> Result<(), StressFailure> {
+    let (old_address, old_frame) = write_to_new_stack()?;
+    // The freed frame is the first in line, so holding it gives the next stack another one.
+    let held = allocate_frame().ok_or(StressFailure::OutOfFrames)?;
+    let result = write_to_new_stack();
+    // SAFETY: the frame was allocated above and never used.
+    unsafe { free_frame(held) };
+    let (address, frame) = result?;
+    if address != old_address {
+        return Err(StressFailure::StackSlotNotReused(old_address));
+    }
+    if frame == old_frame { Err(StressFailure::FrameNotReplaced(address)) } else { Ok(()) }
+}
+
+/// Writes one word to a new stack and checks through the direct map that it reached the stack's
+/// frame. Returns the word's virtual and physical address after freeing the stack.
+fn write_to_new_stack() -> Result<(u64, u64), StressFailure> {
+    let stack = KernelStack::allocate(1)?;
+    let address = stack.guard_page() + PAGE_SIZE;
+    let physical = translate(address).ok_or(StressFailure::StackMapping(address))?;
+    let word = with_exposed_provenance_mut::<u64>(address as usize);
+    let alias = with_exposed_provenance_mut::<u64>(direct_map_address(physical) as usize);
+    // SAFETY: both addresses are mapped, aligned and lead to a frame that only this stack owns,
+    // and nothing runs on the stack.
+    let is_intact = unsafe {
+        alias.write_volatile(0);
+        word.write_volatile(address);
+        alias.read_volatile() == address
+    };
+    if is_intact { Ok((address, physical)) } else { Err(StressFailure::StaleTranslation(address)) }
 }
 
 fn check_stack_mapping(stack: &KernelStack, page_count: u64) -> Result<(), StressFailure> {

@@ -36,7 +36,7 @@ Unverified:
 - Nothing has run on physical hardware. That includes the PIC delays and a CPU without SMEP, SMAP or UMIP, which was only emulated.
 - A framebuffer above 4 GiB, and RGB pixel order or padded stride in a real boot.
 - A panic in the middle of drawing to the screen. The test covers a panic while the log lock is held.
-- A second fault during a report. It halted as intended in a manual run, but no test repeats that.
+- A third fault, during the report of a second. It should halt without output.
 - The error paths of `memory::init` in a boot. The checks on the memory map are unit tested.
 
 ## Decisions

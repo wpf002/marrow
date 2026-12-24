@@ -71,6 +71,26 @@ fn recurse(depth: u64) -> u64 {
     deeper + black_box(frame)[0]
 }
 
+/// Panics with too little stack left to report it, so the report itself overflows the stack.
+pub fn panic_without_stack(name: &str) {
+    /// Enough for `report_panic` to start, too little for formatting. In the current build, that
+    /// holds from 224 to at least 416 bytes. Outside that range the test fails.
+    const REMAINING_BYTES: u64 = 320;
+    announce(name, layout::KERNEL_STACKS_BASE);
+    // SAFETY: the new stack pointer is aligned and inside the boot stack. What that overwrites is
+    // never used again, because `panic_at_stack_end` doesn't return.
+    unsafe {
+        asm!("mov rsp, {stack}", "call {function}",
+            stack = in(reg) layout::BOOT_STACK_BOTTOM + REMAINING_BYTES,
+            function = sym panic_at_stack_end,
+            options(noreturn));
+    }
+}
+
+extern "sysv64" fn panic_at_stack_end() -> ! {
+    panic!("no stack left")
+}
+
 pub fn fault_without_handler(name: &str) {
     announce(name, UNMAPPED_ADDRESS);
     arch::shorten_interrupt_table();

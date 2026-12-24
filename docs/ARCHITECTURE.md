@@ -47,7 +47,7 @@ Dependencies run downward: `syscall` uses `process`, `fs` and `net`; those use `
 
 Double fault, NMI and page fault handlers run on separate IST stacks, so a kernel stack overflow hits its guard page and is reported. These stacks start in the kernel image, because exceptions are handled before memory can be allocated, and move to guarded stacks once it can.
 
-An exception report gives the vector, error code, CR2, CR3 and all registers. Panics use the same path: serial first, then the screen, then the line `[panic] halted` on serial. It waits for no lock. If the interrupted code held the log lock, the report clears the screen and uses a console of its own.
+An exception report gives the vector, error code, CR2, CR3 and all registers. Panics use the same path: serial first, then the screen, then the line `[panic] halted` on serial. It waits for no lock. If the interrupted code held the log lock, the report clears the screen and uses a console of its own. A fault during a report, such as a panic with no stack left for formatting, is reported on serial only and ends with `[panic] halted while reporting`.
 
 The legacy PIC is remapped and masked. Timer ticks come from the local APIC, calibrated at boot.
 

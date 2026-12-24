@@ -9,7 +9,7 @@ use crate::sync::SpinLock;
 use bootinfo::FramebufferInfo;
 use core::fmt::{self, Write};
 use core::panic::PanicInfo;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicU32, Ordering};
 
 #[derive(Clone, Copy)]
 pub enum Level {
@@ -85,7 +85,8 @@ static SCREEN_CELLS: SpinLock<CellBuffer> = SpinLock::new([0; MAX_COLUMNS * MAX_
 /// What a panic needs to draw on the screen while the interrupted code holds [`OUTPUTS`].
 static SCREEN_INFO: SpinLock<Option<FramebufferInfo>> = SpinLock::new(None);
 static PANIC_CELLS: SpinLock<CellBuffer> = SpinLock::new([0; MAX_COLUMNS * MAX_ROWS]);
-static PANICKING: AtomicBool = AtomicBool::new(false);
+/// How many fatal errors have been reported or are being reported.
+static REPORT_COUNT: AtomicU32 = AtomicU32::new(0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AttachError {
@@ -162,16 +163,22 @@ pub fn report_exception(exception: &Exception) -> ! {
     report(format_args!("{exception}"))
 }
 
-/// Reports a fatal error and stops the CPU. A second one while the first is being reported stops
-/// the CPU at once, which leaves out the closing line.
+/// Reports a fatal error and stops the CPU. A second one while the first is being reported, such
+/// as a stack overflow in the formatting code, goes to serial only. A third stops the CPU at once.
 ///
 /// The interrupted code may hold any lock and will never release it, so this waits for none and
 /// uses a UART handle of its own.
 fn report(message: fmt::Arguments) -> ! {
     arch::disable_interrupts();
-    if PANICKING.swap(true, Ordering::Relaxed) {
-        arch::halt_forever();
+    match REPORT_COUNT.fetch_add(1, Ordering::Relaxed) {
+        0 => report_everywhere(message),
+        1 => report_nested(message),
+        _ => {}
     }
+    arch::halt_forever()
+}
+
+fn report_everywhere(message: fmt::Arguments) {
     let mut serial = Uart::new(Com1).ok();
     if let Some(serial) = &mut serial {
         write_report(serial, message);
@@ -180,7 +187,14 @@ fn report(message: fmt::Arguments) -> ! {
     if let Some(serial) = &mut serial {
         write_line(serial, "", format_args!("[panic] halted"));
     }
-    arch::halt_forever()
+}
+
+/// Leaves out the screen, because drawing may be what failed.
+fn report_nested(message: fmt::Arguments) {
+    if let Ok(mut serial) = Uart::new(Com1) {
+        write_report(&mut serial, message);
+        write_line(&mut serial, "", format_args!("[panic] halted while reporting"));
+    }
 }
 
 fn report_on_screen(message: fmt::Arguments) {

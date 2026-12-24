@@ -9,6 +9,8 @@ use crate::serial;
 
 pub const PANIC_PREFIX: &str = "[panic] ";
 pub const LAST_LINE: &str = "[panic] halted";
+/// Ends the report of a fault that struck while another one was being reported.
+pub const NESTED_LAST_LINE: &str = "[panic] halted while reporting";
 pub const TEST_PASSED_PREFIX: &str = "[info] test passed";
 const KERNEL_START_PREFIX: &str = "[info] MarrowOS ";
 const TARGET_PREFIX: &str = "[test] ";
@@ -30,6 +32,9 @@ pub enum ExpectedFault {
         description: &'static [&'static str],
         target: Option<Target>,
     },
+    /// An exception that strikes before the report of an earlier fault has any output. It is
+    /// reported on serial only.
+    ExceptionWhileReporting { description: &'static [&'static str], target: Target },
     /// A Rust panic with this message.
     Panic { message: &'static str },
 }
@@ -51,7 +56,7 @@ pub enum Hit {
 }
 
 /// Passes only if the expected fault is the first failure of the only boot, its report is complete
-/// and the last thing on serial, and the screen shows it as well.
+/// and the last thing on serial, and the screen shows it as well if it should.
 pub fn check(expected: &ExpectedFault, evidence: &Evidence) -> Result<(), String> {
     let lines = &evidence.serial;
     let count = |prefix: &str| lines.iter().filter(|line| line.starts_with(prefix)).count();
@@ -69,10 +74,14 @@ pub fn check(expected: &ExpectedFault, evidence: &Evidence) -> Result<(), String
 
     match expected {
         ExpectedFault::Exception { description, target } => {
-            let registers = parse_exception(&report, description)?;
+            let registers = parse_exception(&report, description, LAST_LINE)?;
             if let Some(target) = target {
                 check_target(target, announced_target(before)?, &registers)?;
             }
+        }
+        ExpectedFault::ExceptionWhileReporting { description, target } => {
+            let registers = parse_exception(&report, description, NESTED_LAST_LINE)?;
+            return check_target(target, announced_target(before)?, &registers);
         }
         ExpectedFault::Panic { message } => check_panic(&report, message)?,
     }
@@ -83,6 +92,7 @@ pub fn check(expected: &ExpectedFault, evidence: &Evidence) -> Result<(), String
 fn parse_exception<'a>(
     report: &[&'a str],
     description: &[&str],
+    last_line: &str,
 ) -> Result<Vec<(&'a str, u64)>, String> {
     let mut lines = report.iter();
     for expected in description {
@@ -95,7 +105,7 @@ fn parse_exception<'a>(
             .ok_or_else(|| format!("{line:?} does not list the registers {names:?}"))?;
         registers.extend(values);
     }
-    expect_end(lines)?;
+    expect_end(lines, last_line)?;
     Ok(registers)
 }
 
@@ -108,7 +118,7 @@ fn check_panic(report: &[&str], message: &str) -> Result<(), String> {
     if !location.is_some_and(is_source_location) {
         return Err(format!("the guest reported {first:?}, not a panic with {message:?}"));
     }
-    expect_end(rest.iter())
+    expect_end(rest.iter(), LAST_LINE)
 }
 
 /// Accepts `file:line:column`.
@@ -120,8 +130,11 @@ fn is_source_location(text: &str) -> bool {
         && parts.next().is_some_and(|file| file.ends_with(".rs"))
 }
 
-fn expect_end<'a>(mut rest: impl Iterator<Item = &'a &'a str>) -> Result<(), String> {
-    expect_line(rest.next(), LAST_LINE)?;
+fn expect_end<'a>(
+    mut rest: impl Iterator<Item = &'a &'a str>,
+    last_line: &str,
+) -> Result<(), String> {
+    expect_line(rest.next(), last_line)?;
     match rest.next() {
         Some(line) => Err(format!("{line:?} follows the end of the report")),
         None => Ok(()),
@@ -389,6 +402,32 @@ mod tests {
         screen.remove(4);
         let error = check(&expected(Hit::Exact), &Evidence { serial, screen }).unwrap_err();
         assert_eq!(error, "the screen does not show the whole report");
+    }
+
+    #[test]
+    fn a_nested_exception_needs_its_own_end_line_and_no_screen() {
+        let nested = ExpectedFault::ExceptionWhileReporting {
+            description: DESCRIPTION,
+            target: Target { range: RANGE, hit: Hit::SamePage },
+        };
+        let judge_serial = |serial: Vec<String>, expected: &ExpectedFault| {
+            check(expected, &Evidence { serial, screen: Vec::new() })
+        };
+        let mut serial = passing_serial();
+        let error = judge_serial(serial.clone(), &nested).unwrap_err();
+        assert!(error.contains("not \"[panic] halted while reporting\""), "{error}");
+
+        *serial.last_mut().unwrap() = NESTED_LAST_LINE.to_owned();
+        assert_eq!(judge_serial(serial.clone(), &nested), Ok(()));
+        assert!(judge_serial(serial.clone(), &expected(Hit::SamePage)).is_err());
+
+        serial[CR2_LINE] = cr2_line(TARGET + PAGE_SIZE, TARGET);
+        let error = judge_serial(serial.clone(), &nested).unwrap_err();
+        assert!(error.starts_with("cr2 is"), "{error}");
+
+        serial.insert(REPORT_START, "[panic] kernel/src/a.rs:12:5: first".to_owned());
+        let error = judge_serial(serial, &nested).unwrap_err();
+        assert!(error.contains("a.rs:12:5"), "{error}");
     }
 
     #[test]

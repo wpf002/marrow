@@ -19,7 +19,8 @@ pub unsafe fn run(boot_info: *const BootInfo) -> ! {
     let serial = log::attach_serial();
     info!("MarrowOS {VERSION}");
 
-    // SAFETY: the caller guarantees the direct map, and nothing writes to loader memory.
+    // SAFETY: the caller guarantees the direct map, and nothing writes to the memory that
+    // holds the boot information.
     let handoff = match unsafe { handoff::read(boot_info) } {
         Ok(handoff) => handoff,
         Err(error) => {
@@ -46,7 +47,10 @@ pub unsafe fn run(boot_info: *const BootInfo) -> ! {
         address => info!("ACPI root pointer at {address:#x}"),
     }
 
-    if let Err(error) = memory::init(&handoff).and_then(|()| guard_exception_stacks()) {
+    // SAFETY: `arch::init` loaded the kernel's descriptor tables, and the loader made `handoff`
+    // for this boot.
+    let memory = unsafe { memory::init(&handoff) };
+    if let Err(error) = memory.and_then(|()| guard_exception_stacks()) {
         error!("can't set up memory: {error}");
         arch::halt_forever();
     }

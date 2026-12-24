@@ -1,9 +1,11 @@
 //! Tests that inspect the running kernel and return.
 
+use crate::arch::mmu;
 use crate::memory::{self, stress};
 use crate::{arch, error};
 use bootinfo::layout;
 use core::arch::asm;
+use core::ptr::with_exposed_provenance;
 
 /// Checks what `arch::init` left in the segment registers and the legacy interrupt controllers.
 pub fn cpu_tables() -> bool {
@@ -61,6 +63,23 @@ pub fn exception_stacks() -> bool {
         }
     }
     all_hold
+}
+
+/// Checks that the root table in use maps nothing in the user half.
+pub fn lower_half() -> bool {
+    const LOWER_HALF_ENTRIES: usize = 256;
+    let root = memory::direct_map_address(mmu::page_table_root());
+    let entries = with_exposed_provenance::<u64>(root as usize);
+    for index in 0..LOWER_HALF_ENTRIES {
+        // SAFETY: a root table is a whole frame of 512 entries, and the direct map has every frame
+        // that holds page tables. Only `memory` changes them, and it isn't running.
+        let entry = unsafe { entries.add(index).read_volatile() };
+        if entry != 0 {
+            error!("lower-half: root entry {index} is {entry:#x}");
+            return false;
+        }
+    }
+    true
 }
 
 pub fn memory_stress() -> bool {

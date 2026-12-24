@@ -145,7 +145,9 @@ fn progress(lines: &[String], expectation: &Expectation) -> Progress {
             Some(failure) if !failure.starts_with(fault::PANIC_PREFIX) => {
                 Progress::Failed(failure.to_owned())
             }
-            Some(_) if has_line(fault::LAST_LINE) => Progress::Done,
+            Some(_) if has_line(fault::LAST_LINE) || has_line(fault::NESTED_LAST_LINE) => {
+                Progress::Done
+            }
             Some(_) => Progress::Reporting,
             None => match lines.iter().find(|line| line.starts_with(fault::TEST_PASSED_PREFIX)) {
                 Some(line) => Progress::Failed(line.clone()),

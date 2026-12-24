@@ -56,6 +56,7 @@ pub const ALL: &[TestCase] = &[
         "[info] test passed: exception-stacks",
         DEFAULT_MEMORY,
     ),
+    check_case("lower-half", "lower-half", "[info] test passed: lower-half", DEFAULT_MEMORY),
     check_case("memory-stress", "memory-stress", MEMORY_STRESS_PASSED, DEFAULT_MEMORY),
     check_case("memory-stress-6g", "memory-stress", MEMORY_STRESS_PASSED, LARGE_MEMORY),
     fault_case(
@@ -106,6 +107,16 @@ pub const ALL: &[TestCase] = &[
                 "page fault: write to an unmapped page",
             ],
             target: Some(Target { range: KERNEL_STACKS, hit: Hit::SamePage }),
+        },
+    ),
+    fault_case(
+        "panic-without-stack",
+        ExpectedFault::ExceptionWhileReporting {
+            description: &[
+                "exception 14 (page fault), error code 0x2",
+                "page fault: write to an unmapped page",
+            ],
+            target: Target { range: KERNEL_STACKS, hit: Hit::SamePage },
         },
     ),
     fault_case(
