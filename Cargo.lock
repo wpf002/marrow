@@ -9,3 +9,15 @@ version = "0.1.0"
 [[package]]
 name = "diskimage"
 version = "0.1.0"
+
+[[package]]
+name = "font"
+version = "0.1.0"
+
+[[package]]
+name = "xtask"
+version = "0.1.0"
+dependencies = [
+ "diskimage",
+ "font",
+]
