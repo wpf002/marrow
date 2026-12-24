@@ -25,8 +25,45 @@ cd marrow
 
 | Command | Action |
 |---|---|
-| `make run` | Boot in QEMU with the serial console on stdio |
+| `make build` | Compile the loader and the kernel in release mode |
+| `make iso` | Build, then write the disk image `build/marrow.img` |
+| `make run` | Build the image and boot it in a QEMU window with the serial console on stdio |
+| `make test` | Run the host unit tests, then boot the image in headless QEMU and check serial output and screen |
+| `make check` | Check formatting and lints |
 | `make clean` | Remove build output |
+| `make help` | List the targets |
+
+`make iso` writes a raw GPT disk image, not an ISO 9660 file. The image holds one FAT32 EFI system partition.
+
+`make test` leaves the serial log and the screenshot of each QEMU test in `build/test/<case>/`.
+
+The QEMU commands use the UEFI firmware from Homebrew's QEMU. Set `MARROW_FIRMWARE` to the path of another x86_64 firmware image to use that instead.
+
+## Writing a USB Stick
+
+These steps are for macOS. **Writing the image erases everything on the target disk. A wrong disk number destroys another disk's data.**
+
+1. Run `make iso`.
+2. Run `diskutil list` before and after plugging in the stick. The entry that appears, marked `external, physical`, is the stick. Note its number. Below, replace `N` in `diskN` and `rdiskN` with it.
+3. Unmount the stick:
+
+   ```bash
+   diskutil unmountDisk /dev/diskN
+   ```
+
+4. Check the number against `diskutil list` again, then write the image:
+
+   ```bash
+   sudo dd if=build/marrow.img of=/dev/rdiskN bs=1m
+   ```
+
+5. Eject the stick:
+
+   ```bash
+   diskutil eject /dev/diskN
+   ```
+
+Boot from the stick through the computer's UEFI boot menu with Secure Boot turned off. The loader is not signed.
 
 ## Layout
 
