@@ -2,6 +2,7 @@
 
 mod args;
 mod cases;
+mod evidence;
 mod fault;
 mod harness;
 mod image;

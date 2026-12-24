@@ -5,8 +5,9 @@ use std::time::Duration;
 
 use bootinfo::layout;
 
+use crate::evidence::Evidence;
 use crate::fault::{ExpectedFault, Hit, Target};
-use crate::harness::{Evidence, Expectation, TestCase};
+use crate::harness::{Expectation, TestCase};
 
 const BOOT_COMPLETE: &str = "[info] boot complete";
 const LOADER_PREFIX: &str = "[loader] ";

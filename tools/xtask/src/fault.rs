@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use bootinfo::layout::PAGE_SIZE;
 
-use crate::harness::Evidence;
+use crate::evidence::Evidence;
 use crate::serial;
 
 pub const PANIC_PREFIX: &str = "[panic] ";

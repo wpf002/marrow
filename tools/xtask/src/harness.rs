@@ -6,6 +6,7 @@ use std::path::{self, Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::evidence::Evidence;
 use crate::fault::{self, ExpectedFault};
 use crate::qemu::{self, Machine, Setup};
 use crate::{ppm, screen, serial};
@@ -45,12 +46,6 @@ pub enum Expectation {
     Completion { line: &'static str, check: fn(&Evidence) -> Result<(), String> },
     /// The kernel reports exactly this fault and stops.
     Fault(ExpectedFault),
-}
-
-/// What a booted machine left behind.
-pub struct Evidence {
-    pub serial: Vec<String>,
-    pub screen: Vec<String>,
 }
 
 /// Runs every case, also after a failure, and fails if any of them did.
