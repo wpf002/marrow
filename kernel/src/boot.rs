@@ -50,6 +50,11 @@ pub unsafe fn run(boot_info: *const BootInfo) -> ! {
         error!("can't set up memory: {error}");
         arch::halt_forever();
     }
+    #[cfg(feature = "guest-tests")]
+    match memory::stress::run() {
+        Ok(()) => info!("memory stress passed"),
+        Err(failure) => error!("memory stress failed: {failure}"),
+    }
 
     log::write_to_screen(format_args!("Boot Complete"));
     log::write_to_serial(Level::Info, format_args!("boot complete"));

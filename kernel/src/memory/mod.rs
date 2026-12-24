@@ -19,6 +19,8 @@ mod address_space;
 pub mod global_heap;
 #[cfg(target_os = "none")]
 pub mod stack;
+#[cfg(all(target_os = "none", feature = "guest-tests"))]
+pub mod stress;
 
 pub use error::MemoryError;
 
