@@ -13,3 +13,8 @@ font = { path = "../crates/font" }
 
 [build-dependencies]
 bootinfo = { path = "../crates/bootinfo" }
+
+[features]
+# Runs the self test named by QEMU's fw_cfg instead of finishing the boot. Never set for a release
+# image; see docs/ARCHITECTURE.md.
+guest-tests = []
