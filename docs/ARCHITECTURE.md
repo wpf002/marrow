@@ -64,7 +64,7 @@ The compositor is a user process that owns the framebuffer. Clients draw into sh
 
 ## Testing
 
-A host tool in `tools/` boots a disk image in headless QEMU with a time limit. The guest reports through the serial log and the `isa-debug-exit` device. A test passes only if the guest exits with the success code and the expected log lines are present. A timeout, triple fault or panic is a failure.
+A host tool, `tools/xtask`, boots a fresh copy of the disk image in headless QEMU with a time limit. It waits for a completion line on the serial log, captures the screen over QMP, and decodes the text by matching glyph cells. A test passes only if the expected serial and screen lines are present. A timeout, an early exit, or an error or panic line from the loader or kernel is a failure.
 
 Logic that doesn't touch hardware lives in `no_std` crates and is unit tested on the host.
 

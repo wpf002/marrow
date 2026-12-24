@@ -5,7 +5,12 @@
 //! - interrupts are disabled and the direction flag is clear
 //! - `EFER.NXE` and `CR0.WP` are set
 //! - CR3 holds page tables built by the loader, with the kernel image, its stack, the direct map
-//!   and the framebuffer mapped W^X at the addresses in [`layout`]
+//!   and the framebuffer mapped at the addresses in [`layout`], none of them both writable and
+//!   executable
+//! - the direct map covers every address below `direct_map_size`, including holes, device memory
+//!   and a writable alias of the kernel image, until the kernel builds its own tables
+//! - the firmware's GDT and IDT are still loaded but unmapped, and may lie in usable memory, so
+//!   the kernel must load its own before it allocates frames. Any earlier exception triple-faults
 //! - the loader's own code may still be identity mapped in the lower half
 //! - `BootInfo` and the region array are reached through the direct map and lie in memory
 //!   reported as [`RegionKind::Loader`]

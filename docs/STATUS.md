@@ -5,10 +5,11 @@ Last updated: 2026-12-24
 ## Done
 
 - Repository scaffold, bootstrap script and design documents
+- M1: UEFI loader, kernel entry, serial log, framebuffer console, disk image builder, QEMU test runner
 
 ## In progress
 
-- M1: boot, serial logging, framebuffer text
+- Nothing. M2 is next.
 
 ## Blocked
 
@@ -17,6 +18,20 @@ Last updated: 2026-12-24
 ## Not started
 
 - M2 to M10
+
+## Known issues
+
+| Issue | Fix by |
+|---|---|
+| The direct map gives kernel text and rodata a writable alias | M2, with a test that writes to text through the direct map |
+| The direct map covers holes and device memory as write-back, which conflicts with the uncached framebuffer mapping on machines with RAM above it | M2, map RAM regions only |
+| The firmware GDT and IDT stay loaded until the kernel replaces them | M2, before any frame is allocated |
+| A panic while the log lock is held reaches serial only, so a machine without a UART shows nothing | M2 |
+| Killing `xtask` with a signal leaves its QEMU process running | M2 |
+| `make run` discards guest disk writes | M6 |
+| `crates/diskimage` handles 512-byte sectors only | M10 |
+
+M1 is untested on physical hardware, with a framebuffer above 4 GiB, and with RGB pixel order or padded stride in a real boot.
 
 ## Decisions
 

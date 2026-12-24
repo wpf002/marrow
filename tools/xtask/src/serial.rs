@@ -1,7 +1,7 @@
 //! Interprets the raw serial log, which also carries the firmware's terminal output.
 
 const ESCAPE: char = '\u{1b}';
-const FAILURE_PREFIXES: [&str; 2] = ["[panic]", "[error]"];
+const FAILURE_PREFIXES: [&str; 4] = ["[panic]", "[error]", "[loader] error:", "[loader] panic:"];
 
 /// Splits the log into lines without terminal escape sequences and carriage returns. A last line
 /// that is still being written is included.
@@ -66,5 +66,13 @@ mod tests {
         assert_eq!(first_failure(&log), Some("[panic] at main.rs:1"));
         assert_eq!(first_failure(&log[..1]), None);
         assert_eq!(first_failure(&log[2..]), Some("[error] later"));
+    }
+
+    #[test]
+    fn a_loader_failure_counts_even_if_a_later_attempt_boots() {
+        for failure in ["[loader] error: no display", "[loader] panic: at main.rs:1"] {
+            let raw = format!("[loader] start\n{failure}\n[loader] start\n[info] boot complete\n");
+            assert_eq!(first_failure(&lines(raw.as_bytes())), Some(failure));
+        }
     }
 }
