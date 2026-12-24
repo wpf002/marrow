@@ -1,0 +1,78 @@
+# Architecture
+
+This describes the intended design. [STATUS.md](STATUS.md) says which parts exist.
+
+## Boot
+
+1. UEFI firmware starts `\EFI\BOOT\BOOTX64.EFI`, built from `boot/` for `x86_64-unknown-uefi`.
+2. The loader reads `\marrow\kernel.elf` from the partition it was started from and validates the ELF headers.
+3. It selects a GOP framebuffer mode and records the framebuffer address, stride and pixel format.
+4. It builds new page tables, exits boot services, collects the final memory map, loads CR3 and jumps to the kernel.
+5. The kernel receives a pointer to `BootInfo`, a `#[repr(C)]` struct defined in `crates/bootinfo`. A magic value and version are checked before any other field is read.
+
+## Virtual memory
+
+| Range | Use | Flags |
+|---|---|---|
+| `0x0000_0000_0000_0000` to `0x0000_7fff_ffff_ffff` | User space, one address space per process | Per segment, never W+X |
+| `0xffff_8000_0000_0000` upward | Direct map of physical memory | RW, NX |
+| `0xffff_c000_0000_0000` upward | Kernel heap | RW, NX |
+| `0xffff_d000_0000_0000` upward | Kernel stacks, each with an unmapped guard page below it | RW, NX |
+| `0xffff_e000_0000_0000` upward | Device MMIO | RW, NX, uncached |
+| `0xffff_ffff_8000_0000` upward | Kernel image | Text RX, rodata R, data RW+NX |
+
+- Page 0 is never mapped.
+- `EFER.NXE` and `CR0.WP` are always on. SMEP, SMAP and UMIP are enabled when CPUID reports them.
+- Kernel mappings live in the upper half of every address space without the user bit.
+
+## Kernel
+
+A monolithic kernel. Drivers run in ring 0. It uses one CPU; other cores stay parked.
+
+| Module | Responsibility |
+|---|---|
+| `arch` | GDT, TSS, IDT, exception entry, port I/O, CPU features |
+| `memory` | Physical frame allocator, page tables, heap |
+| `task` | Threads, context switch, preemptive scheduler, wait queues |
+| `process` | Address spaces, ELF loading, handles |
+| `syscall` | Entry path, argument validation, dispatch |
+| `drivers` | PCI, storage, network, input, framebuffer |
+| `fs` | VFS and MarrowFS |
+| `net` | ARP, IPv4, ICMP, UDP, TCP, DHCP, DNS |
+
+Dependencies run downward: `syscall` uses `process`, `fs` and `net`; those use `task`, `memory` and `drivers`; `arch` depends on none of them.
+
+### Interrupts
+
+Double fault, NMI and page fault handlers run on separate IST stacks, so a kernel stack overflow hits its guard page and is reported on serial. The legacy PIC is remapped and masked. Timer ticks come from the local APIC, calibrated at boot.
+
+### System calls
+
+User code enters through `SYSCALL`. The number is in `rax`, arguments in `rdi`, `rsi`, `rdx`, `r10`, `r8`, `r9`, and the result in `rax`. Negative results are error codes.
+
+Every user pointer and length is checked for overflow, for lying in the user range, and for mapped pages with the needed permission. Data is copied through one pair of functions, `copy_from_user` and `copy_to_user`. No other code dereferences a user address.
+
+### Storage
+
+MarrowFS is a block filesystem with 4 KiB blocks, a superblock, allocation bitmaps, inodes with extents, and a metadata journal replayed at mount. Disks use GPT.
+
+## Userland
+
+Programs are static ELF files linked against a small runtime in `user/`. PID 1 is `init`, which starts the login screen, or a shell on the serial console in tests.
+
+The compositor is a user process that owns the framebuffer. Clients draw into shared-memory surfaces and exchange events with it over IPC channels.
+
+## Testing
+
+A host tool in `tools/` boots a disk image in headless QEMU with a time limit. The guest reports through the serial log and the `isa-debug-exit` device. A test passes only if the guest exits with the success code and the expected log lines are present. A timeout, triple fault or panic is a failure.
+
+Logic that doesn't touch hardware lives in `no_std` crates and is unit tested on the host.
+
+## Third-party crates
+
+| Crate | Used by | Purpose |
+|---|---|---|
+| `uefi` | `boot/` | UEFI protocol bindings |
+| `acpi` | `kernel/` | ACPI table parsing |
+
+No others are allowed, in host tools as well.
