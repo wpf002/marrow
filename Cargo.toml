@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/bootinfo", "crates/font"]
+members = ["crates/bootinfo", "crates/font", "kernel"]
 
 [workspace.package]
 version = "0.1.0"

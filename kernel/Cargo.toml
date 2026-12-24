@@ -1,0 +1,15 @@
+[package]
+name = "kernel"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+bootinfo = { path = "../crates/bootinfo" }
+font = { path = "../crates/font" }
+
+[build-dependencies]
+bootinfo = { path = "../crates/bootinfo" }

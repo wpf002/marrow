@@ -1,0 +1,17 @@
+//! The MarrowOS kernel. Modules that touch hardware exist only on the kernel target; the rest
+//! also builds on the host, where it is unit tested.
+#![cfg_attr(not(test), no_std)]
+
+pub mod console;
+pub mod framebuffer;
+pub mod handoff;
+pub mod memory_summary;
+pub mod serial;
+pub mod sync;
+
+#[cfg(target_os = "none")]
+pub mod arch;
+#[cfg(target_os = "none")]
+pub mod boot;
+#[cfg(target_os = "none")]
+pub mod log;
