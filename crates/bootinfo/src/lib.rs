@@ -20,6 +20,9 @@
 pub mod layout {
     pub const PAGE_SIZE: u64 = 4096;
     pub const DIRECT_MAP_BASE: u64 = 0xffff_8000_0000_0000;
+    pub const KERNEL_HEAP_BASE: u64 = 0xffff_c000_0000_0000;
+    /// Bytes of physical memory that fit between the direct map's base and the heap.
+    pub const DIRECT_MAP_CAPACITY: u64 = KERNEL_HEAP_BASE - DIRECT_MAP_BASE;
     pub const KERNEL_STACKS_BASE: u64 = 0xffff_d000_0000_0000;
     /// The page at `KERNEL_STACKS_BASE` is the boot stack's unmapped guard page.
     pub const BOOT_STACK_BOTTOM: u64 = KERNEL_STACKS_BASE + PAGE_SIZE;

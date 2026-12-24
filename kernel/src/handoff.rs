@@ -3,10 +3,6 @@
 use bootinfo::{BootInfo, BootInfoError, MemoryRegion, layout};
 use core::fmt;
 
-/// The next range in the address space plan, the kernel heap, starts here.
-const DIRECT_MAP_END: u64 = 0xffff_c000_0000_0000;
-const DIRECT_MAP_CAPACITY: u64 = DIRECT_MAP_END - layout::DIRECT_MAP_BASE;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HandoffError {
     NullPointer,
@@ -50,7 +46,8 @@ impl fmt::Display for HandoffError {
     }
 }
 
-/// The boot information after all checks.
+/// The boot information after all checks. Only [`read`] creates one, and `memory::init` relies on
+/// that.
 pub struct Handoff {
     pub info: &'static BootInfo,
     pub regions: &'static [MemoryRegion],
@@ -84,12 +81,12 @@ fn check_address(address: u64) -> Result<(), HandoffError> {
     if !address.is_multiple_of(align_of::<BootInfo>() as u64) {
         return Err(HandoffError::MisalignedPointer(address));
     }
-    check_inside_direct_map(address, DIRECT_MAP_CAPACITY)
+    check_inside_direct_map(address, layout::DIRECT_MAP_CAPACITY)
 }
 
 fn check_contents(address: u64, info: &BootInfo) -> Result<(), HandoffError> {
     info.validate().map_err(HandoffError::Contents)?;
-    if info.direct_map_size > DIRECT_MAP_CAPACITY {
+    if info.direct_map_size > layout::DIRECT_MAP_CAPACITY {
         return Err(HandoffError::DirectMapSize(info.direct_map_size));
     }
     check_inside_direct_map(address, info.direct_map_size)?;
@@ -144,7 +141,7 @@ mod tests {
 
     #[test]
     fn pointers_are_checked_before_use() {
-        let last = DIRECT_MAP_END - size_of::<BootInfo>() as u64;
+        let last = layout::KERNEL_HEAP_BASE - size_of::<BootInfo>() as u64;
         assert_eq!(check_address(ADDRESS), Ok(()));
         assert_eq!(check_address(last), Ok(()));
         assert_eq!(check_address(0), Err(HandoffError::NullPointer));
@@ -169,7 +166,7 @@ mod tests {
 
     #[test]
     fn the_direct_map_must_fit_its_range_and_hold_the_boot_info() {
-        let too_big = DIRECT_MAP_CAPACITY + 1;
+        let too_big = layout::DIRECT_MAP_CAPACITY + 1;
         let info = BootInfo { direct_map_size: too_big, ..valid() };
         assert_eq!(check_contents(ADDRESS, &info), Err(HandoffError::DirectMapSize(too_big)));
 

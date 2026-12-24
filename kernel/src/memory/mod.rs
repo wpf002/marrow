@@ -1,0 +1,116 @@
+//! Physical frames, the kernel's address space, its heap and its stacks.
+//!
+//! The heap and stacks take [`ADDRESS_SPACE`]'s lock to map pages. Code that holds that lock must
+//! therefore never allocate on the heap.
+
+pub mod direct_map;
+pub mod error;
+pub mod frames;
+pub mod heap;
+pub mod memory_map;
+pub mod stack_slots;
+
+#[cfg(any(test, feature = "guest-tests"))]
+pub mod random;
+
+#[cfg(target_os = "none")]
+mod address_space;
+#[cfg(target_os = "none")]
+pub mod global_heap;
+#[cfg(target_os = "none")]
+pub mod stack;
+#[cfg(all(target_os = "none", feature = "guest-tests"))]
+pub mod stress;
+
+pub use error::MemoryError;
+
+#[cfg(target_os = "none")]
+pub use kernel_memory::*;
+
+#[cfg(target_os = "none")]
+mod kernel_memory {
+    use super::MemoryError;
+    use super::address_space::AddressSpace;
+    use super::memory_map::MemoryMap;
+    use crate::arch::mmu::{self, MissingProtection};
+    use crate::handoff::Handoff;
+    use crate::info;
+    use crate::sync::SpinLock;
+    use bootinfo::layout::{DIRECT_MAP_BASE, DIRECT_MAP_CAPACITY};
+
+    /// `None` until [`init`] has switched to the kernel's own page tables.
+    static ADDRESS_SPACE: SpinLock<Option<AddressSpace>> = SpinLock::new(None);
+
+    /// Replaces the loader's page tables and makes frames, heap and kernel stacks available.
+    ///
+    /// The firmware's descriptor tables may lie in memory that this hands out, so the kernel must
+    /// have loaded its own before.
+    pub fn init(handoff: &Handoff) -> Result<(), MemoryError> {
+        let mut current = ADDRESS_SPACE.lock();
+        if current.is_some() {
+            return Err(MemoryError::AlreadyInitialized);
+        }
+        let protections = mmu::enable_protections()
+            .map_err(|MissingProtection(name)| MemoryError::Protection(name))?;
+        info!("protections: {protections}");
+        let memory_map = MemoryMap::new(handoff.regions, handoff.info.direct_map_size)?;
+        // SAFETY: `current` is empty, so the loader's tables are still in use and nothing has
+        // been allocated from the map, and `boot::run` calls this once the CPU no longer needs
+        // the firmware's memory. `handoff` passed the checks in `handoff::read`.
+        let mut address_space = unsafe { AddressSpace::build(handoff.info, memory_map) }?;
+        // SAFETY: `build` mapped the kernel image, the boot stack this runs on, the framebuffer
+        // and the boot information where the loader had them.
+        unsafe { mmu::load_page_table_root(address_space.root()) };
+        let frames = address_space.frames();
+        info!("frames: {} usable, {} free", frames.usable_count(), frames.free_count());
+        *current = Some(address_space);
+        Ok(())
+    }
+
+    pub(super) fn with_address_space<Value>(
+        action: impl FnOnce(&mut AddressSpace) -> Result<Value, MemoryError>,
+    ) -> Result<Value, MemoryError> {
+        ADDRESS_SPACE.lock().as_mut().map_or(Err(MemoryError::NotInitialized), action)
+    }
+
+    /// The physical address behind a kernel address. `None` if it is unmapped or [`init`] hasn't
+    /// run.
+    pub fn translate(virtual_address: u64) -> Option<u64> {
+        ADDRESS_SPACE.lock().as_ref()?.translate(virtual_address)
+    }
+
+    /// Where the direct map has `physical`, if that is RAM.
+    pub fn direct_map_address(physical: u64) -> u64 {
+        assert!(physical < DIRECT_MAP_CAPACITY, "{physical:#x} is past the direct map's range");
+        DIRECT_MAP_BASE + physical
+    }
+
+    /// Returns the physical address of a free frame with arbitrary contents.
+    pub fn allocate_frame() -> Option<u64> {
+        ADDRESS_SPACE.lock().as_mut()?.frames().allocate()
+    }
+
+    /// Returns the start of `frame_count` neighbouring frames, aligned to `alignment` bytes, which
+    /// must be a power of two. Each frame is freed on its own.
+    pub fn allocate_contiguous(frame_count: u64, alignment: u64) -> Option<u64> {
+        ADDRESS_SPACE.lock().as_mut()?.frames().allocate_contiguous(frame_count, alignment)
+    }
+
+    /// Panics if the frame isn't allocated.
+    ///
+    /// # Safety
+    /// The frame must come from [`allocate_frame`] or [`allocate_contiguous`], and nothing may use
+    /// it any more, devices included.
+    pub unsafe fn free_frame(physical: u64) {
+        ADDRESS_SPACE
+            .lock()
+            .as_mut()
+            .expect("frames exist only once memory is set up")
+            .frames()
+            .free(physical);
+    }
+
+    pub fn free_frame_count() -> u64 {
+        ADDRESS_SPACE.lock().as_mut().map_or(0, |space| space.frames().free_count())
+    }
+}

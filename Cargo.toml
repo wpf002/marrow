@@ -5,6 +5,7 @@ members = [
     "crates/bootinfo",
     "crates/diskimage",
     "crates/font",
+    "crates/paging",
     "kernel",
     "tools/xtask",
 ]

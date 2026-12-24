@@ -10,6 +10,8 @@ mod cpu;
 #[cfg(target_os = "none")]
 mod entry;
 #[cfg(target_os = "none")]
+pub mod mmu;
+#[cfg(target_os = "none")]
 mod pic;
 #[cfg(target_os = "none")]
 mod tables;
@@ -18,10 +20,10 @@ mod tables;
 pub use cpu::{disable_interrupts, halt_forever, read_port, write_port};
 #[cfg(all(target_os = "none", feature = "guest-tests"))]
 pub use cpu::{raise_nmi, write_port_u16};
-#[cfg(all(target_os = "none", feature = "guest-tests"))]
-pub use tables::shorten_interrupt_table;
 #[cfg(target_os = "none")]
-pub use tables::{ExceptionStackTops, set_exception_stacks};
+pub use tables::{EXCEPTION_STACK_SIZE, ExceptionStackTops, set_exception_stacks};
+#[cfg(all(target_os = "none", feature = "guest-tests"))]
+pub use tables::{exception_stack_tops, shorten_interrupt_table};
 
 /// Replaces the firmware's segment and interrupt tables with the kernel's and silences the legacy
 /// interrupt controller. From here on every exception is reported.

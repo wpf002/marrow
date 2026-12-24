@@ -10,6 +10,7 @@ workspace = true
 [dependencies]
 bootinfo = { path = "../crates/bootinfo" }
 font = { path = "../crates/font" }
+paging = { path = "../crates/paging" }
 
 [build-dependencies]
 bootinfo = { path = "../crates/bootinfo" }

@@ -1,15 +1,13 @@
 //! Lists the mappings that make up the address space the kernel starts in.
 
 use crate::elf::KernelImage;
-use crate::paging::{Caching, LARGE_PAGE_SIZE, Mapping, PageSize, Permissions};
 use alloc::vec::Vec;
 use bootinfo::layout::{
-    BOOT_STACK_BOTTOM, BOOT_STACK_SIZE, DIRECT_MAP_BASE, FRAMEBUFFER_BASE, PAGE_SIZE,
+    BOOT_STACK_BOTTOM, BOOT_STACK_SIZE, DIRECT_MAP_BASE, DIRECT_MAP_CAPACITY, FRAMEBUFFER_BASE,
+    PAGE_SIZE,
 };
 use core::ops::Range;
-
-/// The kernel heap starts this far above the direct map; see docs/ARCHITECTURE.md.
-const DIRECT_MAP_LIMIT: u64 = 64 << 40;
+use paging::{Caching, LARGE_PAGE_SIZE, Mapping, PageSize, Permissions};
 
 /// Physical locations of everything the kernel needs mapped.
 pub struct PhysicalLayout {
@@ -24,7 +22,7 @@ pub struct PhysicalLayout {
 /// Size of the direct map, or `None` if there is no memory or more than its range can hold.
 pub fn direct_map_size(memory_end: u64) -> Option<u64> {
     let size = memory_end.checked_next_multiple_of(LARGE_PAGE_SIZE)?;
-    (size > 0 && size <= DIRECT_MAP_LIMIT).then_some(size)
+    (size > 0 && size <= DIRECT_MAP_CAPACITY).then_some(size)
 }
 
 /// Virtual address of the framebuffer's first byte. Its page starts at `FRAMEBUFFER_BASE`.
@@ -110,8 +108,8 @@ mod tests {
     fn direct_map_covers_memory_in_large_pages() {
         assert_eq!(direct_map_size(0x1ff0_1000), Some(0x2000_0000));
         assert_eq!(direct_map_size(LARGE_PAGE_SIZE), Some(LARGE_PAGE_SIZE));
-        assert_eq!(direct_map_size(DIRECT_MAP_LIMIT), Some(DIRECT_MAP_LIMIT));
-        assert_eq!(direct_map_size(DIRECT_MAP_LIMIT + 1), None);
+        assert_eq!(direct_map_size(DIRECT_MAP_CAPACITY), Some(DIRECT_MAP_CAPACITY));
+        assert_eq!(direct_map_size(DIRECT_MAP_CAPACITY + 1), None);
         assert_eq!(direct_map_size(0), None);
         assert_eq!(direct_map_size(u64::MAX), None);
     }

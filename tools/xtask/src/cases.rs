@@ -22,10 +22,16 @@ const MEMORY_LINE_UNIT: &str = " MiB usable";
 const LARGE_MACHINE_USABLE_MIB: u64 = 5 * 1024;
 
 const DEFAULT_MEMORY: &str = "512M";
+/// Enough that the firmware puts RAM above the device memory below 4 GiB.
+const LARGE_MEMORY: &str = "6G";
+const MEMORY_STRESS_PASSED: &str = "[info] test passed: memory-stress";
+/// The machine has every optional protection, so the kernel must turn on all of them.
+const ALL_PROTECTIONS: &str = "[info] protections: WP NXE SMEP SMAP UMIP";
 /// The guest is emulated instruction by instruction on hosts that are not x86.
 const TIME_LIMIT: Duration = Duration::from_secs(180);
 
 const KERNEL_STACKS: Range<u64> = layout::KERNEL_STACKS_BASE..layout::FRAMEBUFFER_BASE;
+const DIRECT_MAP: Range<u64> = layout::DIRECT_MAP_BASE..layout::KERNEL_HEAP_BASE;
 const KERNEL_IMAGE: Range<u64> = layout::KERNEL_IMAGE_BASE..u64::MAX;
 
 pub const ALL: &[TestCase] = &[
@@ -39,21 +45,19 @@ pub const ALL: &[TestCase] = &[
     TestCase {
         name: "boot-6g",
         guest_test: None,
-        memory: "6G",
+        memory: LARGE_MEMORY,
         time_limit: TIME_LIMIT,
         expectation: Expectation::Completion { line: BOOT_COMPLETE, check: check_large_boot },
     },
-    TestCase {
-        name: "cpu-tables",
-        guest_test: Some("cpu-tables"),
-        memory: DEFAULT_MEMORY,
-        time_limit: TIME_LIMIT,
-        expectation: Expectation::Completion {
-            line: "[info] test passed: cpu-tables",
-            // The harness has already refused any error line.
-            check: |_| Ok(()),
-        },
-    },
+    check_case("cpu-tables", "cpu-tables", "[info] test passed: cpu-tables", DEFAULT_MEMORY),
+    check_case(
+        "exception-stacks",
+        "exception-stacks",
+        "[info] test passed: exception-stacks",
+        DEFAULT_MEMORY,
+    ),
+    check_case("memory-stress", "memory-stress", MEMORY_STRESS_PASSED, DEFAULT_MEMORY),
+    check_case("memory-stress-6g", "memory-stress", MEMORY_STRESS_PASSED, LARGE_MEMORY),
     fault_case(
         "page-fault",
         ExpectedFault::Exception {
@@ -72,6 +76,16 @@ pub const ALL: &[TestCase] = &[
                 "page fault: write to a protected page",
             ],
             target: Some(Target { range: KERNEL_IMAGE, hit: Hit::Exact }),
+        },
+    ),
+    fault_case(
+        "text-alias-write",
+        ExpectedFault::Exception {
+            description: &[
+                "exception 14 (page fault), error code 0x3",
+                "page fault: write to a protected page",
+            ],
+            target: Some(Target { range: DIRECT_MAP, hit: Hit::Exact }),
         },
     ),
     fault_case(
@@ -112,6 +126,23 @@ pub const ALL: &[TestCase] = &[
     fault_case("panic-locked", ExpectedFault::Panic { message: "the outputs are locked" }),
 ];
 
+/// A case whose guest test logs `passed` at the end.
+const fn check_case(
+    name: &'static str,
+    guest_test: &'static str,
+    passed: &'static str,
+    memory: &'static str,
+) -> TestCase {
+    TestCase {
+        name,
+        guest_test: Some(guest_test),
+        memory,
+        time_limit: TIME_LIMIT,
+        // The harness has already refused any error line.
+        expectation: Expectation::Completion { line: passed, check: |_| Ok(()) },
+    }
+}
+
 /// A case that runs the guest test of the same name.
 const fn fault_case(name: &'static str, expected: ExpectedFault) -> TestCase {
     TestCase {
@@ -145,6 +176,9 @@ fn check_boot(evidence: &Evidence) -> Result<(), String> {
             return Err(format!("no serial line starts with {prefix:?}"));
         }
     }
+    if !evidence.serial.iter().any(|line| line == ALL_PROTECTIONS) {
+        return Err(format!("no serial line is {ALL_PROTECTIONS:?}"));
+    }
     let last_line = evidence.serial.iter().rfind(|line| !line.is_empty());
     if last_line.is_none_or(|line| line != BOOT_COMPLETE) {
         return Err(format!("the last serial line is {last_line:?}, not {BOOT_COMPLETE:?}"));
@@ -168,8 +202,13 @@ mod tests {
         Evidence { serial: owned(serial), screen: owned(screen) }
     }
 
-    const SERIAL: [&str; 4] =
-        ["BdsDxe: starting", "[loader] start", "[info] kernel", "[info] boot complete"];
+    const SERIAL: [&str; 5] = [
+        "BdsDxe: starting",
+        "[loader] start",
+        "[info] kernel",
+        "[info] protections: WP NXE SMEP SMAP UMIP",
+        "[info] boot complete",
+    ];
 
     #[test]
     fn a_full_boot_passes() {
@@ -184,7 +223,8 @@ mod tests {
             |serial: &[&str], screen: &[&str]| check_boot(&evidence(serial, screen)).unwrap_err();
         assert!(error(&SERIAL[2..], &screen).contains("\"[loader] \""));
         assert!(error(&SERIAL[..2], &screen).contains("\"[info] \""));
-        assert!(error(&SERIAL[..3], &screen).contains("last serial line"));
+        assert!(error(&SERIAL[..3], &screen).contains("protections"));
+        assert!(error(&SERIAL[..4], &screen).contains("last serial line"));
         assert!(error(&SERIAL, &[]).contains("no text rows"));
         assert!(error(&SERIAL, &["MarrowOS 0.1", "Boot Complete"]).contains("screen line 1"));
         assert!(error(&SERIAL, &["MarrowOS 0.1.0", "Boot Complete."]).contains("after the first"));

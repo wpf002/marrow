@@ -4,7 +4,10 @@ use crate::handoff::{self, Handoff};
 use crate::log;
 #[cfg(not(feature = "guest-tests"))]
 use crate::log::Level;
+use crate::memory::stack::KernelStack;
+use crate::memory::{self, MemoryError};
 use crate::{arch, error, info, memory_summary};
+use bootinfo::layout::PAGE_SIZE;
 use bootinfo::{BootInfo, FramebufferInfo, MemoryRegion};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -17,13 +20,14 @@ pub unsafe fn run(boot_info: *const BootInfo) -> ! {
     info!("MarrowOS {VERSION}");
 
     // SAFETY: the caller guarantees the direct map, and nothing writes to loader memory.
-    let Handoff { info, regions } = match unsafe { handoff::read(boot_info) } {
+    let handoff = match unsafe { handoff::read(boot_info) } {
         Ok(handoff) => handoff,
         Err(error) => {
             error!("invalid boot information: {error}");
             arch::halt_forever();
         }
     };
+    let Handoff { info, regions } = handoff;
 
     // SAFETY: the loader mapped the framebuffer at the address in `info`, which the handoff checks
     // placed in the MMIO range. Nothing else uses that memory.
@@ -42,7 +46,35 @@ pub unsafe fn run(boot_info: *const BootInfo) -> ! {
         address => info!("ACPI root pointer at {address:#x}"),
     }
 
+    if let Err(error) = memory::init(&handoff).and_then(|()| guard_exception_stacks()) {
+        error!("can't set up memory: {error}");
+        arch::halt_forever();
+    }
+
     finish()
+}
+
+/// Moves the exception stacks from the kernel image, where an overflow would run into other data,
+/// to stacks with guard pages.
+fn guard_exception_stacks() -> Result<(), MemoryError> {
+    const PAGE_COUNT: u64 = (arch::EXCEPTION_STACK_SIZE as u64).div_ceil(PAGE_SIZE);
+    let [double_fault, nmi, page_fault] = [
+        KernelStack::allocate(PAGE_COUNT)?,
+        KernelStack::allocate(PAGE_COUNT)?,
+        KernelStack::allocate(PAGE_COUNT)?,
+    ]
+    .map(|stack| {
+        let top = stack.top();
+        // The CPU uses the stack from now on, so it must never be unmapped.
+        core::mem::forget(stack);
+        top
+    });
+    // SAFETY: each address is the top of a new stack of the required size that stays mapped and
+    // is known only here.
+    unsafe {
+        arch::set_exception_stacks(&arch::ExceptionStackTops { double_fault, nmi, page_fault })
+    };
+    Ok(())
 }
 
 #[cfg(feature = "guest-tests")]

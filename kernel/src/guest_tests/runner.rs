@@ -22,8 +22,11 @@ enum Body {
 
 const TESTS: &[GuestTest] = &[
     GuestTest { name: "cpu-tables", body: Body::Check(checks::cpu_tables) },
+    GuestTest { name: "exception-stacks", body: Body::Check(checks::exception_stacks) },
+    GuestTest { name: "memory-stress", body: Body::Check(checks::memory_stress) },
     GuestTest { name: "page-fault", body: Body::Fault(faults::read_unmapped_page) },
     GuestTest { name: "text-write", body: Body::Fault(faults::write_to_text) },
+    GuestTest { name: "text-alias-write", body: Body::Fault(faults::write_to_text_alias) },
     GuestTest { name: "nx-execute", body: Body::Fault(faults::execute_data) },
     GuestTest { name: "stack-overflow", body: Body::Fault(faults::overflow_stack) },
     GuestTest { name: "double-fault", body: Body::Fault(faults::fault_without_handler) },

@@ -24,7 +24,8 @@ const DOUBLE_FAULT_STACK: u8 = 1;
 const NMI_STACK: u8 = 2;
 const PAGE_FAULT_STACK: u8 = 3;
 
-const EXCEPTION_STACK_SIZE: usize = 16 * 1024;
+/// What the report of an exception needs at least.
+pub const EXCEPTION_STACK_SIZE: usize = 16 * 1024;
 
 static GDT: [AtomicU64; GDT_SLOTS] = [const { AtomicU64::new(0) }; GDT_SLOTS];
 static IDT: [[AtomicU64; 2]; VECTOR_COUNT] =
@@ -73,6 +74,11 @@ impl TaskState {
     fn set_interrupt_stack(&self, number: u8, top: u64) {
         self.interrupt_stacks[usize::from(number) - 1].store(top, Ordering::Release);
     }
+
+    #[cfg(feature = "guest-tests")]
+    fn interrupt_stack(&self, number: u8) -> u64 {
+        self.interrupt_stacks[usize::from(number) - 1].load(Ordering::Acquire)
+    }
 }
 
 #[repr(C, align(16))]
@@ -103,12 +109,22 @@ pub struct ExceptionStackTops {
 /// stack is unusable.
 ///
 /// # Safety
-/// Each address must be the upper end of its own mapped, writable stack of at least 16 KiB that
+/// Each address must be the upper end of its own mapped, writable stack of at least
+/// [`EXCEPTION_STACK_SIZE`] bytes that
 /// nothing else uses for as long as it is set here.
 pub unsafe fn set_exception_stacks(tops: &ExceptionStackTops) {
     TASK_STATE.set_interrupt_stack(DOUBLE_FAULT_STACK, tops.double_fault);
     TASK_STATE.set_interrupt_stack(NMI_STACK, tops.nmi);
     TASK_STATE.set_interrupt_stack(PAGE_FAULT_STACK, tops.page_fault);
+}
+
+#[cfg(feature = "guest-tests")]
+pub fn exception_stack_tops() -> ExceptionStackTops {
+    ExceptionStackTops {
+        double_fault: TASK_STATE.interrupt_stack(DOUBLE_FAULT_STACK),
+        nmi: TASK_STATE.interrupt_stack(NMI_STACK),
+        page_fault: TASK_STATE.interrupt_stack(PAGE_FAULT_STACK),
+    }
 }
 
 /// The operand of `lgdt` and `lidt`.

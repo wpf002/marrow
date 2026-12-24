@@ -1,10 +1,10 @@
 //! Validates the kernel ELF file and describes the segments to load.
 
-use crate::paging::Permissions;
 use alloc::vec::Vec;
 use bootinfo::layout::{KERNEL_IMAGE_BASE, PAGE_SIZE};
 use core::fmt;
 use core::ops::Range;
+use paging::Permissions;
 
 /// The last page of the address space stays unused so that a segment's end never wraps to 0.
 const KERNEL_IMAGE_END: u64 = u64::MAX - PAGE_SIZE + 1;

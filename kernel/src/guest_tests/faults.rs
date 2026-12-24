@@ -1,7 +1,7 @@
 //! Each function here causes one fatal fault.
 
 use super::runner::announce;
-use crate::{arch, log};
+use crate::{arch, log, memory};
 use bootinfo::layout;
 use core::arch::asm;
 use core::hint::black_box;
@@ -20,7 +20,21 @@ pub fn read_unmapped_page(name: &str) {
 }
 
 pub fn write_to_text(name: &str) {
-    let target = write_to_text as fn(&str) as usize as u64;
+    rewrite_code_byte(name, text_address());
+}
+
+/// Writes to the same code through the direct map, whose entries have permissions of their own.
+pub fn write_to_text_alias(name: &str) {
+    let physical = memory::translate(text_address()).expect("the kernel runs from its text");
+    rewrite_code_byte(name, memory::direct_map_address(physical));
+}
+
+fn text_address() -> u64 {
+    write_to_text as fn(&str) as usize as u64
+}
+
+/// `target` must be the address of a byte of code.
+fn rewrite_code_byte(name: &str, target: u64) {
     announce(name, target);
     // SAFETY: this puts back the byte that is already there, so the code stays intact even if the
     // page is writable.
