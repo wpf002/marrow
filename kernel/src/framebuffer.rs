@@ -41,7 +41,7 @@ unsafe impl Send for Framebuffer {}
 impl Framebuffer {
     /// # Safety
     /// If `info` is consistent, `byte_length` bytes at its virtual address must stay mapped and
-    /// writable, and nothing else may access them, for as long as the framebuffer exists.
+    /// writable, and nothing else may access them, for as long as the framebuffer is in use.
     pub unsafe fn new(info: &FramebufferInfo) -> Result<Self, InvalidFramebuffer> {
         let pixels =
             NonNull::new(with_exposed_provenance_mut::<u32>(info.virtual_address as usize))

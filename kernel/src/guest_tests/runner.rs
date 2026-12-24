@@ -1,0 +1,84 @@
+//! Selects and runs one test.
+
+use super::{checks, faults, fw_cfg};
+use crate::log::{self, Level};
+use crate::{arch, error, info};
+
+/// The name is mirrored in `tools/xtask/src/qemu.rs`.
+const TEST_NAME_ITEM: &str = "opt/org.marrowos/test";
+const LONGEST_TEST_NAME: usize = 64;
+
+struct GuestTest {
+    name: &'static str,
+    body: Body,
+}
+
+enum Body {
+    /// Gets its own name and ends in a panic report. Returning is a failure.
+    Fault(fn(&str)),
+    /// Returns true if everything held. Otherwise it has logged the reason as an error.
+    Check(fn() -> bool),
+}
+
+const TESTS: &[GuestTest] = &[
+    GuestTest { name: "cpu-tables", body: Body::Check(checks::cpu_tables) },
+    GuestTest { name: "page-fault", body: Body::Fault(faults::read_unmapped_page) },
+    GuestTest { name: "text-write", body: Body::Fault(faults::write_to_text) },
+    GuestTest { name: "nx-execute", body: Body::Fault(faults::execute_data) },
+    GuestTest { name: "stack-overflow", body: Body::Fault(faults::overflow_stack) },
+    GuestTest { name: "double-fault", body: Body::Fault(faults::fault_without_handler) },
+    GuestTest { name: "nmi", body: Body::Fault(faults::raise_nmi) },
+    GuestTest { name: "panic-locked", body: Body::Fault(faults::panic_with_locked_outputs) },
+];
+
+/// Runs the test named by the host and stops the CPU.
+pub fn run() -> ! {
+    let mut buffer = [0; LONGEST_TEST_NAME];
+    match fw_cfg::read_text(&FwCfgPorts, TEST_NAME_ITEM, &mut buffer) {
+        Ok(name) => match TESTS.iter().find(|test| test.name == name) {
+            Some(test) => run_test(test),
+            None => error!("unknown guest test {name:?}"),
+        },
+        Err(error) => error!("no guest test selected: {error}"),
+    }
+    arch::halt_forever()
+}
+
+fn run_test(GuestTest { name, body }: &GuestTest) {
+    match body {
+        Body::Fault(trigger) => {
+            trigger(name);
+            error!("{name}: no fault");
+        }
+        Body::Check(check) => {
+            if check() {
+                info!("test passed: {name}");
+            }
+        }
+    }
+}
+
+/// Logs the address that a fault test is about to use, so that the host can compare it with the
+/// report.
+pub fn announce(name: &str, target: u64) {
+    log::write(Level::Test, format_args!("{name}: target {target:#018x}"));
+}
+
+struct FwCfgPorts;
+
+impl FwCfgPorts {
+    const SELECTOR: u16 = 0x510;
+    const DATA: u16 = 0x511;
+}
+
+impl fw_cfg::Registers for FwCfgPorts {
+    fn select(&self, item: u16) {
+        // SAFETY: only this type uses the device, and selecting an item doesn't access memory.
+        unsafe { arch::write_port_u16(Self::SELECTOR, item) }
+    }
+
+    fn read(&self) -> u8 {
+        // SAFETY: as for `select`.
+        unsafe { arch::read_port(Self::DATA) }
+    }
+}

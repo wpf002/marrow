@@ -1,8 +1,9 @@
 //! The boot sequence, from the loader's jump to the idle loop.
 
-use crate::framebuffer::Framebuffer;
 use crate::handoff::{self, Handoff};
-use crate::log::{self, Level};
+use crate::log;
+#[cfg(not(feature = "guest-tests"))]
+use crate::log::Level;
 use crate::{arch, error, info, memory_summary};
 use bootinfo::{BootInfo, FramebufferInfo, MemoryRegion};
 
@@ -11,6 +12,7 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// # Safety
 /// Must be called once, by the entry point, in the machine state described in [`bootinfo`].
 pub unsafe fn run(boot_info: *const BootInfo) -> ! {
+    arch::init();
     let serial = log::attach_serial();
     info!("MarrowOS {VERSION}");
 
@@ -24,14 +26,9 @@ pub unsafe fn run(boot_info: *const BootInfo) -> ! {
     };
 
     // SAFETY: the loader mapped the framebuffer at the address in `info`, which the handoff checks
-    // placed in the MMIO range. This is the only place that creates a `Framebuffer`.
-    match unsafe { Framebuffer::new(&info.framebuffer) } {
-        Ok(framebuffer) => {
-            if let Err(error) = log::attach_screen(framebuffer) {
-                error!("no screen output: {error:?}");
-            }
-        }
-        Err(error) => error!("no screen output: {error:?}"),
+    // placed in the MMIO range. Nothing else uses that memory.
+    if let Err(error) = unsafe { log::attach_screen(&info.framebuffer) } {
+        error!("no screen output: {error:?}");
     }
     log::write_to_screen(format_args!("MarrowOS {VERSION}"));
     if serial.is_err() {
@@ -45,6 +42,16 @@ pub unsafe fn run(boot_info: *const BootInfo) -> ! {
         address => info!("ACPI root pointer at {address:#x}"),
     }
 
+    finish()
+}
+
+#[cfg(feature = "guest-tests")]
+fn finish() -> ! {
+    crate::guest_tests::run()
+}
+
+#[cfg(not(feature = "guest-tests"))]
+fn finish() -> ! {
     log::write_to_screen(format_args!("Boot Complete"));
     log::write_to_serial(Level::Info, format_args!("boot complete"));
     arch::halt_forever()

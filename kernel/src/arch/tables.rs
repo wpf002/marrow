@@ -1,0 +1,220 @@
+//! The kernel's GDT, task state segment and IDT, and the stacks for exceptions that can't trust
+//! the current one.
+//!
+//! The tables consist of atomics because the CPU reads them, and marks the task state segment
+//! busy in the GDT, behind the compiler's back.
+
+use super::descriptors::{self, KERNEL_CODE, KERNEL_DATA};
+use super::entry::ENTRY_POINTS;
+use super::exception::{DOUBLE_FAULT, NMI, PAGE_FAULT, VECTOR_COUNT};
+use core::arch::asm;
+use core::cell::UnsafeCell;
+use core::mem::offset_of;
+use core::sync::atomic::{AtomicU64, Ordering};
+
+const NULL_SELECTOR: u16 = 0;
+const CODE_SELECTOR: u16 = 1 << 3;
+const DATA_SELECTOR: u16 = 2 << 3;
+const TASK_STATE_SELECTOR: u16 = 3 << 3;
+/// Null, code, data, and two slots for the task state segment.
+const GDT_SLOTS: usize = 5;
+
+/// Numbers in the interrupt stack table, which starts at 1.
+const DOUBLE_FAULT_STACK: u8 = 1;
+const NMI_STACK: u8 = 2;
+const PAGE_FAULT_STACK: u8 = 3;
+
+const EXCEPTION_STACK_SIZE: usize = 16 * 1024;
+
+static GDT: [AtomicU64; GDT_SLOTS] = [const { AtomicU64::new(0) }; GDT_SLOTS];
+static IDT: [[AtomicU64; 2]; VECTOR_COUNT] =
+    [const { [const { AtomicU64::new(0) }; 2] }; VECTOR_COUNT];
+static TASK_STATE: TaskState = TaskState::new();
+static DOUBLE_FAULT_MEMORY: ExceptionStack = ExceptionStack::new();
+static NMI_MEMORY: ExceptionStack = ExceptionStack::new();
+static PAGE_FAULT_MEMORY: ExceptionStack = ExceptionStack::new();
+
+/// The segment itself starts at `reserved_start`. Its 64-bit fields lie at offsets that are 4 more
+/// than a multiple of 8, so `padding` aligns them, which makes replacing a stack one atomic store.
+#[repr(C, align(8))]
+struct TaskState {
+    padding: u32,
+    reserved_start: u32,
+    privilege_stacks: [u64; 3],
+    reserved_middle: u64,
+    interrupt_stacks: [AtomicU64; 7],
+    reserved_end: [u16; 5],
+    /// Equal to the segment size, which means that there is no I/O permission map.
+    io_map_offset: u16,
+}
+
+const TASK_STATE_START: usize = offset_of!(TaskState, reserved_start);
+const TASK_STATE_SIZE: u16 = 104;
+
+const _: () = {
+    assert!(offset_of!(TaskState, privilege_stacks) - TASK_STATE_START == 4);
+    assert!(offset_of!(TaskState, interrupt_stacks) - TASK_STATE_START == 36);
+    assert!(offset_of!(TaskState, io_map_offset) - TASK_STATE_START == 102);
+};
+
+impl TaskState {
+    const fn new() -> Self {
+        Self {
+            padding: 0,
+            reserved_start: 0,
+            privilege_stacks: [0; 3],
+            reserved_middle: 0,
+            interrupt_stacks: [const { AtomicU64::new(0) }; 7],
+            reserved_end: [0; 5],
+            io_map_offset: TASK_STATE_SIZE,
+        }
+    }
+
+    fn set_interrupt_stack(&self, number: u8, top: u64) {
+        self.interrupt_stacks[usize::from(number) - 1].store(top, Ordering::Release);
+    }
+}
+
+#[repr(C, align(16))]
+struct ExceptionStack(UnsafeCell<[u8; EXCEPTION_STACK_SIZE]>);
+
+// SAFETY: Rust code only takes the address. The contents belong to the one exception handler that
+// runs on the stack.
+unsafe impl Sync for ExceptionStack {}
+
+impl ExceptionStack {
+    const fn new() -> Self {
+        Self(UnsafeCell::new([0; EXCEPTION_STACK_SIZE]))
+    }
+
+    fn top(&self) -> u64 {
+        address_of(self) + EXCEPTION_STACK_SIZE as u64
+    }
+}
+
+/// The addresses just above each stack.
+pub struct ExceptionStackTops {
+    pub double_fault: u64,
+    pub nmi: u64,
+    pub page_fault: u64,
+}
+
+/// Makes the CPU switch to these stacks on the three exceptions that may strike while the current
+/// stack is unusable.
+///
+/// # Safety
+/// Each address must be the upper end of its own mapped, writable stack of at least 16 KiB that
+/// nothing else uses for as long as it is set here.
+pub unsafe fn set_exception_stacks(tops: &ExceptionStackTops) {
+    TASK_STATE.set_interrupt_stack(DOUBLE_FAULT_STACK, tops.double_fault);
+    TASK_STATE.set_interrupt_stack(NMI_STACK, tops.nmi);
+    TASK_STATE.set_interrupt_stack(PAGE_FAULT_STACK, tops.page_fault);
+}
+
+/// The operand of `lgdt` and `lidt`.
+#[repr(C, packed)]
+struct TablePointer {
+    limit: u16,
+    base: u64,
+}
+
+impl TablePointer {
+    fn new<T>(entries: &'static [T]) -> Self {
+        Self { limit: (size_of_val(entries) - 1) as u16, base: address_of(entries) }
+    }
+}
+
+fn address_of<T: ?Sized>(value: &T) -> u64 {
+    (&raw const *value).expose_provenance() as u64
+}
+
+/// Fills all tables and makes the CPU use them.
+pub fn load() {
+    let tops = ExceptionStackTops {
+        double_fault: DOUBLE_FAULT_MEMORY.top(),
+        nmi: NMI_MEMORY.top(),
+        page_fault: PAGE_FAULT_MEMORY.top(),
+    };
+    // SAFETY: these are three separate statics in the kernel's writable data, used by nothing else.
+    unsafe { set_exception_stacks(&tops) };
+    fill_gdt();
+    fill_idt();
+    // SAFETY: the GDT is complete and static, so the selectors stay valid.
+    unsafe { load_segments(&TablePointer::new(&GDT)) };
+    // SAFETY: every gate leads to an entry point for its vector, through the code segment that is
+    // loaded now, and the table is static.
+    unsafe { load_idt(&TablePointer::new(&IDT)) };
+}
+
+fn fill_gdt() {
+    let task_state_base = address_of(&TASK_STATE) + TASK_STATE_START as u64;
+    let [low, high] = descriptors::task_state(task_state_base, TASK_STATE_SIZE);
+    let descriptors: [u64; GDT_SLOTS] = [0, KERNEL_CODE, KERNEL_DATA, low, high];
+    store_all(&GDT, &descriptors);
+}
+
+fn fill_idt() {
+    for (vector, (gate, entry_point)) in IDT.iter().zip(ENTRY_POINTS).enumerate() {
+        let stack = match vector {
+            DOUBLE_FAULT => DOUBLE_FAULT_STACK,
+            NMI => NMI_STACK,
+            PAGE_FAULT => PAGE_FAULT_STACK,
+            _ => 0,
+        };
+        let handler = entry_point as usize as u64;
+        store_all(gate, &descriptors::interrupt_gate(handler, CODE_SELECTOR, stack));
+    }
+}
+
+fn store_all(slots: &[AtomicU64], values: &[u64]) {
+    for (slot, &value) in slots.iter().zip(values) {
+        slot.store(value, Ordering::Release);
+    }
+}
+
+/// Loads the GDT, then every segment register and the task register from it.
+///
+/// # Safety
+/// `gdt` must describe a table that is never freed, with flat ring 0 segments at the code and data
+/// selectors and an available task state segment at its selector.
+unsafe fn load_segments(gdt: &TablePointer) {
+    // SAFETY: the caller vouches for the table. The far return only reloads CS and continues at
+    // the next line, and flat segments leave every address as it was.
+    unsafe {
+        asm!(
+            "lgdt [{gdt}]",
+            "push {code}",
+            "lea {next}, [rip + 2f]",
+            "push {next}",
+            "retfq",
+            "2:",
+            "mov ds, {data:x}",
+            "mov es, {data:x}",
+            "mov ss, {data:x}",
+            "mov fs, {null:x}",
+            "mov gs, {null:x}",
+            "ltr {task_state:x}",
+            gdt = in(reg) gdt,
+            code = const CODE_SELECTOR,
+            next = out(reg) _,
+            data = in(reg) DATA_SELECTOR,
+            null = in(reg) NULL_SELECTOR,
+            task_state = in(reg) TASK_STATE_SELECTOR,
+        );
+    }
+}
+
+/// # Safety
+/// `idt` must describe a table that is never freed and whose gates are valid.
+unsafe fn load_idt(idt: &TablePointer) {
+    // SAFETY: the caller vouches for the table.
+    unsafe { asm!("lidt [{}]", in(reg) idt, options(readonly, nostack, preserves_flags)) }
+}
+
+/// Ends the interrupt table after the double fault gate, so that the CPU can't deliver exceptions
+/// with a higher number and raises a double fault instead.
+#[cfg(feature = "guest-tests")]
+pub fn shorten_interrupt_table() {
+    // SAFETY: this is the start of the table that `load` filled.
+    unsafe { load_idt(&TablePointer::new(&IDT[..=DOUBLE_FAULT])) };
+}

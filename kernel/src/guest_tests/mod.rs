@@ -1,0 +1,13 @@
+//! Tests that run inside the booted kernel. `tools/xtask` picks one by name and judges the log.
+
+pub mod fw_cfg;
+
+#[cfg(target_os = "none")]
+mod checks;
+#[cfg(target_os = "none")]
+mod faults;
+#[cfg(target_os = "none")]
+mod runner;
+
+#[cfg(target_os = "none")]
+pub use runner::run;

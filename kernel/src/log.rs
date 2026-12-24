@@ -1,10 +1,12 @@
 //! Kernel log on the serial port and, once attached, the screen.
 
 use crate::arch;
+use crate::arch::exception::Exception;
 use crate::console::{CellBuffer, Console, MAX_COLUMNS, MAX_ROWS, ScreenTooSmall};
-use crate::framebuffer::Framebuffer;
+use crate::framebuffer::{Framebuffer, InvalidFramebuffer};
 use crate::serial::{Registers, Uart, UartAbsent};
 use crate::sync::SpinLock;
+use bootinfo::FramebufferInfo;
 use core::fmt::{self, Write};
 use core::panic::PanicInfo;
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -13,6 +15,8 @@ use core::sync::atomic::{AtomicBool, Ordering};
 pub enum Level {
     Info,
     Error,
+    #[cfg(feature = "guest-tests")]
+    Test,
 }
 
 impl Level {
@@ -20,6 +24,8 @@ impl Level {
         match self {
             Self::Info => "[info] ",
             Self::Error => "[error] ",
+            #[cfg(feature = "guest-tests")]
+            Self::Test => "[test] ",
         }
     }
 }
@@ -75,11 +81,16 @@ impl Write for Outputs {
 
 static OUTPUTS: SpinLock<Outputs> = SpinLock::new(Outputs { serial: None, screen: None });
 static SCREEN_CELLS: SpinLock<CellBuffer> = SpinLock::new([0; MAX_COLUMNS * MAX_ROWS]);
+
+/// What a panic needs to draw on the screen while the interrupted code holds [`OUTPUTS`].
+static SCREEN_INFO: SpinLock<Option<FramebufferInfo>> = SpinLock::new(None);
+static PANIC_CELLS: SpinLock<CellBuffer> = SpinLock::new([0; MAX_COLUMNS * MAX_ROWS]);
 static PANICKING: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AttachError {
     AlreadyAttached,
+    InvalidFramebuffer,
     ScreenTooSmall,
 }
 
@@ -90,8 +101,17 @@ pub fn attach_serial() -> Result<(), UartAbsent> {
 }
 
 /// Clears the screen and sends all later log lines to it as well.
-pub fn attach_screen(framebuffer: Framebuffer) -> Result<(), AttachError> {
+///
+/// # Safety
+/// If `info` is consistent, `byte_length` bytes at its virtual address must stay mapped and
+/// writable for good, and nothing outside this module may access them.
+pub unsafe fn attach_screen(info: &FramebufferInfo) -> Result<(), AttachError> {
+    // SAFETY: the caller vouches for the memory. The only other `Framebuffer` for it is made in
+    // `replacement_screen`, after the last use of this one.
+    let framebuffer = unsafe { Framebuffer::new(info) }
+        .map_err(|InvalidFramebuffer| AttachError::InvalidFramebuffer)?;
     let cells = SCREEN_CELLS.try_lock().ok_or(AttachError::AlreadyAttached)?.leak();
+    *SCREEN_INFO.lock() = Some(*info);
     let console =
         Console::new(framebuffer, cells).map_err(|ScreenTooSmall| AttachError::ScreenTooSmall)?;
     OUTPUTS.lock().screen = Some(console);
@@ -124,30 +144,68 @@ fn write_line(output: &mut impl Write, prefix: &str, message: fmt::Arguments) {
     }
 }
 
-/// Reports a panic and stops the CPU. The interrupted code may hold the output lock and will never
-/// release it, so this uses a UART handle of its own and skips the screen if the lock is taken.
+/// Runs `action` with the outputs locked, as code interrupted while it logs would leave them.
+#[cfg(feature = "guest-tests")]
+pub fn with_outputs_locked(action: fn()) {
+    let _outputs = OUTPUTS.lock();
+    action();
+}
+
 pub fn report_panic(info: &PanicInfo) -> ! {
+    match info.location() {
+        Some(location) => report(format_args!("[panic] {location}: {}", info.message())),
+        None => report(format_args!("[panic] {}", info.message())),
+    }
+}
+
+pub fn report_exception(exception: &Exception) -> ! {
+    report(format_args!("{exception}"))
+}
+
+/// Reports a fatal error and stops the CPU. A second one while the first is being reported stops
+/// the CPU at once, which leaves out the closing line.
+///
+/// The interrupted code may hold any lock and will never release it, so this waits for none and
+/// uses a UART handle of its own.
+fn report(message: fmt::Arguments) -> ! {
     arch::disable_interrupts();
     if PANICKING.swap(true, Ordering::Relaxed) {
         arch::halt_forever();
     }
-    if let Ok(mut serial) = Uart::new(Com1) {
-        write_panic(&mut serial, info);
+    let mut serial = Uart::new(Com1).ok();
+    if let Some(serial) = &mut serial {
+        write_report(serial, message);
     }
-    if let Some(mut outputs) = OUTPUTS.try_lock()
-        && let Some(screen) = &mut outputs.screen
-    {
-        write_panic(screen, info);
+    report_on_screen(message);
+    if let Some(serial) = &mut serial {
+        write_line(serial, "", format_args!("[panic] halted"));
     }
     arch::halt_forever()
 }
 
-/// Starts with a line break because the panic may have cut off another line.
-fn write_panic(output: &mut impl Write, info: &PanicInfo) {
-    match info.location() {
-        Some(location) => {
-            write_line(output, "\n[panic] ", format_args!("{location}: {}", info.message()));
-        }
-        None => write_line(output, "\n[panic] ", format_args!("{}", info.message())),
+fn report_on_screen(message: fmt::Arguments) {
+    if let Some(mut outputs) = OUTPUTS.try_lock()
+        && let Some(screen) = &mut outputs.screen
+    {
+        write_report(screen, message);
+    } else if let Some(mut screen) = replacement_screen() {
+        write_report(&mut screen, message);
     }
+}
+
+/// Clears the screen for a console that shares nothing with the one that the interrupted code may
+/// be in the middle of changing. Returns nothing if no usable screen was attached.
+fn replacement_screen() -> Option<Console<'static>> {
+    let info = (*SCREEN_INFO.try_lock()?)?;
+    let cells = PANIC_CELLS.try_lock()?.leak();
+    // SAFETY: the caller of `attach_screen` vouched for this memory. The `Framebuffer` made there
+    // holds a raw pointer and is never used again, because the code that has it was interrupted
+    // for good: only `report` calls this, and it doesn't return.
+    let framebuffer = unsafe { Framebuffer::new(&info) }.ok()?;
+    Console::new(framebuffer, cells).ok()
+}
+
+/// Starts with a line break because the interrupted code may have been writing another line.
+fn write_report(output: &mut impl Write, message: fmt::Arguments) {
+    write_line(output, "\n", message);
 }

@@ -1,44 +1,32 @@
-//! x86_64 instructions that have no Rust equivalent.
+//! What is specific to x86_64: segment and interrupt tables, exception entry, port I/O.
+//!
+//! Descriptor encodings and the exception report also build on the host, where they are tested.
 
-use core::arch::asm;
+pub mod descriptors;
+pub mod exception;
 
-/// Reads a byte from an I/O port.
-///
-/// # Safety
-/// Reading the port must have no side effect that breaks memory safety or another driver.
-pub unsafe fn read_port(port: u16) -> u8 {
-    let value: u8;
-    // SAFETY: `in` touches no memory, and the caller vouches for the device's reaction.
-    unsafe {
-        asm!("in al, dx", in("dx") port, out("al") value,
-            options(nomem, nostack, preserves_flags));
-    }
-    value
-}
+#[cfg(target_os = "none")]
+mod cpu;
+#[cfg(target_os = "none")]
+mod entry;
+#[cfg(target_os = "none")]
+mod pic;
+#[cfg(target_os = "none")]
+mod tables;
 
-/// Writes a byte to an I/O port.
-///
-/// # Safety
-/// Writing `value` to the port must not break memory safety or another driver.
-pub unsafe fn write_port(port: u16, value: u8) {
-    // SAFETY: `out` touches no memory itself, and the caller vouches for the device's reaction.
-    unsafe {
-        asm!("out dx, al", in("dx") port, in("al") value,
-            options(nomem, nostack, preserves_flags));
-    }
-}
+#[cfg(target_os = "none")]
+pub use cpu::{disable_interrupts, halt_forever, read_port, write_port};
+#[cfg(all(target_os = "none", feature = "guest-tests"))]
+pub use cpu::{raise_nmi, write_port_u16};
+#[cfg(all(target_os = "none", feature = "guest-tests"))]
+pub use tables::shorten_interrupt_table;
+#[cfg(target_os = "none")]
+pub use tables::{ExceptionStackTops, set_exception_stacks};
 
-pub fn disable_interrupts() {
-    // SAFETY: masking interrupts can't break memory safety. `nomem` is left out so that the
-    // compiler doesn't move memory accesses across it.
-    unsafe { asm!("cli", options(nostack)) }
-}
-
-/// Stops the CPU for good. An NMI wakes it, so it halts in a loop.
-pub fn halt_forever() -> ! {
-    disable_interrupts();
-    loop {
-        // SAFETY: `hlt` only waits for the next interrupt.
-        unsafe { asm!("hlt", options(nomem, nostack, preserves_flags)) }
-    }
+/// Replaces the firmware's segment and interrupt tables with the kernel's and silences the legacy
+/// interrupt controller. From here on every exception is reported.
+#[cfg(target_os = "none")]
+pub fn init() {
+    tables::load();
+    pic::remap_and_mask();
 }
