@@ -91,6 +91,8 @@ fn headless_qemu(setup: &Setup) -> Result<Command, String> {
     command.args(["-chardev", &format!("file,id=serial,path={}", option_value(setup.serial_log)?)]);
     command.args(["-serial", "chardev:serial"]);
     command.args(["-qmp", "stdio"]);
+    // The supervisor can't stop QEMU if both `xtask` processes are killed at once.
+    command.args(["-run-with", "exit-with-parent=on"]);
     if let Some(name) = setup.guest_test {
         command.args(["-fw_cfg", &format!("name={TEST_NAME_ITEM},string={name}")]);
     }
