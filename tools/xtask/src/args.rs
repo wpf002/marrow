@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::harness::TestOptions;
+use crate::supervisor;
 
 pub const USAGE: &str = "\
 Usage: cargo xtask <command>
@@ -11,8 +12,9 @@ Usage: cargo xtask <command>
       Write a bootable raw GPT disk image
   run --image <path>
       Boot the image in QEMU with serial on stdio, discarding disk writes
-  test --image <path> [--artifacts <directory>] [--time-limit <seconds>]
-      Boot the image headless and check the serial log and the screen
+  test --image <path> --guest-test-image <path> [--artifacts <directory>] [--time-limit <seconds>]
+      Boot the released image and the one with the guest tests headless, and check the serial log
+      and the screen
 
 MARROW_FIRMWARE overrides the path of the UEFI firmware given to QEMU.";
 
@@ -21,9 +23,20 @@ const DEFAULT_ARTIFACTS: &str = "build/test";
 #[derive(Debug, PartialEq, Eq)]
 pub enum Command {
     Help,
-    Image { loader: PathBuf, kernel: PathBuf, out: PathBuf },
-    Run { image: PathBuf },
+    Image {
+        loader: PathBuf,
+        kernel: PathBuf,
+        out: PathBuf,
+    },
+    Run {
+        image: PathBuf,
+    },
     Test(TestOptions),
+    /// Used by `xtask` to start itself, so it isn't in the usage text.
+    Supervise {
+        program: OsString,
+        arguments: Vec<OsString>,
+    },
 }
 
 pub fn parse(mut arguments: impl Iterator<Item = OsString>) -> Result<Command, String> {
@@ -45,10 +58,13 @@ pub fn parse(mut arguments: impl Iterator<Item = OsString>) -> Result<Command, S
             Ok(Command::Run { image: options.required("--image")?.into() })
         }
         Some("test") => {
-            let mut options =
-                Options::parse(arguments, &["--image", "--artifacts", "--time-limit"])?;
+            let mut options = Options::parse(
+                arguments,
+                &["--image", "--guest-test-image", "--artifacts", "--time-limit"],
+            )?;
             Ok(Command::Test(TestOptions {
                 image: options.required("--image")?.into(),
+                guest_test_image: options.required("--guest-test-image")?.into(),
                 artifacts: options
                     .take("--artifacts")
                     .unwrap_or_else(|| DEFAULT_ARTIFACTS.into())
@@ -58,6 +74,10 @@ pub fn parse(mut arguments: impl Iterator<Item = OsString>) -> Result<Command, S
                     .map(|value| parse_seconds(&value))
                     .transpose()?,
             }))
+        }
+        Some(supervisor::SUBCOMMAND) => {
+            let program = arguments.next().ok_or("no program to supervise")?;
+            Ok(Command::Supervise { program, arguments: arguments.collect() })
         }
         _ => Err(format!("unknown command {command:?}\n\n{USAGE}")),
     }
@@ -125,20 +145,43 @@ mod tests {
     #[test]
     fn test_options_have_defaults() {
         assert_eq!(
-            parse_words(&["test", "--image", "i"]),
+            parse_words(&["test", "--image", "i", "--guest-test-image", "g"]),
             Ok(Command::Test(TestOptions {
                 image: "i".into(),
+                guest_test_image: "g".into(),
                 artifacts: "build/test".into(),
                 time_limit: None
             }))
         );
         assert_eq!(
-            parse_words(&["test", "--image", "i", "--artifacts", "a", "--time-limit", "5"]),
+            parse_words(&[
+                "test",
+                "--time-limit",
+                "5",
+                "--artifacts",
+                "a",
+                "--guest-test-image",
+                "g",
+                "--image",
+                "i"
+            ]),
             Ok(Command::Test(TestOptions {
                 image: "i".into(),
+                guest_test_image: "g".into(),
                 artifacts: "a".into(),
                 time_limit: Some(Duration::from_secs(5))
             }))
+        );
+    }
+
+    #[test]
+    fn a_supervised_command_line_is_kept_as_it_is() {
+        assert_eq!(
+            parse_words(&["supervise", "qemu", "--image", "", "--image"]),
+            Ok(Command::Supervise {
+                program: "qemu".into(),
+                arguments: vec!["--image".into(), "".into(), "--image".into()]
+            })
         );
     }
 
@@ -151,7 +194,9 @@ mod tests {
         assert_eq!(error(&["run", "--image"]), "--image needs a value");
         assert_eq!(error(&["run", "--image", "a", "--image", "b"]), "--image is given twice");
         assert_eq!(error(&["run", "--loader", "l"]), "unexpected argument \"--loader\"");
-        let error = error(&["test", "--image", "i", "--time-limit", "0"]);
+        assert_eq!(error(&["test", "--image", "i"]), "--guest-test-image is required");
+        let error =
+            error(&["test", "--image", "i", "--guest-test-image", "g", "--time-limit", "0"]);
         assert_eq!(error, "--time-limit needs a whole number of seconds, got \"0\"");
     }
 }

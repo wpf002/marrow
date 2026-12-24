@@ -17,10 +17,11 @@ pub fn finished_lines(raw: &[u8]) -> Vec<String> {
 }
 
 pub fn first_failure(lines: &[String]) -> Option<&str> {
-    lines
-        .iter()
-        .find(|line| FAILURE_PREFIXES.iter().any(|prefix| line.starts_with(prefix)))
-        .map(String::as_str)
+    first_failure_index(lines).map(|index| lines[index].as_str())
+}
+
+pub fn first_failure_index(lines: &[String]) -> Option<usize> {
+    lines.iter().position(|line| FAILURE_PREFIXES.iter().any(|prefix| line.starts_with(prefix)))
 }
 
 fn strip_escapes(text: &str) -> String {

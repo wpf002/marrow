@@ -2,6 +2,7 @@
 
 mod args;
 mod cases;
+mod fault;
 mod harness;
 mod image;
 mod json;
@@ -10,6 +11,7 @@ mod qemu;
 mod qmp;
 mod screen;
 mod serial;
+mod supervisor;
 
 use std::process::ExitCode;
 
@@ -17,7 +19,7 @@ use args::Command;
 
 fn main() -> ExitCode {
     match run() {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(error) => {
             eprintln!("xtask: {error}");
             ExitCode::FAILURE
@@ -25,14 +27,15 @@ fn main() -> ExitCode {
     }
 }
 
-fn run() -> Result<(), String> {
+fn run() -> Result<ExitCode, String> {
     match args::parse(std::env::args_os().skip(1))? {
         Command::Help => {
             println!("{}", args::USAGE);
-            Ok(())
         }
-        Command::Image { loader, kernel, out } => image::build(&loader, &kernel, &out),
-        Command::Run { image } => qemu::run_interactive(&image),
-        Command::Test(options) => harness::run_all(cases::ALL, &options),
+        Command::Image { loader, kernel, out } => image::build(&loader, &kernel, &out)?,
+        Command::Run { image } => qemu::run_interactive(&image)?,
+        Command::Test(options) => harness::run_all(cases::ALL, &options)?,
+        Command::Supervise { program, arguments } => return supervisor::run(program, arguments),
     }
+    Ok(ExitCode::SUCCESS)
 }

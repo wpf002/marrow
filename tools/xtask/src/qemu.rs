@@ -3,25 +3,33 @@
 use std::env;
 use std::ffi::OsString;
 use std::fs::File;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 
-use crate::qmp;
+use crate::{qmp, supervisor};
 
 const QEMU: &str = "qemu-system-x86_64";
 const FIRMWARE_VARIABLE: &str = "MARROW_FIRMWARE";
 const FIRMWARE_IN_PREFIX: &str = "share/qemu/edk2-x86_64-code.fd";
-const MACHINE_ARGUMENTS: [&str; 9] =
-    ["-machine", "q35", "-cpu", "max", "-m", "512M", "-no-reboot", "-net", "none"];
+const MACHINE_ARGUMENTS: [&str; 7] =
+    ["-machine", "q35", "-cpu", "max", "-no-reboot", "-net", "none"];
+const INTERACTIVE_MEMORY: &str = "512M";
+/// The name is mirrored in `kernel/src/guest_tests/runner.rs`.
+const TEST_NAME_ITEM: &str = "opt/org.marrowos/test";
 
-/// A QEMU process that is killed and reaped when dropped.
+/// A supervised QEMU process that has ended once this is dropped. Fields are dropped in the order
+/// written here: closing the QMP connection makes the supervisor stop QEMU, then `process` waits.
 pub struct Machine {
-    process: Child,
     pub qmp: qmp::Client<ChildStdin>,
+    process: Process,
 }
 
+struct Process(Child);
+
 impl Machine {
-    /// Starts `command` with QMP on its standard input and output.
+    /// Starts `command` with QMP on its standard input and output. It must end when its standard
+    /// input is closed.
     pub fn start(mut command: Command, error_log: File) -> Result<Self, String> {
         let program = command.get_program().to_owned();
         let mut process = command
@@ -32,51 +40,74 @@ impl Machine {
             .map_err(|error| format!("cannot start {}: {error}", program.display()))?;
         let commands = process.stdin.take().expect("stdin was requested as a pipe");
         let replies = process.stdout.take().expect("stdout was requested as a pipe");
-        Ok(Self { process, qmp: qmp::Client::new(commands, replies) })
+        Ok(Self { qmp: qmp::Client::new(commands, replies), process: Process(process) })
     }
 
     /// Returns the exit status if the process has ended by itself.
     pub fn exit_status(&mut self) -> Result<Option<ExitStatus>, String> {
-        self.process.try_wait().map_err(|error| format!("cannot query QEMU: {error}"))
+        self.process.0.try_wait().map_err(|error| format!("cannot query QEMU: {error}"))
     }
 }
 
-impl Drop for Machine {
+impl Drop for Process {
     fn drop(&mut self) {
-        if let Err(error) = self.process.kill().and_then(|()| self.process.wait()) {
-            eprintln!("cannot stop QEMU process {}: {error}", self.process.id());
+        if let Err(error) = self.0.wait() {
+            eprintln!("cannot wait for the QEMU supervisor {}: {error}", self.0.id());
         }
     }
 }
 
 /// Boots `image` in a window until the user closes it. Disk writes are discarded, which keeps the
 /// image fit for writing to a USB stick.
+///
+/// QEMU replaces this process, so it gets the terminal and every signal meant for `xtask`. This
+/// returns only if QEMU can't be started.
 pub fn run_interactive(image: &Path) -> Result<(), String> {
-    let mut command = base_command(&firmware()?, image, ",snapshot=on")?;
+    let mut command = base_command(&firmware()?, image, ",snapshot=on", INTERACTIVE_MEMORY)?;
     command.args(["-serial", "stdio"]);
-    let status = command.status().map_err(|error| format!("cannot start {QEMU}: {error}"))?;
-    if status.success() { Ok(()) } else { Err(format!("QEMU ended with {status}")) }
+    Err(format!("cannot start {QEMU}: {}", command.exec()))
 }
 
-/// A windowless machine that writes its serial port to `serial_log` and speaks QMP on stdio.
-pub fn headless_command(
-    firmware: &Path,
-    image: &Path,
-    serial_log: &Path,
-) -> Result<Command, String> {
-    let mut command = base_command(firmware, image, "")?;
+/// What differs between headless machines.
+pub struct Setup<'a> {
+    pub firmware: &'a Path,
+    pub image: &'a Path,
+    pub serial_log: &'a Path,
+    /// A size as QEMU's `-m` takes it.
+    pub memory: &'a str,
+    /// Read by a kernel that contains the guest tests.
+    pub guest_test: Option<&'a str>,
+}
+
+/// A supervised machine without a window that writes its serial port to a file and speaks QMP on
+/// stdio.
+pub fn headless_command(setup: &Setup) -> Result<Command, String> {
+    supervisor::wrap(&headless_qemu(setup)?)
+}
+
+fn headless_qemu(setup: &Setup) -> Result<Command, String> {
+    let mut command = base_command(setup.firmware, setup.image, "", setup.memory)?;
     command.args(["-display", "none"]);
-    command.args(["-chardev", &format!("file,id=serial,path={}", option_value(serial_log)?)]);
+    command.args(["-chardev", &format!("file,id=serial,path={}", option_value(setup.serial_log)?)]);
     command.args(["-serial", "chardev:serial"]);
     command.args(["-qmp", "stdio"]);
+    if let Some(name) = setup.guest_test {
+        command.args(["-fw_cfg", &format!("name={TEST_NAME_ITEM},string={name}")]);
+    }
     Ok(command)
 }
 
-fn base_command(firmware: &Path, image: &Path, image_options: &str) -> Result<Command, String> {
+fn base_command(
+    firmware: &Path,
+    image: &Path,
+    image_options: &str,
+    memory: &str,
+) -> Result<Command, String> {
     let firmware = option_value(firmware)?;
     let image = option_value(image)?;
     let mut command = Command::new(QEMU);
     command.args(MACHINE_ARGUMENTS);
+    command.args(["-m", memory]);
     command.args(["-drive", &format!("if=pflash,format=raw,readonly=on,file={firmware}")]);
     command.args(["-drive", &format!("format=raw,file={image}{image_options}")]);
     Ok(command)
@@ -120,19 +151,35 @@ fn homebrew_prefix() -> Result<PathBuf, String> {
 mod tests {
     use super::*;
 
+    fn arguments(memory: &str, guest_test: Option<&str>) -> Vec<String> {
+        let setup = Setup {
+            firmware: Path::new("/fw/a,b.fd"),
+            image: Path::new("/my disk,1.img"),
+            serial_log: Path::new("/logs/x,y/serial.log"),
+            memory,
+            guest_test,
+        };
+        let command = headless_qemu(&setup).unwrap();
+        command.get_args().map(|argument| argument.to_str().unwrap().to_owned()).collect()
+    }
+
+    #[test]
+    fn memory_and_guest_test_reach_the_command_line() {
+        let released = arguments("6G", None);
+        assert!(released.windows(2).any(|pair| pair == ["-m", "6G"]));
+        assert!(!released.iter().any(|argument| argument == "-fw_cfg"));
+        let guest_test = arguments("512M", Some("nmi"));
+        let expected = ["-fw_cfg", "name=opt/org.marrowos/test,string=nmi"];
+        assert!(guest_test.windows(2).any(|pair| pair == expected));
+    }
+
     #[test]
     fn commas_in_paths_are_doubled_and_spaces_kept() {
-        let command = headless_command(
-            Path::new("/fw/a,b.fd"),
-            Path::new("/my disk,1.img"),
-            Path::new("/logs/x,y/serial.log"),
-        )
-        .unwrap();
-        let arguments: Vec<&str> =
-            command.get_args().map(|argument| argument.to_str().unwrap()).collect();
-        assert!(arguments.contains(&"if=pflash,format=raw,readonly=on,file=/fw/a,,b.fd"));
-        assert!(arguments.contains(&"format=raw,file=/my disk,,1.img"));
-        assert!(arguments.contains(&"file,id=serial,path=/logs/x,,y/serial.log"));
+        let arguments = arguments("512M", None);
+        let contains = |expected: &str| arguments.iter().any(|argument| argument == expected);
+        assert!(contains("if=pflash,format=raw,readonly=on,file=/fw/a,,b.fd"));
+        assert!(contains("format=raw,file=/my disk,,1.img"));
+        assert!(contains("file,id=serial,path=/logs/x,,y/serial.log"));
         assert!(arguments.windows(2).any(|pair| pair == ["-display", "none"]));
     }
 }
