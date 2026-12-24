@@ -1,0 +1,16 @@
+[package]
+name = "boot"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+bootinfo = { path = "../crates/bootinfo" }
+uefi = "=0.42.0"
+
+# Kept off the host build, where the UEFI allocator would replace the one the unit tests need.
+[target.'cfg(target_os = "uefi")'.dependencies]
+uefi = { version = "=0.42.0", features = ["alloc", "global_allocator"] }
