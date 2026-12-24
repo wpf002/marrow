@@ -9,7 +9,6 @@ mod serial;
 
 use boot::acpi::find_rsdp;
 use boot::elf::KernelImage;
-use boot::paging::{PageTables, Table, table_capacity};
 use boot::plan::{PhysicalLayout, direct_map_size, kernel_mappings};
 use boot::regions::{Claim, build_regions, physical_memory_end, region_capacity};
 use bootinfo::layout::{BOOT_STACK_SIZE, BOOT_STACK_TOP, DIRECT_MAP_BASE};
@@ -18,6 +17,7 @@ use core::fmt::Write;
 use core::panic::PanicInfo;
 use error::LoaderError;
 use memory::{allocate_array, loader_claim, physical_address};
+use paging::{ContiguousTables, PageTables, Table, table_capacity};
 use serial::log;
 use uefi::mem::memory_map::MemoryMap;
 
@@ -130,7 +130,7 @@ fn build_page_tables(
     let mappings = kernel_mappings(image, layout, direct_map_size);
     let tables = allocate_array(table_capacity(&mappings), Table::EMPTY)?;
     let physical_base = physical_address(tables);
-    let mut page_tables = PageTables::new(tables, physical_base)?;
+    let mut page_tables = PageTables::new(ContiguousTables::new(tables, physical_base))?;
     for mapping in &mappings {
         page_tables.map(mapping)?;
     }

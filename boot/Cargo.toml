@@ -9,6 +9,7 @@ workspace = true
 
 [dependencies]
 bootinfo = { path = "../crates/bootinfo" }
+paging = { path = "../crates/paging" }
 uefi = "=0.42.0"
 
 # Kept off the host build, where the UEFI allocator would replace the one the unit tests need.

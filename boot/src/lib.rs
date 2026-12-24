@@ -7,6 +7,5 @@ extern crate alloc;
 pub mod acpi;
 pub mod display;
 pub mod elf;
-pub mod paging;
 pub mod plan;
 pub mod regions;

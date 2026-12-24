@@ -1,7 +1,16 @@
-//! Builds 4-level x86_64 page tables in a block of memory supplied by the caller.
+//! Builds, walks and edits 4-level x86_64 page tables. [`TableMemory`] says where the tables live:
+//! the loader uses one contiguous block, the kernel single frames reached through its direct map.
+#![no_std]
+
+#[cfg(test)]
+extern crate alloc;
+
+mod contiguous;
 
 use bootinfo::layout::PAGE_SIZE;
 use core::fmt;
+
+pub use contiguous::{ContiguousTables, Table};
 
 pub const LARGE_PAGE_SIZE: u64 = 2 * 1024 * 1024;
 
@@ -82,9 +91,14 @@ pub enum PagingError {
     AlreadyMapped {
         virtual_address: u64,
     },
+    /// No leaf entry, or not one for a 4 KiB page.
+    NotMapped {
+        virtual_address: u64,
+    },
     OutOfTables {
         capacity: usize,
     },
+    OutOfMemory,
 }
 
 impl fmt::Display for PagingError {
@@ -97,19 +111,31 @@ impl fmt::Display for PagingError {
             Self::AlreadyMapped { virtual_address } => {
                 write!(formatter, "{virtual_address:#x} is already mapped")
             }
+            Self::NotMapped { virtual_address } => {
+                write!(formatter, "no 4 KiB page is mapped at {virtual_address:#x}")
+            }
             Self::OutOfTables { capacity } => {
                 write!(formatter, "address space needs more than {capacity} page tables")
             }
+            Self::OutOfMemory => write!(formatter, "no memory left for a page table"),
         }
     }
 }
 
-#[repr(C, align(4096))]
-#[derive(Clone, Copy)]
-pub struct Table([u64; ENTRY_COUNT]);
+/// The memory that holds page tables. Tables are named by their physical address.
+pub trait TableMemory {
+    /// Returns a table with every entry zero that nothing else uses.
+    fn allocate(&mut self) -> Result<u64, PagingError>;
 
-impl Table {
-    pub const EMPTY: Self = Self([0; ENTRY_COUNT]);
+    /// # Safety
+    /// `table` must be the root or another table of an address space whose tables all lie in this
+    /// memory, and `index` must be below 512.
+    unsafe fn entry(&self, table: u64, index: usize) -> u64;
+
+    /// # Safety
+    /// As for [`TableMemory::entry`]. If the CPU uses the table, the new entry must not take away
+    /// or redirect memory that is still in use.
+    unsafe fn set_entry(&mut self, table: u64, index: usize, entry: u64);
 }
 
 /// An upper bound on the tables needed for `mappings`, including the root. Tables shared by two
@@ -131,21 +157,32 @@ pub fn table_capacity(mappings: &[Mapping]) -> usize {
     1 + tables as usize
 }
 
-pub struct PageTables<'a> {
-    tables: &'a mut [Table],
-    physical_base: u64,
-    used: usize,
+/// An address space that starts out empty.
+pub struct PageTables<Memory> {
+    memory: Memory,
+    root: u64,
 }
 
-impl<'a> PageTables<'a> {
-    /// `tables` must be [`Table::EMPTY`] and lie at `physical_base`. The first one is the root.
-    pub fn new(tables: &'a mut [Table], physical_base: u64) -> Result<Self, PagingError> {
-        if tables.is_empty() {
-            return Err(PagingError::OutOfTables { capacity: 0 });
-        }
-        Ok(Self { tables, physical_base, used: 1 })
+impl<Memory: TableMemory> PageTables<Memory> {
+    pub fn new(mut memory: Memory) -> Result<Self, PagingError> {
+        let root = memory.allocate()?;
+        Ok(Self { memory, root })
     }
 
+    /// Physical address of the root table.
+    pub fn root(&self) -> u64 {
+        self.root
+    }
+
+    pub fn memory(&self) -> &Memory {
+        &self.memory
+    }
+
+    pub fn memory_mut(&mut self) -> &mut Memory {
+        &mut self.memory
+    }
+
+    /// Never changes an existing mapping. After an error, pages before the failing one stay mapped.
     pub fn map(&mut self, mapping: &Mapping) -> Result<(), PagingError> {
         check_range(mapping)?;
         let flags = leaf_flags(mapping);
@@ -159,50 +196,116 @@ impl<'a> PageTables<'a> {
         Ok(())
     }
 
+    /// The physical address that `virtual_address` is mapped to.
+    pub fn translate(&self, virtual_address: u64) -> Option<u64> {
+        // SAFETY: `new` allocated the root in `memory`, and `next_table` every table below it.
+        unsafe { translate(&self.memory, self.root, virtual_address) }
+    }
+
+    /// Removes a 4 KiB page and returns its physical address. Tables left empty are kept for the
+    /// next mapping.
+    ///
+    /// # Safety
+    /// Nothing may use the page any more. If the CPU uses these tables, the caller must drop the
+    /// page from the TLB before the physical memory is used for something else.
+    pub unsafe fn unmap(&mut self, virtual_address: u64) -> Result<u64, PagingError> {
+        if !virtual_address.is_multiple_of(PAGE_SIZE) {
+            return Err(PagingError::BadRange { virtual_address });
+        }
+        // SAFETY: as in `translate`.
+        let leaf = unsafe { find_leaf(&self.memory, self.root, virtual_address) }
+            .filter(|leaf| leaf.level == PageSize::Small.level())
+            .ok_or(PagingError::NotMapped { virtual_address })?;
+        // SAFETY: `find_leaf` returned a table of this address space, and the caller gave up the
+        // page that the entry maps.
+        unsafe { self.memory.set_entry(leaf.table, table_index(virtual_address, leaf.level), 0) };
+        Ok(leaf.entry & ADDRESS_MASK)
+    }
+
     fn map_page(
         &mut self,
         virtual_address: u64,
         leaf: u64,
         leaf_level: u32,
     ) -> Result<(), PagingError> {
-        let mut table = 0;
+        let mut table = self.root;
         for level in (leaf_level + 1..=ROOT_LEVEL).rev() {
             table = self.next_table(table, virtual_address, level)?;
         }
-        let entry = &mut self.tables[table].0[table_index(virtual_address, leaf_level)];
-        if *entry != 0 {
+        let index = table_index(virtual_address, leaf_level);
+        // SAFETY: `table` is the root or came from `next_table`, so it belongs to this address
+        // space.
+        if unsafe { self.memory.entry(table, index) } != 0 {
             return Err(PagingError::AlreadyMapped { virtual_address });
         }
-        *entry = leaf;
+        // SAFETY: as above, and the entry was empty, so no mapping is lost.
+        unsafe { self.memory.set_entry(table, index, leaf) };
         Ok(())
     }
 
-    /// Follows the entry for `virtual_address` in a table at `level`, adding the table below it
-    /// if there is none. Returns the index of that table.
+    /// Follows the entry for `virtual_address` in a table of this address space at `level`, adding
+    /// the table below it if there is none. Returns the address of that table.
     fn next_table(
         &mut self,
-        table: usize,
+        table: u64,
         virtual_address: u64,
         level: u32,
-    ) -> Result<usize, PagingError> {
+    ) -> Result<u64, PagingError> {
         let index = table_index(virtual_address, level);
-        let entry = self.tables[table].0[index];
+        // SAFETY: `map_page` passes the root or an earlier result of this function.
+        let entry = unsafe { self.memory.entry(table, index) };
         if entry & LARGE_PAGE != 0 {
             return Err(PagingError::AlreadyMapped { virtual_address });
         }
         if entry & PRESENT != 0 {
-            return Ok((((entry & ADDRESS_MASK) - self.physical_base) / PAGE_SIZE) as usize);
+            return Ok(entry & ADDRESS_MASK);
         }
-        let new_table = self.used;
-        if new_table == self.tables.len() {
-            return Err(PagingError::OutOfTables { capacity: self.tables.len() });
-        }
-        self.used += 1;
+        let new_table = self.memory.allocate()?;
         // Upper levels grant everything because the leaf entry alone decides the permissions.
-        let address = self.physical_base + new_table as u64 * PAGE_SIZE;
-        self.tables[table].0[index] = address | PRESENT | WRITABLE;
+        // SAFETY: as above, and the entry was empty, so no mapping is lost.
+        unsafe { self.memory.set_entry(table, index, new_table | PRESENT | WRITABLE) };
         Ok(new_table)
     }
+}
+
+/// Walks the tables under `root` like the CPU does.
+///
+/// # Safety
+/// `root` must be the root of an address space whose tables all lie in `memory`.
+pub unsafe fn translate(memory: &impl TableMemory, root: u64, virtual_address: u64) -> Option<u64> {
+    // SAFETY: passed on to the caller.
+    let leaf = unsafe { find_leaf(memory, root, virtual_address) }?;
+    let offset_mask = (1 << level_shift(leaf.level)) - 1;
+    Some((leaf.entry & ADDRESS_MASK & !offset_mask) | (virtual_address & offset_mask))
+}
+
+/// An entry that maps a page, and where it is.
+struct Leaf {
+    table: u64,
+    level: u32,
+    entry: u64,
+}
+
+/// # Safety
+/// As for [`translate`].
+unsafe fn find_leaf(memory: &impl TableMemory, root: u64, virtual_address: u64) -> Option<Leaf> {
+    if (LOWER_HALF_END..UPPER_HALF_START).contains(&virtual_address) {
+        return None;
+    }
+    let mut table = root;
+    for level in (0..=ROOT_LEVEL).rev() {
+        // SAFETY: `table` is the root or was linked from a present entry one level up, and the
+        // caller guarantees that all of these lie in `memory`.
+        let entry = unsafe { memory.entry(table, table_index(virtual_address, level)) };
+        if entry & PRESENT == 0 {
+            return None;
+        }
+        if level == PageSize::Small.level() || entry & LARGE_PAGE != 0 {
+            return Some(Leaf { table, level, entry });
+        }
+        table = entry & ADDRESS_MASK;
+    }
+    None
 }
 
 const fn level_shift(level: u32) -> u32 {
@@ -279,7 +382,7 @@ mod tests {
 
     fn build(mappings: &[Mapping]) -> Result<Vec<Table>, PagingError> {
         let mut tables = vec![Table::EMPTY; table_capacity(mappings)];
-        let mut page_tables = PageTables::new(&mut tables, TABLES_AT)?;
+        let mut page_tables = PageTables::new(ContiguousTables::new(&mut tables, TABLES_AT))?;
         mappings.iter().try_for_each(|mapping| page_tables.map(mapping))?;
         Ok(tables)
     }
@@ -379,11 +482,54 @@ mod tests {
     #[test]
     fn reports_exhausted_tables() {
         let mut tables = [Table::EMPTY; 3];
-        let mut page_tables = PageTables::new(&mut tables, TABLES_AT).unwrap();
+        let memory = ContiguousTables::new(&mut tables, TABLES_AT);
+        let mut page_tables = PageTables::new(memory).unwrap();
         assert_eq!(page_tables.map(&TEXT), Err(PagingError::OutOfTables { capacity: 3 }));
         assert_eq!(
-            PageTables::new(&mut [], TABLES_AT).err(),
+            PageTables::new(ContiguousTables::new(&mut [], TABLES_AT)).err(),
             Some(PagingError::OutOfTables { capacity: 0 })
         );
+    }
+
+    #[test]
+    fn translates_through_both_page_sizes() {
+        let mut tables = vec![Table::EMPTY; table_capacity(&[TEXT, DIRECT])];
+        let memory = ContiguousTables::new(&mut tables, TABLES_AT);
+        let mut page_tables = PageTables::new(memory).unwrap();
+        page_tables.map(&TEXT).unwrap();
+        page_tables.map(&DIRECT).unwrap();
+        assert_eq!(page_tables.root(), TABLES_AT);
+        assert_eq!(page_tables.translate(KERNEL_IMAGE_BASE + 0x1abc), Some(0x12_4abc));
+        assert_eq!(page_tables.translate(DIRECT_MAP_BASE + 0x1234_5678), Some(0x1234_5678));
+        assert_eq!(page_tables.translate(KERNEL_IMAGE_BASE + 2 * PAGE_SIZE), None);
+        assert_eq!(page_tables.translate(DIRECT_MAP_BASE + (1 << 31)), None);
+        assert_eq!(page_tables.translate(0), None);
+        let non_canonical = DIRECT_MAP_BASE & (u64::MAX >> 16);
+        assert_eq!(page_tables.translate(non_canonical), None);
+    }
+
+    #[test]
+    fn unmaps_one_small_page_and_allows_mapping_it_again() {
+        let mut tables = vec![Table::EMPTY; table_capacity(&[TEXT, DIRECT])];
+        let memory = ContiguousTables::new(&mut tables, TABLES_AT);
+        let mut page_tables = PageTables::new(memory).unwrap();
+        page_tables.map(&TEXT).unwrap();
+        page_tables.map(&DIRECT).unwrap();
+        // SAFETY: the CPU doesn't use these tables, so no mapped page is in use.
+        let mut unmap = |virtual_address| unsafe { page_tables.unmap(virtual_address) };
+
+        assert_eq!(unmap(KERNEL_IMAGE_BASE), Ok(0x12_3000));
+        for virtual_address in [KERNEL_IMAGE_BASE, DIRECT_MAP_BASE, FRAMEBUFFER_BASE] {
+            assert_eq!(unmap(virtual_address), Err(PagingError::NotMapped { virtual_address }));
+        }
+        let virtual_address = KERNEL_IMAGE_BASE + 1;
+        assert_eq!(unmap(virtual_address), Err(PagingError::BadRange { virtual_address }));
+
+        assert_eq!(page_tables.translate(KERNEL_IMAGE_BASE), None);
+        assert_eq!(page_tables.translate(KERNEL_IMAGE_BASE + PAGE_SIZE), Some(0x12_4000));
+        assert_eq!(page_tables.translate(DIRECT_MAP_BASE), Some(0));
+        let moved = Mapping { physical_address: 0x55_5000, byte_length: PAGE_SIZE, ..TEXT };
+        assert_eq!(page_tables.map(&moved), Ok(()));
+        assert_eq!(page_tables.translate(KERNEL_IMAGE_BASE), Some(0x55_5000));
     }
 }
