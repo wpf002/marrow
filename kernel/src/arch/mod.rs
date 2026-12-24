@@ -1,5 +1,7 @@
 //! x86_64 instructions that have no Rust equivalent.
 
+pub mod mmu;
+
 use core::arch::asm;
 
 /// Reads a byte from an I/O port.

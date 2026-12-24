@@ -5,6 +5,7 @@
 pub mod console;
 pub mod framebuffer;
 pub mod handoff;
+pub mod memory;
 pub mod memory_summary;
 pub mod serial;
 pub mod sync;

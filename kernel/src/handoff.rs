@@ -46,7 +46,8 @@ impl fmt::Display for HandoffError {
     }
 }
 
-/// The boot information after all checks. Only [`read`] creates one, and `memory::init` relies on that.
+/// The boot information after all checks. Only [`read`] creates one, and `memory::init` relies on
+/// that.
 pub struct Handoff {
     pub info: &'static BootInfo,
     pub regions: &'static [MemoryRegion],

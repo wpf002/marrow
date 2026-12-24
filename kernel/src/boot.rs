@@ -3,7 +3,7 @@
 use crate::framebuffer::Framebuffer;
 use crate::handoff::{self, Handoff};
 use crate::log::{self, Level};
-use crate::{arch, error, info, memory_summary};
+use crate::{arch, error, info, memory, memory_summary};
 use bootinfo::{BootInfo, FramebufferInfo, MemoryRegion};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -15,13 +15,14 @@ pub unsafe fn run(boot_info: *const BootInfo) -> ! {
     info!("MarrowOS {VERSION}");
 
     // SAFETY: the caller guarantees the direct map, and nothing writes to loader memory.
-    let Handoff { info, regions } = match unsafe { handoff::read(boot_info) } {
+    let handoff = match unsafe { handoff::read(boot_info) } {
         Ok(handoff) => handoff,
         Err(error) => {
             error!("invalid boot information: {error}");
             arch::halt_forever();
         }
     };
+    let Handoff { info, regions } = handoff;
 
     // SAFETY: the loader mapped the framebuffer at the address in `info`, which the handoff checks
     // placed in the MMIO range. This is the only place that creates a `Framebuffer`.
@@ -43,6 +44,11 @@ pub unsafe fn run(boot_info: *const BootInfo) -> ! {
     match info.rsdp_address {
         0 => error!("firmware reported no ACPI root pointer"),
         address => info!("ACPI root pointer at {address:#x}"),
+    }
+
+    if let Err(error) = memory::init(&handoff) {
+        error!("can't set up memory: {error}");
+        arch::halt_forever();
     }
 
     log::write_to_screen(format_args!("Boot Complete"));

@@ -14,16 +14,18 @@ PHDRS
     data PT_LOAD FLAGS(6);   /* read, write */
 }
 
+/* memory/address_space.rs sets permissions by these symbols: text starts at KERNEL_IMAGE_BASE and
+   each section ends where the next one starts. */
 SECTIONS
 {
     . = KERNEL_IMAGE_BASE;
 
     .text : ALIGN(PAGE_SIZE) { *(.text .text.*) } :text
 
-    .rodata : ALIGN(PAGE_SIZE) { *(.rodata .rodata.*) } :rodata
+    .rodata : ALIGN(PAGE_SIZE) { __rodata_start = .; *(.rodata .rodata.*) } :rodata
     .got : { *(.got .got.plt) } :rodata
 
-    .data : ALIGN(PAGE_SIZE) { *(.data .data.*) } :data
+    .data : ALIGN(PAGE_SIZE) { __data_start = .; *(.data .data.*) } :data
     .bss : { *(.bss .bss.*) *(COMMON) } :data
 
     __kernel_end = .;

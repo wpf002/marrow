@@ -178,7 +178,9 @@ impl<Memory: TableMemory> PageTables<Memory> {
         &self.memory
     }
 
-    pub fn memory_mut(&mut self) -> &mut Memory {
+    /// # Safety
+    /// The memory must not be replaced, and it must keep the tables of this address space.
+    pub unsafe fn memory_mut(&mut self) -> &mut Memory {
         &mut self.memory
     }
 
