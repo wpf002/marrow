@@ -6,11 +6,19 @@ use crate::log;
 use crate::log::Level;
 use crate::memory::stack::KernelStack;
 use crate::memory::{self, MemoryError};
+#[cfg(not(feature = "guest-tests"))]
+use crate::process;
 use crate::{arch, error, info, memory_summary, task, time};
+#[cfg(not(feature = "guest-tests"))]
+use abi::ExitStatus;
 use bootinfo::layout::PAGE_SIZE;
 use bootinfo::{BootInfo, FramebufferInfo, MemoryRegion};
+#[cfg(not(feature = "guest-tests"))]
+use core::fmt;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+#[cfg(not(feature = "guest-tests"))]
+const FIRST_PROGRAM: &str = "hello";
 
 /// # Safety
 /// Must be called once, by the entry point, in the machine state described in [`bootinfo`].
@@ -79,7 +87,9 @@ fn root_pointer(info: &BootInfo) -> u64 {
 /// to stacks with guard pages.
 fn guard_exception_stacks() -> Result<(), MemoryError> {
     const PAGE_COUNT: u64 = (arch::EXCEPTION_STACK_SIZE as u64).div_ceil(PAGE_SIZE);
-    let [double_fault, nmi, page_fault] = [
+    let [double_fault, nmi, page_fault, debug, machine_check] = [
+        KernelStack::allocate(PAGE_COUNT)?,
+        KernelStack::allocate(PAGE_COUNT)?,
         KernelStack::allocate(PAGE_COUNT)?,
         KernelStack::allocate(PAGE_COUNT)?,
         KernelStack::allocate(PAGE_COUNT)?,
@@ -93,8 +103,14 @@ fn guard_exception_stacks() -> Result<(), MemoryError> {
     // SAFETY: each address is the top of a new stack of the required size that stays mapped and
     // is known only here.
     unsafe {
-        arch::set_exception_stacks(&arch::ExceptionStackTops { double_fault, nmi, page_fault })
-    };
+        arch::set_exception_stacks(&arch::ExceptionStackTops {
+            double_fault,
+            nmi,
+            page_fault,
+            debug,
+            machine_check,
+        });
+    }
     Ok(())
 }
 
@@ -105,9 +121,39 @@ fn finish() -> ! {
 
 #[cfg(not(feature = "guest-tests"))]
 fn finish() -> ! {
+    if let Err(problem) = run_first_program() {
+        error!("{FIRST_PROGRAM}: {problem}");
+        arch::halt_forever();
+    }
     log::write_to_screen(format_args!("Boot Complete"));
     log::write_to_serial(Level::Info, format_args!("boot complete"));
     task::exit()
+}
+
+/// Shows that programs run before the boot counts as complete.
+#[cfg(not(feature = "guest-tests"))]
+fn run_first_program() -> Result<(), FirstProgramError> {
+    let id = process::spawn(FIRST_PROGRAM, 0).map_err(FirstProgramError::Spawn)?;
+    match process::wait(id) {
+        Some(ExitStatus::Exited(0)) => Ok(()),
+        status => Err(FirstProgramError::Ended(status)),
+    }
+}
+
+#[cfg(not(feature = "guest-tests"))]
+enum FirstProgramError {
+    Spawn(process::SpawnError),
+    Ended(Option<ExitStatus>),
+}
+
+#[cfg(not(feature = "guest-tests"))]
+impl fmt::Display for FirstProgramError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Spawn(error) => write!(formatter, "can't start: {error}"),
+            Self::Ended(status) => write!(formatter, "ended with {status:?}"),
+        }
+    }
 }
 
 fn report_framebuffer(framebuffer: &FramebufferInfo) {

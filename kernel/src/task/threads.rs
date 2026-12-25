@@ -5,14 +5,18 @@
 //! one has finished, unmaps its stack. This may happen on the way out of an interrupt. It is safe
 //! to take memory locks there, because a thread that holds one can't be interrupted or preempted.
 //!
+//! A thread belongs to a process from [`attach_process`] to [`detach_process`]. Each switch from or
+//! to such a thread also changes the page tables, the FPU state and the entry stack.
+//!
 //! A fatal error report needs nothing from here, and it masks interrupts first, so no other thread
 //! runs again.
 
-use super::scheduler::Scheduler;
-use super::table::ThreadId;
+use super::scheduler::{Scheduler, Switch};
+use super::table::{ThreadId, UserThread};
+use crate::arch::user::{self, UserContext};
 use crate::arch::{self, context};
-use crate::memory::MemoryError;
 use crate::memory::stack::KernelStack;
+use crate::memory::{self, MemoryError};
 use crate::sync::{SpinLock, cpu};
 use crate::time;
 use core::fmt;
@@ -109,6 +113,37 @@ pub fn current_name() -> &'static str {
     SCHEDULER.lock().current_name()
 }
 
+/// The process that the current thread belongs to.
+pub fn current_process() -> Option<u64> {
+    SCHEDULER.lock().current_user().map(|user| user.process)
+}
+
+/// Makes the current thread, which mustn't be "main", one of the process with that id. From here on
+/// it runs on the page tables at `root` with a new program's FPU state.
+///
+/// # Safety
+/// `root` must be the root of page tables that have the kernel's upper half and that stay valid
+/// until [`detach_process`].
+pub unsafe fn attach_process(process: u64, root: u64) {
+    let mut scheduler = SCHEDULER.lock();
+    assert!(scheduler.current_user().is_none(), "the thread already belongs to a process");
+    let stack = scheduler.current_stack().expect("the boot stack has no room for a program");
+    // SAFETY: `new_stack` left this part of the stack free, and the thread keeps its stack to the
+    // end. The caller vouches for the root.
+    let context = unsafe { UserContext::new(root, stack.top()) };
+    scheduler.set_current_user(Some(UserThread { process, context }));
+    // SAFETY: the lock masks interrupts, and the context is new.
+    unsafe { user::switch_program(None, Some(context), memory::kernel_root()) };
+}
+
+/// Puts the current thread back on the kernel's page tables. Its program can't go on afterwards.
+pub fn detach_process() {
+    let mut scheduler = SCHEDULER.lock();
+    scheduler.set_current_user(None);
+    // SAFETY: the lock masks interrupts. The program's state is dropped on purpose.
+    unsafe { user::switch_program(None, None, memory::kernel_root()) };
+}
+
 /// Called by the timer interrupt after its end-of-interrupt, with interrupts disabled.
 pub fn on_timer_tick() {
     SCHEDULER.lock().wake_sleepers(time::now());
@@ -136,7 +171,12 @@ pub(super) fn assert_may_block() {
 pub(super) fn switch() {
     cpu::assert_no_lock_held();
     let next = SCHEDULER.lock().next_switch();
-    if let Some(stack_pointer) = next {
+    if let Some(Switch { stack_pointer, from, to }) = next {
+        if from.is_some() || to.is_some() {
+            // SAFETY: interrupts are masked. The CPU has been set up for the current thread since it
+            // was switched to or attached. Contexts are valid as long as a thread has them.
+            unsafe { user::switch_program(from, to, memory::kernel_root()) };
+        }
         // SAFETY: interrupts are masked. The scheduler got the stack pointer from `new_stack` or
         // from the switch that left the thread, and the thread hasn't run since. A stack is freed
         // only after its thread has finished.
@@ -159,9 +199,10 @@ where
     const { assert!(size_of::<Entry>() <= MAX_ENTRY_SIZE, "the entry captures too much") };
     const { assert!(align_of::<Entry>() <= MAX_ENTRY_SIZE, "the entry is aligned too strictly") };
     let stack = KernelStack::allocate(STACK_PAGES).map_err(SpawnError)?;
+    let top = stack.top() - user::CONTEXT_SIZE;
     // SAFETY: the stack is new, and far bigger than an entry of the size checked above. `run`
     // reads the entry.
-    let stack_pointer = unsafe { context::prepare_stack(stack.top(), entry, run::<Entry>) };
+    let stack_pointer = unsafe { context::prepare_stack(top, entry, run::<Entry>) };
     Ok((stack, stack_pointer))
 }
 

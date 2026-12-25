@@ -45,8 +45,13 @@ pub fn cpu_tables() -> bool {
 /// Checks that every exception stack is mapped and has an unmapped page below it.
 pub fn exception_stacks() -> bool {
     let tops = arch::exception_stack_tops();
-    let stacks =
-        [("double fault", tops.double_fault), ("NMI", tops.nmi), ("page fault", tops.page_fault)];
+    let stacks = [
+        ("double fault", tops.double_fault),
+        ("NMI", tops.nmi),
+        ("page fault", tops.page_fault),
+        ("debug", tops.debug),
+        ("machine check", tops.machine_check),
+    ];
     let mut all_hold = true;
     for (name, top) in stacks {
         let bottom = top - arch::EXCEPTION_STACK_SIZE as u64;

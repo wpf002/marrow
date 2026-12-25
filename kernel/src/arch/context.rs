@@ -6,8 +6,8 @@
 //!
 //! RFLAGS aren't saved. A call doesn't preserve the arithmetic flags, the direction flag is clear at
 //! every call, and interrupts are always masked during a switch. Each side afterwards restores its
-//! own interrupt flag, by `iretq` if it was preempted. There is no FPU or SSE state either: the
-//! kernel is compiled without such instructions, and CR0.TS makes any use fault.
+//! own interrupt flag, by `iretq` if it was preempted. The kernel uses no FPU or SSE state. That of
+//! programs is switched by [`super::user::switch_program`] beforehand.
 
 use core::arch::naked_asm;
 
@@ -34,7 +34,7 @@ pub type ThreadStart<Argument> = extern "sysv64" fn(*mut Argument, u64) -> !;
 /// on it. `start` must take the argument over by reading it.
 ///
 /// # Safety
-/// `top` must be the page-aligned end of a writable stack that nothing uses, with room for the
+/// `top` must be the 16-byte aligned end of a writable stack that nothing uses, with room for the
 /// argument and for what `start` needs.
 pub unsafe fn prepare_stack<Argument>(
     top: u64,

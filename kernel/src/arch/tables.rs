@@ -4,20 +4,24 @@
 //! The tables consist of atomics because the CPU reads them, and marks the task state segment
 //! busy in the GDT, behind the compiler's back.
 
-use super::descriptors::{self, KERNEL_CODE, KERNEL_DATA};
+use super::descriptors::{self, KERNEL_CODE, KERNEL_DATA, USER_CODE, USER_DATA};
 use super::entry::{ENTRY_POINTS, interrupt_entry_point};
-use super::exception::{DOUBLE_FAULT, NMI, PAGE_FAULT};
+use super::exception::{DEBUG, DOUBLE_FAULT, MACHINE_CHECK, NMI, PAGE_FAULT};
 use core::arch::asm;
 use core::cell::UnsafeCell;
 use core::mem::offset_of;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 const NULL_SELECTOR: u16 = 0;
-const CODE_SELECTOR: u16 = 1 << 3;
-const DATA_SELECTOR: u16 = 2 << 3;
+/// `syscall` takes the data segment from the slot after the code segment.
+pub(super) const CODE_SELECTOR: u16 = 1 << 3;
+pub(super) const DATA_SELECTOR: u16 = 2 << 3;
 const TASK_STATE_SELECTOR: u16 = 3 << 3;
-/// Null, code, data, and two slots for the task state segment.
-const GDT_SLOTS: usize = 5;
+/// The lowest bits ask for ring 3.
+pub(super) const USER_DATA_SELECTOR: u16 = 5 << 3 | 3;
+pub(super) const USER_CODE_SELECTOR: u16 = 6 << 3 | 3;
+/// Null, code, data, two slots for the task state segment, user data and user code.
+const GDT_SLOTS: usize = 7;
 
 /// Exceptions and interrupts.
 pub const GATE_COUNT: usize = 256;
@@ -26,6 +30,8 @@ pub const GATE_COUNT: usize = 256;
 const DOUBLE_FAULT_STACK: u8 = 1;
 const NMI_STACK: u8 = 2;
 const PAGE_FAULT_STACK: u8 = 3;
+const DEBUG_STACK: u8 = 4;
+const MACHINE_CHECK_STACK: u8 = 5;
 
 /// What the report of an exception needs at least.
 pub const EXCEPTION_STACK_SIZE: usize = 16 * 1024;
@@ -36,6 +42,8 @@ static TASK_STATE: TaskState = TaskState::new();
 static DOUBLE_FAULT_MEMORY: ExceptionStack = ExceptionStack::new();
 static NMI_MEMORY: ExceptionStack = ExceptionStack::new();
 static PAGE_FAULT_MEMORY: ExceptionStack = ExceptionStack::new();
+static DEBUG_MEMORY: ExceptionStack = ExceptionStack::new();
+static MACHINE_CHECK_MEMORY: ExceptionStack = ExceptionStack::new();
 
 /// The segment itself starts at `reserved_start`. Its 64-bit fields lie at offsets that are 4 more
 /// than a multiple of 8, so `padding` aligns them, which makes replacing a stack one atomic store.
@@ -43,7 +51,8 @@ static PAGE_FAULT_MEMORY: ExceptionStack = ExceptionStack::new();
 struct TaskState {
     padding: u32,
     reserved_start: u32,
-    privilege_stacks: [u64; 3],
+    /// The stacks for entries into ring 0, 1 and 2 from a ring with a higher number.
+    privilege_stacks: [AtomicU64; 3],
     reserved_middle: u64,
     interrupt_stacks: [AtomicU64; 7],
     reserved_end: [u16; 5],
@@ -65,7 +74,7 @@ impl TaskState {
         Self {
             padding: 0,
             reserved_start: 0,
-            privilege_stacks: [0; 3],
+            privilege_stacks: [const { AtomicU64::new(0) }; 3],
             reserved_middle: 0,
             interrupt_stacks: [const { AtomicU64::new(0) }; 7],
             reserved_end: [0; 5],
@@ -105,19 +114,31 @@ pub struct ExceptionStackTops {
     pub double_fault: u64,
     pub nmi: u64,
     pub page_fault: u64,
+    pub debug: u64,
+    pub machine_check: u64,
 }
 
-/// Makes the CPU switch to these stacks on the three exceptions that may strike while the current
-/// stack is unusable.
+/// Makes the CPU start at `top` when an exception or interrupt takes it from ring 3 to ring 0.
+///
+/// # Safety
+/// While ring 3 code runs, `top` must be the 16-byte aligned upper end of a stack for the kernel
+/// that nothing else uses.
+pub(super) unsafe fn set_kernel_stack(top: u64) {
+    TASK_STATE.privilege_stacks[0].store(top, Ordering::Release);
+}
+
+/// Makes the CPU switch to these stacks on the exceptions that may strike while the current stack
+/// is unusable.
 ///
 /// # Safety
 /// Each address must be the upper end of its own mapped, writable stack of at least
-/// [`EXCEPTION_STACK_SIZE`] bytes that
-/// nothing else uses for as long as it is set here.
+/// [`EXCEPTION_STACK_SIZE`] bytes that nothing else uses for as long as it is set here.
 pub unsafe fn set_exception_stacks(tops: &ExceptionStackTops) {
     TASK_STATE.set_interrupt_stack(DOUBLE_FAULT_STACK, tops.double_fault);
     TASK_STATE.set_interrupt_stack(NMI_STACK, tops.nmi);
     TASK_STATE.set_interrupt_stack(PAGE_FAULT_STACK, tops.page_fault);
+    TASK_STATE.set_interrupt_stack(DEBUG_STACK, tops.debug);
+    TASK_STATE.set_interrupt_stack(MACHINE_CHECK_STACK, tops.machine_check);
 }
 
 #[cfg(feature = "guest-tests")]
@@ -126,6 +147,8 @@ pub fn exception_stack_tops() -> ExceptionStackTops {
         double_fault: TASK_STATE.interrupt_stack(DOUBLE_FAULT_STACK),
         nmi: TASK_STATE.interrupt_stack(NMI_STACK),
         page_fault: TASK_STATE.interrupt_stack(PAGE_FAULT_STACK),
+        debug: TASK_STATE.interrupt_stack(DEBUG_STACK),
+        machine_check: TASK_STATE.interrupt_stack(MACHINE_CHECK_STACK),
     }
 }
 
@@ -152,8 +175,10 @@ pub fn load() {
         double_fault: DOUBLE_FAULT_MEMORY.top(),
         nmi: NMI_MEMORY.top(),
         page_fault: PAGE_FAULT_MEMORY.top(),
+        debug: DEBUG_MEMORY.top(),
+        machine_check: MACHINE_CHECK_MEMORY.top(),
     };
-    // SAFETY: these are three separate statics in the kernel's writable data, used by nothing else.
+    // SAFETY: these are separate statics in the kernel's writable data, used by nothing else.
     unsafe { set_exception_stacks(&tops) };
     fill_gdt();
     fill_idt();
@@ -167,7 +192,8 @@ pub fn load() {
 fn fill_gdt() {
     let task_state_base = address_of(&TASK_STATE) + TASK_STATE_START as u64;
     let [low, high] = descriptors::task_state(task_state_base, TASK_STATE_SIZE);
-    let descriptors: [u64; GDT_SLOTS] = [0, KERNEL_CODE, KERNEL_DATA, low, high];
+    let descriptors: [u64; GDT_SLOTS] =
+        [0, KERNEL_CODE, KERNEL_DATA, low, high, USER_DATA, USER_CODE];
     store_all(&GDT, &descriptors);
 }
 
@@ -177,6 +203,8 @@ fn fill_idt() {
             DOUBLE_FAULT => DOUBLE_FAULT_STACK,
             NMI => NMI_STACK,
             PAGE_FAULT => PAGE_FAULT_STACK,
+            DEBUG => DEBUG_STACK,
+            MACHINE_CHECK => MACHINE_CHECK_STACK,
             _ => 0,
         };
         let handler = match ENTRY_POINTS.get(vector) {

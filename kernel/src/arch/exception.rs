@@ -4,9 +4,12 @@ use core::fmt;
 
 /// Vectors 0 to 31 belong to the CPU.
 pub const VECTOR_COUNT: usize = 32;
+pub const DEBUG: usize = 1;
 pub const NMI: usize = 2;
 pub const DOUBLE_FAULT: usize = 8;
+pub const GENERAL_PROTECTION_FAULT: usize = 13;
 pub const PAGE_FAULT: usize = 14;
+pub const MACHINE_CHECK: usize = 18;
 
 const RESERVED: &str = "reserved";
 const NAMES: [&str; VECTOR_COUNT] = [
@@ -49,9 +52,15 @@ pub const fn has_error_code(vector: usize) -> bool {
     matches!(vector, 8 | 10..=14 | 17 | 21 | 29 | 30)
 }
 
-/// The stack contents after entry, lowest address first. The CPU pushes the last five fields and
-/// for some vectors the error code; `entry` pushes the rest.
+pub fn name(vector: u64) -> &'static str {
+    usize::try_from(vector).ok().and_then(|vector| NAMES.get(vector)).unwrap_or(&RESERVED)
+}
+
+/// The stack contents after entry, lowest address first. For an exception or interrupt, the CPU
+/// pushes the last five fields and for some vectors the error code; `entry` pushes the rest. For a
+/// system call it pushes everything, with zero for vector and error code.
 #[repr(C)]
+#[derive(Clone, Copy, Default)]
 pub struct ExceptionFrame {
     pub r15: u64,
     pub r14: u64,
@@ -77,6 +86,20 @@ pub struct ExceptionFrame {
     pub ss: u64,
 }
 
+impl ExceptionFrame {
+    /// True if the CPU ran in ring 3.
+    pub const fn is_from_user(&self) -> bool {
+        const PRIVILEGE_LEVEL: u64 = 3;
+        self.cs & PRIVILEGE_LEVEL == PRIVILEGE_LEVEL
+    }
+
+    /// False if `iretq` would refuse to return to this frame.
+    pub const fn has_canonical_rip(&self) -> bool {
+        const UNUSED_BITS: u32 = 16;
+        ((self.rip << UNUSED_BITS) as i64 >> UNUSED_BITS) as u64 == self.rip
+    }
+}
+
 /// Displays as the lines of a panic report, without a final line break.
 pub struct Exception<'a> {
     pub frame: &'a ExceptionFrame,
@@ -87,7 +110,7 @@ pub struct Exception<'a> {
 impl fmt::Display for Exception<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let frame = self.frame;
-        let name = NAMES.get(frame.vector as usize).copied().unwrap_or(RESERVED);
+        let name = name(frame.vector);
         let error_code = frame.error_code;
         write!(
             formatter,
@@ -215,11 +238,29 @@ mod tests {
     }
 
     #[test]
+    fn a_frame_knows_its_ring_and_if_it_can_be_returned_to() {
+        assert!(!frame(14, 0).is_from_user());
+        assert!(ExceptionFrame { cs: 0x33, ..frame(14, 0) }.is_from_user());
+        for (rip, expected) in [
+            (0, true),
+            (0x7fff_ffff_ffff, true),
+            (0x8000_0000_0000, false),
+            (0xffff_7fff_ffff_ffff, false),
+            (0xffff_8000_0000_0000, true),
+            (u64::MAX, true),
+        ] {
+            assert_eq!(ExceptionFrame { rip, ..frame(0, 0) }.has_canonical_rip(), expected);
+        }
+    }
+
+    #[test]
     fn names_and_error_codes_belong_to_their_vectors() {
-        assert_eq!(NAMES[NMI], "non-maskable interrupt");
-        assert_eq!(NAMES[13], "general protection fault");
-        assert_eq!(NAMES[18], "machine check");
-        assert_eq!(NAMES[30], "security exception");
+        assert_eq!(name(NMI as u64), "non-maskable interrupt");
+        assert_eq!(name(GENERAL_PROTECTION_FAULT as u64), "general protection fault");
+        assert_eq!(name(MACHINE_CHECK as u64), "machine check");
+        assert_eq!(name(30), "security exception");
+        assert_eq!(name(32), RESERVED);
+        assert_eq!(name(u64::MAX), RESERVED);
         let with_code: Vec<usize> = (0..VECTOR_COUNT).filter(|&v| has_error_code(v)).collect();
         assert_eq!(with_code, [8, 10, 11, 12, 13, 14, 17, 21, 29, 30]);
     }

@@ -1,6 +1,7 @@
 //! Every thread's entry, and queues that link entries, so that moving a thread between queues
 //! never allocates.
 
+use crate::arch::user::UserContext;
 use crate::time::Instant;
 use core::ops::{Index, IndexMut};
 
@@ -19,6 +20,14 @@ pub struct ThreadId {
     serial: u64,
 }
 
+/// What a thread has while it belongs to a process.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UserThread {
+    /// The process id.
+    pub process: u64,
+    pub context: UserContext,
+}
+
 pub struct Thread<Stack> {
     pub name: &'static str,
     /// `None` for the boot stack, which is never freed.
@@ -29,6 +38,7 @@ pub struct Thread<Stack> {
     pub wake_time: Instant,
     /// The thread that waits for this one to finish.
     pub joiner: Option<ThreadIndex>,
+    pub user: Option<UserThread>,
     serial: u64,
     /// The next thread in the one queue that this thread can be in.
     next: Option<ThreadIndex>,
@@ -59,6 +69,7 @@ impl<Stack> ThreadTable<Stack> {
             stack_pointer,
             wake_time: Instant::from_nanoseconds(0),
             joiner: None,
+            user: None,
             serial,
             next: None,
         });

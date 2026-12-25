@@ -8,8 +8,10 @@ pub mod direct_map;
 pub mod error;
 pub mod frames;
 pub mod heap;
+pub mod map_window;
 pub mod memory_map;
 pub mod stack_slots;
+pub mod user_buffer;
 
 #[cfg(any(test, feature = "guest-tests"))]
 pub mod random;
@@ -22,6 +24,8 @@ pub mod global_heap;
 pub mod stack;
 #[cfg(all(target_os = "none", feature = "guest-tests"))]
 pub mod stress;
+#[cfg(target_os = "none")]
+pub mod user_space;
 
 pub use error::MemoryError;
 
@@ -31,16 +35,23 @@ pub use kernel_memory::*;
 #[cfg(target_os = "none")]
 mod kernel_memory {
     use super::MemoryError;
-    use super::address_space::AddressSpace;
+    use super::address_space::{AddressSpace, clear_frame};
     use super::memory_map::MemoryMap;
     use crate::arch::mmu::{self, MissingProtection};
     use crate::handoff::Handoff;
     use crate::info;
     use crate::sync::SpinLock;
     use bootinfo::layout::{DIRECT_MAP_BASE, DIRECT_MAP_CAPACITY};
+    use core::sync::atomic::{AtomicU64, Ordering};
+
+    /// Frames that processes can't get, so that the kernel can still grow its heap and start
+    /// threads when they have used up everything else.
+    const RESERVED_FRAMES: u64 = 1024;
 
     /// `None` until [`init`] has switched to the kernel's own page tables.
     static ADDRESS_SPACE: SpinLock<Option<AddressSpace>> = SpinLock::new(None);
+    /// Physical address of the kernel's root page table. Zero until [`init`] has loaded it.
+    static KERNEL_ROOT: AtomicU64 = AtomicU64::new(0);
 
     /// Replaces the loader's page tables and makes frames, heap and kernel stacks available.
     ///
@@ -63,10 +74,16 @@ mod kernel_memory {
         // SAFETY: `build` mapped the kernel image, the boot stack this runs on, the framebuffer
         // and the boot information where the loader had them.
         unsafe { mmu::load_page_table_root(address_space.root()) };
+        KERNEL_ROOT.store(address_space.root(), Ordering::Relaxed);
         let frames = address_space.frames();
         info!("frames: {} usable, {} free", frames.usable_count(), frames.free_count());
         *current = Some(address_space);
         Ok(())
+    }
+
+    /// The page tables of every thread that has no process.
+    pub fn kernel_root() -> u64 {
+        KERNEL_ROOT.load(Ordering::Relaxed)
     }
 
     pub(super) fn with_address_space<Value>(
@@ -96,6 +113,21 @@ mod kernel_memory {
     /// Returns the physical address of a free frame with arbitrary contents.
     pub fn allocate_frame() -> Option<u64> {
         ADDRESS_SPACE.lock().as_mut()?.frames().allocate()
+    }
+
+    /// Returns a frame full of zeros for a process, or `None` if only the kernel's reserve is left.
+    pub fn allocate_user_frame() -> Option<u64> {
+        let frame = {
+            let mut address_space = ADDRESS_SPACE.lock();
+            let frames = address_space.as_mut()?.frames();
+            if frames.free_count() <= RESERVED_FRAMES {
+                return None;
+            }
+            frames.allocate()?
+        };
+        // SAFETY: the frame was free, so nothing else uses it.
+        unsafe { clear_frame(frame) };
+        Some(frame)
     }
 
     /// Returns the start of `frame_count` neighbouring frames, aligned to `alignment` bytes, which

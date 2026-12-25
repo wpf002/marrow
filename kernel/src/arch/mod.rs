@@ -6,9 +6,12 @@
 pub mod apic;
 pub mod descriptors;
 pub mod exception;
+pub mod user;
 
 #[cfg(target_os = "none")]
 pub mod context;
+#[cfg(target_os = "none")]
+pub mod control;
 #[cfg(target_os = "none")]
 mod cpu;
 #[cfg(target_os = "none")]
@@ -21,6 +24,8 @@ pub mod mmu;
 mod pic;
 #[cfg(target_os = "none")]
 mod tables;
+#[cfg(target_os = "none")]
+mod user_copy;
 
 #[cfg(target_os = "none")]
 pub use cpu::{
@@ -33,13 +38,16 @@ pub use cpu::{raise_interrupt, raise_nmi, write_port_u16};
 pub use tables::{EXCEPTION_STACK_SIZE, ExceptionStackTops, set_exception_stacks};
 #[cfg(all(target_os = "none", feature = "guest-tests"))]
 pub use tables::{exception_stack_tops, shorten_interrupt_table};
+#[cfg(target_os = "none")]
+pub use user_copy::copy_user_bytes;
 
 /// Replaces the firmware's segment and interrupt tables with the kernel's and silences the legacy
-/// interrupt controller. From here on every exception is reported,
-/// and using the FPU is one.
+/// interrupt controller. From here on every exception is reported, using the FPU is one, and no
+/// control state comes from the firmware except for the page tables.
 #[cfg(target_os = "none")]
 pub fn init() {
     tables::load();
     pic::remap_and_mask();
-    fpu::forbid_use();
+    control::init();
+    fpu::init();
 }
