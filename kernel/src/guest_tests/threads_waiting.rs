@@ -5,11 +5,12 @@ use crate::sync::SpinLock;
 use crate::task::{self, JoinHandle, WaitQueue};
 use crate::{error, time};
 use alloc::vec::Vec;
+use core::hint::spin_loop;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use core::time::Duration;
 
 pub fn wait_queue() -> bool {
-    alternate() && produce_and_consume() && wake_in_order() && wake_from_sleepers()
+    alternate() && produce_and_consume() && wake_in_order() && wake_from_sleeper()
 }
 
 /// Two threads take turns. A lost wakeup would stop both for good.
@@ -142,41 +143,45 @@ fn wake_in_order() -> bool {
     is_in_order
 }
 
-/// The timer interrupt makes the wakers ready while the machine is idle, or while a thread is
-/// anywhere between checking its condition and going to sleep.
-fn wake_from_sleepers() -> bool {
-    const WAKERS: usize = 8;
-    const ROUNDS: usize = 20;
-    static PERMITS: AtomicUsize = AtomicUsize::new(0);
-    static AVAILABLE: WaitQueue = WaitQueue::new();
+/// The timer interrupt makes a sleeper ready, which then wakes a waiter. The waiter spends so long
+/// between reading the flag and going to sleep that most ticks arrive in between. If the waker ran
+/// there, its wakeup would find nobody, and both threads would wait for good.
+fn wake_from_sleeper() -> bool {
+    const ROUNDS: usize = 60;
+    const SLEEP: Duration = Duration::from_millis(1);
+    /// Half a tick.
+    const CHECK_TIME: Duration = Duration::from_millis(5);
+    static IS_SET: AtomicBool = AtomicBool::new(false);
+    static SET: WaitQueue = WaitQueue::new();
+    static CLEARED: WaitQueue = WaitQueue::new();
+
+    fn take_slowly() -> bool {
+        let was_set = IS_SET.swap(false, Ordering::Relaxed);
+        let end = time::now() + CHECK_TIME;
+        while !was_set && time::now() < end {
+            spin_loop();
+        }
+        was_set
+    }
 
     let start = time::now();
-    let have_run = run_all("waker", 0..WAKERS + 1, |index| {
-        if index < WAKERS {
-            for _ in 0..ROUNDS {
-                task::sleep(Duration::from_millis(1 + index as u64 * 3));
-                PERMITS.fetch_add(1, Ordering::Relaxed);
-                AVAILABLE.wake_one();
-            }
-        } else {
-            for _ in 0..WAKERS * ROUNDS {
-                AVAILABLE.wait_until(|| {
-                    let permits = PERMITS.load(Ordering::Relaxed);
-                    let is_available = permits > 0;
-                    if is_available {
-                        PERMITS.store(permits - 1, Ordering::Relaxed);
-                    }
-                    is_available
-                });
+    let have_run = run_all("partner", [true, false], |is_waker| {
+        for _ in 0..ROUNDS {
+            if is_waker {
+                task::sleep(SLEEP);
+                IS_SET.store(true, Ordering::Relaxed);
+                SET.wake_one();
+                CLEARED.wait_until(|| !IS_SET.load(Ordering::Relaxed));
+            } else {
+                SET.wait_until(take_slowly);
+                CLEARED.wake_one();
             }
         }
     });
-    let left = PERMITS.load(Ordering::Relaxed);
     let elapsed = time::now().duration_since(start);
-    // Each round of the shortest sleeper takes at least its sleep.
-    let has_slept = elapsed >= Duration::from_millis(ROUNDS as u64);
-    if left != 0 || !has_slept {
-        error!("wait-queue: {left} permits are left after {elapsed:?}");
+    let has_slept = elapsed >= SLEEP * ROUNDS as u32;
+    if !has_slept {
+        error!("wait-queue: {ROUNDS} sleeps took only {elapsed:?}");
     }
-    have_run && left == 0 && has_slept
+    have_run && has_slept
 }
