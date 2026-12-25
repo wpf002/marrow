@@ -193,3 +193,25 @@ fn partitions_outside_the_disk_or_over_another_are_refused() {
         assert_eq!(disk.find(), Err(ReadError::Damaged), "{first} to {last}");
     }
 }
+
+#[test]
+fn any_header_with_a_right_checksum_gives_a_partition_on_the_disk_or_none() {
+    let mut state = 1_u32;
+    let mut random = |end: usize| {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (state >> 8) as usize % end
+    };
+    for _ in 0..5000 {
+        let mut disk = disk();
+        let (offset, value, bit) = (8 + random(84), random(256) as u8, random(8));
+        disk.change_headers(|header| {
+            header[offset] = if bit < 4 { value } else { header[offset] ^ 1 << bit };
+        });
+        let (offset, value) = (random(ENTRY_SIZE), random(256) as u8);
+        disk.change_entry(random(4), |entry| entry[offset] = value);
+        if let Ok(Some(found)) = disk.find() {
+            let end = found.first_sector.checked_add(found.sector_count).unwrap();
+            assert!(found.first_sector >= 34 && found.sector_count > 0 && end <= 267, "{found:?}");
+        }
+    }
+}

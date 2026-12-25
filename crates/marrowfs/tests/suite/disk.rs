@@ -40,6 +40,8 @@ impl Write {
 pub enum Event {
     Write(Write),
     Flush,
+    /// The disk has forgotten all pending writes but these.
+    Lost(Vec<Write>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,7 +52,7 @@ pub enum Fault {
     Torn,
     /// The request is carried out, and then reported as failed.
     Done,
-    /// The disk forgets all writes since the last flush.
+    /// The disk forgets half of the writes since the last flush.
     WritesLost,
 }
 
@@ -115,8 +117,17 @@ impl Disk {
     }
 
     fn lose_writes(&mut self) -> DiskError {
-        self.pending.clear();
+        let number = self.requests as usize;
+        let writes = self.pending.drain(..).enumerate();
+        let survivors: Vec<Write> = writes
+            .filter(|(index, _)| (index + number).is_multiple_of(2))
+            .map(|(_, write)| write)
+            .collect();
+        survivors.iter().for_each(|write| write.apply(&mut self.durable));
         self.bytes.copy_from_slice(&self.durable);
+        if let Some(events) = &mut self.events {
+            events.push(Event::Lost(survivors));
+        }
         DiskError::WritesLost
     }
 

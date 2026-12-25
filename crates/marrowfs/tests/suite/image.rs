@@ -29,14 +29,39 @@ impl Image {
 
     /// The block with the newer superblock.
     pub fn superblock(&mut self) -> usize {
-        let is_newer = |image: &mut Self| {
-            let generations = SUPERBLOCKS.map(|place| {
-                let block = image.block(place);
-                if block.starts_with(b"MarrowFS") { number(&block[24..]) + 1 } else { 0 }
-            });
-            generations[1] > generations[0]
-        };
-        SUPERBLOCKS[usize::from(is_newer(self))]
+        let [even, odd] = SUPERBLOCKS.map(|place| {
+            let block = self.block(place);
+            block.starts_with(b"MarrowFS").then(|| number(&block[24..]))
+        });
+        SUPERBLOCKS[usize::from(odd > even)]
+    }
+
+    /// The offsets of the inodes in use and what they are: file (1) or directory (2).
+    pub fn inodes(&mut self) -> Vec<(usize, u8)> {
+        let superblock = self.superblock() * BLOCK_SIZE;
+        let height = self.bytes[superblock + 64];
+        let leaves = self.leaves(superblock + 48, height);
+        let offsets = leaves
+            .iter()
+            .flat_map(|leaf| (0..INODES).map(move |index| leaf * BLOCK_SIZE + index * INODE_SIZE));
+        offsets.map(|offset| (offset, self.bytes[offset])).filter(|&(_, kind)| kind != 0).collect()
+    }
+
+    /// The data blocks of the tree whose root pointer is at `offset`.
+    pub fn leaves(&self, offset: usize, height: u8) -> Vec<usize> {
+        let mut blocks = vec![number(&self.bytes[offset..]) as usize];
+        for _ in 0..height {
+            blocks = blocks
+                .iter()
+                .filter(|&&block| block != 0)
+                .flat_map(|block| {
+                    (0..POINTERS).map(move |index| block * BLOCK_SIZE + index * POINTER_SIZE)
+                })
+                .map(|pointer| number(&self.bytes[pointer..]) as usize)
+                .collect();
+        }
+        blocks.retain(|&block| block != 0);
+        blocks
     }
 
     /// Corrects all checksums, so what was changed looks as if it was meant.
