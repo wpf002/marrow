@@ -1,17 +1,21 @@
 //! Programs that reach for memory and instructions that aren't theirs.
 
-use super::user::{Resources, run};
+use super::user::{Resources, run, run_together};
 use crate::arch::{self, mmu};
 use crate::error;
 use crate::memory;
 use abi::ExitStatus;
+use abi::layout::PAGE_SIZE;
 use alloc::boxed::Box;
+use alloc::vec::Vec;
 use bootinfo::layout;
 use core::hint::black_box;
 use core::ptr;
-use usertests::{Access, PLANTED_NAME, Violation, guard};
+use usertests::{Access, Kind, PLANTED_NAME, Violation, guard};
 
 const SUCCESS: ExitStatus = ExitStatus::Exited(0);
+const DEBUG: u8 = 1;
+const PAGE_FAULT: u8 = 14;
 const FILLER: u8 = 0x5a;
 
 /// Kernel memory that a program would find useful.
@@ -80,6 +84,28 @@ pub fn pointers() -> bool {
         && for_every_range("user-pointers", |address| run("pointers", address, SUCCESS))
 }
 
+/// The CPU delivers both exceptions on a stack that all processes share, and the kernel blocks while
+/// it ends a process. The host compares the addresses, so no frame may replace another.
+fn violate_together() -> bool {
+    const ROUNDS: u64 = 4;
+    const PAIRS: u64 = 20;
+    (0..ROUNDS).all(|round| {
+        let programs: Vec<_> = (0..PAIRS)
+            .flat_map(|pair| {
+                let page = (round * PAIRS + pair) * PAGE_SIZE;
+                [
+                    (Violation::Memory(Access::Read, page), PAGE_FAULT),
+                    (Violation::Kind(Kind::DebugTrap), DEBUG),
+                ]
+            })
+            .map(|(violation, vector)| {
+                ("violator", violation.to_argument(), ExitStatus::Killed { vector })
+            })
+            .collect();
+        run_together(&programs)
+    })
+}
+
 pub fn isolation() -> bool {
     const CR4_UMIP: u64 = 1 << 11;
     const NON_CANONICAL: [u64; 2] = [1 << 47, 0xffff_7fff_ffff_fff0];
@@ -96,5 +122,6 @@ pub fn isolation() -> bool {
         && all_accesses(0)
         && all_accesses(abi::layout::USER_END)
         && NON_CANONICAL.into_iter().all(all_accesses)
+        && violate_together()
         && before.are_back("violations")
 }

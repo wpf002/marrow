@@ -23,6 +23,8 @@ const ANNOUNCEMENT_PREFIX: &str = "exception ";
 /// Mirrored in `kernel/src/guest_tests/user_access.rs`: nine addresses in the kernel, page 0, the
 /// end of user memory and two that aren't canonical. The guard adds one of its own.
 const VIOLATED_ADDRESSES: usize = 14;
+/// Mirrored there as well: the processes that all fail at the same time.
+const CONCURRENT_VIOLATIONS: usize = 160;
 
 pub const ALL: &[TestCase] = &[
     user_case("user-exit", "[info] test passed: user-exit", |evidence| check_ends(evidence, 1)),
@@ -137,7 +139,7 @@ fn collect<'a>(
 
 fn check_isolation(evidence: &Evidence, has_umip: bool) -> Result<(), String> {
     let kinds = Kind::ALL.iter().filter(|kind| has_umip || !kind.needs_umip()).count();
-    check_ends(evidence, kinds + VIOLATED_ADDRESSES * Access::ALL.len())
+    check_ends(evidence, kinds + VIOLATED_ADDRESSES * Access::ALL.len() + CONCURRENT_VIOLATIONS)
 }
 
 /// The lines that `pointers` logs at its end, in which every unprintable byte is replaced.
