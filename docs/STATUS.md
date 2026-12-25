@@ -13,7 +13,7 @@ Last updated: 2026-12-25
 
 ## In progress
 
-- Nothing. M6 is next.
+- M6: MarrowFS, the file system calls, and disks that survive a reboot
 
 ## Blocked
 
@@ -133,3 +133,10 @@ Unverified:
 | 2026-12-25 | Its link never goes to a power saving state | The specification update says that the card can hang there |
 | 2026-12-25 | Received frames wait in a queue of 256 behind the ring | The card gets its buffers back at once |
 | 2026-12-25 | All PCI buses are searched, not only those behind the first one | Finding the root buses otherwise needs the ACPI interpreter. Asking an empty bus is cheap |
+| 2026-12-25 | MarrowFS is copy-on-write with two superblocks, not journaled | There is no replay code, data is as safe as metadata, and every crash leaves the state of one commit |
+| 2026-12-25 | No list of free blocks on the disk. A mount finds them by walking the trees | The list can't disagree with the files, and lost blocks come back at the next mount. The price is a slower mount of large volumes |
+| 2026-12-25 | All changes stay in memory until a commit has succeeded | After `WritesLost` everything can be written again |
+| 2026-12-25 | A volume whose trees are damaged is mounted read-only | What is intact can still be copied |
+| 2026-12-25 | Open files can't be removed | Files without a name would need clean-up after a crash |
+| 2026-12-25 | The kernel refuses `.` and `..`, and has no working directory | The runtime of programs can handle both, and the kernel has less to check |
+| 2026-12-25 | No interface for several filesystems | There is only one. FAT32 may need one in M10 |

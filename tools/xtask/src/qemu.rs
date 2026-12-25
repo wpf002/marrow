@@ -3,20 +3,18 @@
 use std::env;
 use std::ffi::OsString;
 use std::fs::File;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 
 use crate::{qmp, supervisor};
 
-const QEMU: &str = "qemu-system-x86_64";
+pub const QEMU: &str = "qemu-system-x86_64";
 const FIRMWARE_VARIABLE: &str = "MARROW_FIRMWARE";
 const FIRMWARE_IN_PREFIX: &str = "share/qemu/edk2-x86_64-code.fd";
 pub const DEFAULT_MACHINE: &str = "q35";
 pub const DEFAULT_IMAGE_INTERFACE: &str = "ide";
 pub const DEFAULT_CPU: &str = "max";
 const MACHINE_ARGUMENTS: [&str; 3] = ["-no-reboot", "-net", "none"];
-const INTERACTIVE_MEMORY: &str = "512M";
 /// The name is mirrored in `kernel/src/guest_tests/runner.rs`.
 const TEST_NAME_ITEM: &str = "opt/org.marrowos/test";
 
@@ -59,23 +57,6 @@ impl Drop for Process {
     }
 }
 
-/// Boots `image` in a window until the user closes it. Disk writes are discarded, which keeps the
-/// image fit for writing to a USB stick.
-///
-/// QEMU replaces this process, so it gets the terminal and every signal meant for `xtask`. This
-/// returns only if QEMU can't be started.
-pub fn run_interactive(image: &Path) -> Result<(), String> {
-    let mut command = base_command(
-        &firmware()?,
-        &format!("if={DEFAULT_IMAGE_INTERFACE},file={},snapshot=on", option_value(image)?),
-        DEFAULT_MACHINE,
-        DEFAULT_CPU,
-        INTERACTIVE_MEMORY,
-    )?;
-    command.args(["-serial", "stdio"]);
-    Err(format!("cannot start {QEMU}: {}", command.exec()))
-}
-
 /// What differs between headless machines.
 pub struct Setup<'a> {
     pub firmware: &'a Path,
@@ -116,7 +97,7 @@ fn headless_qemu(setup: &Setup) -> Result<Command, String> {
     Ok(command)
 }
 
-fn base_command(
+pub fn base_command(
     firmware: &Path,
     drive: &str,
     machine: &str,

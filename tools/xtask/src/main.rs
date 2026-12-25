@@ -14,6 +14,7 @@ mod programs;
 mod qemu;
 mod qmp;
 mod rig;
+mod run;
 mod screen;
 mod serial;
 mod supervisor;
@@ -38,7 +39,7 @@ fn run() -> Result<ExitCode, String> {
             println!("{}", args::USAGE);
         }
         Command::Image { loader, kernel, out } => image::build(&loader, &kernel, &out)?,
-        Command::Run { image } => qemu::run_interactive(&image)?,
+        Command::Run { image } => run::run_interactive(&image)?,
         Command::Test(options) => harness::run_all(cases::all(), &options)?,
         Command::CheckPrograms { released_kernel, guest_test_kernel, programs } => {
             programs::check(&released_kernel, &guest_test_kernel, &programs)?;

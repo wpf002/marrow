@@ -10,7 +10,7 @@ This describes the intended design. [STATUS.md](STATUS.md) says which parts exis
 4. It builds new page tables, exits boot services, collects the final memory map, loads CR3 and jumps to the kernel.
 5. The kernel receives a pointer to `BootInfo`, a `#[repr(C)]` struct defined in `crates/bootinfo`. A magic value and version are checked before any other field is read.
 6. The kernel loads its own GDT, TSS and IDT, then its own page tables. The loader's tables also cover holes and device memory, so they serve only until then.
-7. It finds the local APIC through ACPI, calibrates its timer and the clock, and starts the scheduler. The boot code goes on as the thread `main`. It starts the drivers. A device that is missing or fails is reported and left out. Then it runs the program `hello` in user mode and waits for it. If anything but a driver fails, the kernel logs the reason and stops.
+7. It finds the local APIC through ACPI, calibrates its timer and the clock, and starts the scheduler. The boot code goes on as the thread `main`. It starts the drivers. A device that is missing or fails is reported and left out. It mounts the root filesystem, runs `/bin/hello` from it in user mode and waits for it. If anything but a driver fails, the kernel logs the reason and stops.
 
 ## Virtual memory
 
@@ -44,7 +44,7 @@ A monolithic kernel. Drivers run in ring 0. It uses one CPU; other cores stay pa
 | `programs` | The programs embedded in the kernel image |
 | `syscall` | Entry path, argument validation, dispatch |
 | `drivers` | PCI, storage, network, input, framebuffer |
-| `fs` | VFS and MarrowFS |
+| `fs` | Paths, open files, and the mounted MarrowFS volume |
 | `net` | ARP, IPv4, ICMP, UDP, TCP, DHCP, DNS |
 
 Dependencies run downward: `syscall` uses `process`, `fs` and `net`; those use `task`, `memory` and `drivers`; `arch` depends on none of them. The exceptions are the two entry paths, which call `log`, `interrupts`, `process` and `syscall` to handle what arrived, and `arch::request_reschedule`, which raises a vector that `interrupts` defines.
@@ -108,7 +108,7 @@ A process is one thread with an address space of its own. `crates/abi` holds the
 - User frames are cleared before a program can see them.
 - Programs may use x87, MMX, SSE and SSE2. The state is saved with `FXSAVE` and restored with `FXRSTOR` at every switch, never lazily. AVX is off.
 - `crates/elf` checks executables for the loader and the kernel. It bounds every offset and address, and rejects segments that overlap, are writable and executable, or lie outside the allowed range, and entry points outside code.
-- Until there is a filesystem, programs are embedded in the kernel image and found by name. The released kernel has only `hello`.
+- `SpawnFile` starts a program from a file, which is read completely first. `Spawn` finds those embedded in the kernel image by name: the programs of the guest tests, and `hello` for a boot without a filesystem.
 
 An exception in user mode ends the process with a line such as `[info] process 3 (hello) killed: exception 14 (page fault), error code 0x5, address 0x…, rip 0x…`, and its parent gets the vector as the status.
 
@@ -128,7 +128,23 @@ User code enters through `SYSCALL`. The number is in `rax`, arguments in `rdi`, 
 | `Unmap` | Address, bytes | 0 |
 | `Spawn` | Name, length, argument | Id of the child |
 | `Wait` | Id, address for the status | 0 |
+| `Open` | Path, length, flags | Descriptor |
+| `Close` | Descriptor | 0 |
+| `Read` | Descriptor, buffer, length | Bytes read. 0 at the end of the file |
+| `Write` | Descriptor, buffer, length | Bytes written, which can be fewer. They are safe after `Sync` |
+| `Seek` | Descriptor, offset, origin | New position |
+| `Status` | Path, length, address for the status | 0 |
+| `StatusOfOpen` | Descriptor, address for the status | 0 |
+| `ReadDirectory` | Descriptor, address for an entry | 1, or 0 after the last entry |
+| `MakeDirectory` | Path, length | 0 |
+| `Remove` | Path, length | 0. Takes files and empty directories |
+| `Rename` | Old path, length, new path, length | 0. Replaces a file by a file |
+| `Sync` | | 0 once all changes so far are safe |
+| `SpawnFile` | Path, length, argument | Id of the child |
 
+- Paths are absolute. `.` and `..` are refused, so programs resolve them themselves. Repeated slashes and one at the end are ignored.
+- A process has at most 32 open files. The lowest free number becomes the descriptor. Children inherit none.
+- A `Sync` that fails says why: `WritesLost`, `DiskFailed`, `ReadOnly` or `Corrupted`. Any later one that succeeds covers the same changes too.
 - `SYSCALL` leaves the user's stack pointer in place. With one CPU, the entry code finds the kernel stack through a static, so the kernel needs no `swapgs`. Interrupts are masked until the stack is switched.
 - The way back is always `iretq`. `SYSRET` can fault in ring 0 on a return address that isn't canonical, and runs in ring 0 on the user's stack. The last page of the lower half is never mapped, so the address after a `SYSCALL` is always canonical.
 - Every user pointer and length is checked for overflow, for lying in the user range, and for mapped pages with the needed permission. Data is copied through one pair of functions, `copy_from_user` and `copy_to_user`. No other code uses a user address. A page fault in the copy instruction makes the call fail, and a fault anywhere else in the kernel is fatal.
@@ -173,7 +189,66 @@ Each card has one thread, which moves arrived frames from the card's ring into a
 
 ### Storage
 
-MarrowFS is a block filesystem with 4 KiB blocks, a superblock, allocation bitmaps, inodes with extents, and a metadata journal replayed at mount. Disks use GPT.
+`crates/marrowfs` holds the format and all logic of MarrowFS. It is `no_std`, knows disks only through a trait, and runs on the host as well: in its tests, in `tools/xtask`, which creates and checks volumes, and later in the installer. A volume lies in a GPT partition with a type GUID of its own.
+
+#### Consistency
+
+MarrowFS is copy-on-write. Nothing that the last commit refers to is ever overwritten. A commit turns all changes since the last one into the new state at once, for data as well as for metadata. After a loss of power the volume holds exactly the state of one commit: the last one that was confirmed, or the one that was being written.
+
+Changes collect in memory. A commit starts when a program calls `Sync`, when the next operation wouldn't fit in the cache or on the disk otherwise, and every 5 seconds. It goes through these steps in this order:
+
+1. Write every changed block to a place that is free in the last commit. The order doesn't matter.
+2. Flush the disk.
+3. Write the superblock of the new generation over the older of the two superblocks.
+4. Flush the disk.
+5. Only now release the blocks that the commit before used and this one doesn't.
+
+- An operation is never split between two commits. A `Write` of more than 64 KiB is several operations.
+- If step 1 or 2 fails, nothing is lost, because all changes stay in memory. The caller gets the error, and the next commit writes everything again, also after `WritesLost`.
+- If step 3 or 4 fails, nobody knows which superblock the disk will have. The volume then changes nothing until the same commit, with the same bytes at the same places, has succeeded.
+- So a `Sync` that succeeds confirms all changes before it, including those for which an earlier one failed.
+- A mount flushes the disk before the first change. The superblock that it found may still be in the disk's cache only.
+
+A superblock counts if its checksum is right, and the valid one with the higher generation wins. Every pointer to a block holds the CRC-32 of that block, so damage is noticed when the block is read. It gives an error and never wrong data.
+
+#### Format
+
+All numbers are little-endian, and all bytes without a meaning are zero. A block has 4096 bytes. Blocks 0 and 256 are the superblocks, for even and odd generations. They are 1 MiB apart, because a flash drive that loses power can damage what lies beside the block it writes. All others are allocated as needed.
+
+| Superblock | Bytes |
+|---|---|
+| Magic `MarrowFS`, version 1, block size | 0, 8 and 12 |
+| Number of blocks, generation, volume id | 16, 24 and 32 to 47 |
+| Pointer to the inode table, height of its tree | 48 to 63, 64 |
+| Number of inodes in the table, a multiple of 32 | 72 |
+| CRC-32 of all bytes before it | 4092 |
+
+A pointer has 16 bytes: the block number, the CRC-32 of the block, and four zero bytes. A pointer of zeros stands for blocks that were never written and read as zeros. Files, directories and the inode table are trees. With height 0 the pointer leads to the only data block. Each level above has blocks of 256 pointers, up to height 4.
+
+An inode has 128 bytes: the kind (0 free, 1 file, 2 directory), the height of its tree, the size at byte 8, the pointer at 16, and at 32 the inode of the parent, for directories only. Inode 0 is never used, and inode 1 is the root directory, which is its own parent.
+
+A directory is an array of entries of 128 bytes: the inode at byte 0, the length of the name at 8, the kind at 9, and the name from 16 on. A free entry is all zeros. Entries never move, so a listing continues where it stopped even if the directory changes meanwhile.
+
+The disk has no list of free blocks. A mount walks all trees down to the pointers of the data blocks and marks what they use. This also finds blocks with two owners and pointers that lead outside. It reads one block for each MiB of file data, at most. If the walk fails, the volume is mounted read-only, and what is intact can still be read.
+
+| Limit | Value |
+|---|---|
+| Volume | 4 MiB to 1 TiB |
+| File | 16 TiB, with holes |
+| Name | 112 bytes of UTF-8 without `/` and control characters |
+| Path | 1024 bytes |
+| Entries in a directory | 131072. Finding a name takes time proportional to their number |
+| Cache | 4 MiB, allocated at the mount |
+
+The last 64 free blocks are kept for removing files, because that needs new blocks before it frees old ones. There are no hard or symbolic links, owners, permissions or times. The kernel has no calendar yet.
+
+#### In the kernel
+
+`fs` resolves paths, keeps the mounted volume, and connects it to a `BlockDevice` of the drivers. One lock that lets its waiters sleep covers the volume, so operations run one after another, and one owner does all flushes of the disk. All buffers are allocated at the mount.
+
+The kernel mounts the first partition with the type GUID of MarrowFS as `/`, in the order in which the disks were found. Without one it logs a warning and goes on. There is one volume, and only one kind of filesystem, so there is no table of mounts and no interface for others.
+
+The table of open files of a process is part of its entry in the process table, and disappears when the process ends. A file or directory that is open can't be removed or replaced. The call gives `Busy`.
 
 ## Userland
 
