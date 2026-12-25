@@ -1,5 +1,7 @@
 //! The machine that a person uses.
 
+mod disk;
+
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 
@@ -10,11 +12,13 @@ use crate::qemu::{
 
 const INTERACTIVE_MEMORY: &str = "512M";
 
-/// Boots `disk` in a window until the user closes it. What the system writes stays on it.
+/// Boots `disk` in a window until the user closes it, after putting the system of `image` on it.
+/// What the system writes stays there.
 ///
 /// QEMU replaces this process, so it gets the terminal and every signal meant for `xtask`. This
 /// returns only if QEMU can't be started.
-pub fn run_interactive(disk: &Path) -> Result<(), String> {
+pub fn run_interactive(image: &Path, disk: &Path) -> Result<(), String> {
+    disk::prepare(image, disk)?;
     let mut command = base_command(
         &firmware()?,
         &format!("if={DEFAULT_IMAGE_INTERFACE},file={}", option_value(disk)?),

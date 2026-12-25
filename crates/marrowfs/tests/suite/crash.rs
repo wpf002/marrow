@@ -27,7 +27,8 @@ struct Recording {
     synced: Vec<(usize, u64)>,
 }
 
-/// Runs operations until each one succeeds. The faults, if there are any, end at some point.
+/// Runs operations until each one succeeds. The faults, if there are any, end at some point. Only a
+/// failed `sync` isn't repeated, unless it is the last operation, so changes meet a commit in doubt.
 fn record(
     mut disk: Disk,
     mut model: Model,
@@ -46,9 +47,16 @@ fn record(
         states: BTreeMap::from([(first_generation, model.clone())]),
         synced: Vec::new(),
     };
-    for operation in operations {
-        while let Err(error) = operation.apply_to_volume(&mut volume) {
+    for (number, operation) in operations.iter().enumerate() {
+        let is_sync = matches!(operation, Operation::Sync);
+        let is_repeated = !is_sync || number + 1 == operations.len();
+        let mut result = operation.apply_to_volume(&mut volume);
+        while let Err(error) = result {
             assert!(matches!(error, Error::Device(_)), "{operation:.80?}: {error}");
+            if !is_repeated {
+                break;
+            }
+            result = operation.apply_to_volume(&mut volume);
         }
         // An operation commits only what came before it, however often it is repeated.
         let events = volume.device_mut().events.as_mut().unwrap();
@@ -62,7 +70,7 @@ fn record(
         }
         recording.events.append(events);
         operation.apply_to_model(&mut model).unwrap();
-        if matches!(operation, Operation::Sync) {
+        if is_sync && result.is_ok() {
             recording.synced.push((recording.events.len(), volume.generation()));
             assert!(recording.states[&volume.generation()] == model);
         }
@@ -402,10 +410,14 @@ fn a_crash_during_the_format_leaves_no_part_of_the_old_volume() {
     pair.run(Operation::Sync);
     pair.run(Operation::write("/old", 0, data(2, 60_000)));
     pair.run(Operation::Sync);
-    let mut disk = Disk::from_bytes(pair.volume.into_device().bytes);
-    let old_generation = 2;
+    crash_during_format(pair.volume.into_device().bytes, 2);
+    // Here no block can look right because it was right before.
+    crash_during_format(vec![0xa5; BLOCKS * BLOCK_SIZE], 0);
+}
+
+fn crash_during_format(before: Vec<u8>, old_generation: u64) {
+    let mut disk = Disk::from_bytes(before.clone());
     disk.start_recording();
-    let before = disk.bytes.clone();
     marrowfs::format(&mut disk, crate::disk::ID).unwrap();
     let recording = Recording {
         before,

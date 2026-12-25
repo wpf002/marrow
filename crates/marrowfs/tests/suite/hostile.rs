@@ -324,23 +324,16 @@ fn entry_offset(image: &mut Image, directory: &str, name: &str) -> usize {
     found.next().unwrap()
 }
 
-#[test]
-fn the_check_names_each_kind_of_damage() {
-    assert_eq!(verdict(|_| {}), Ok(()));
-    type Change = Box<dyn Fn(&mut Image)>;
-    let inode = |path: &'static str, field: usize, value: u64| -> Change {
+type Damages = Vec<(&'static str, Box<dyn Fn(&mut Image)>)>;
+
+fn damaged_inodes() -> Damages {
+    let inode = |path: &'static str, field: usize, value: u64| -> Box<dyn Fn(&mut Image)> {
         Box::new(move |image| {
             let offset = inode_offset(image, path) + field;
             put(image, offset, value);
         })
     };
-    let entry = |name: &'static str, change: fn(&mut Image, usize)| -> Change {
-        Box::new(move |image| {
-            let offset = entry_offset(image, "/d", name);
-            change(image, offset);
-        })
-    };
-    let cases: Vec<(&str, Change)> = vec![
+    vec![
         ("an inode has an unknown kind", inode("/empty", 0, 3)),
         (
             "a directory entry leads to a free inode",
@@ -367,6 +360,17 @@ fn the_check_names_each_kind_of_damage() {
                 put(image, offset, block);
             }),
         ),
+    ]
+}
+
+fn damaged_entries() -> Damages {
+    let entry = |name: &'static str, change: fn(&mut Image, usize)| -> Box<dyn Fn(&mut Image)> {
+        Box::new(move |image| {
+            let offset = entry_offset(image, "/d", name);
+            change(image, offset);
+        })
+    };
+    vec![
         (
             "a directory entry has another kind than its inode",
             entry("medium", |image, offset| {
@@ -417,8 +421,13 @@ fn the_check_names_each_kind_of_damage() {
                 put(image, offset, node);
             }),
         ),
-    ];
-    for (expected, change) in cases {
+    ]
+}
+
+#[test]
+fn the_check_names_each_kind_of_damage() {
+    assert_eq!(verdict(|_| {}), Ok(()));
+    for (expected, change) in damaged_inodes().into_iter().chain(damaged_entries()) {
         assert_eq!(verdict(change), Err(Error::Corrupted(expected)));
     }
 }
