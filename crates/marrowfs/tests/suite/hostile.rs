@@ -432,6 +432,40 @@ fn the_check_names_each_kind_of_damage() {
     }
 }
 
+/// Writes the checksum of a block to the pointer that leads to it.
+fn repair_pointer(image: &mut Image, pointer: usize) {
+    let block = number(&image.bytes[pointer..]) as usize;
+    let checksum = crc32::checksum(image.block(block));
+    image.bytes[pointer + 8..pointer + 12].copy_from_slice(&checksum.to_le_bytes());
+}
+
+#[test]
+fn a_block_in_the_cache_is_not_given_out_for_a_wrong_checksum() {
+    let (mut image, _) = sample();
+    let medium = inode_offset(&mut image, "/d/medium");
+    let shared = image.leaves(medium + 16, image.bytes[medium + 1])[0];
+    let short = inode_offset(&mut image, "/d/e/short");
+    put(&mut image, short + 16, shared as u64);
+    image.repair();
+    image.bytes[short + 24] ^= 1;
+    let superblock = image.superblock() * BLOCK_SIZE;
+    let table = number(&image.bytes[superblock + 48..]) as usize * BLOCK_SIZE;
+    let table_leaf = (short / BLOCK_SIZE) as u64;
+    let mut pointers = (0..BLOCK_SIZE).step_by(POINTER_SIZE).map(|offset| table + offset);
+    let pointer = pointers.find(|&at| number(&image.bytes[at..]) == table_leaf).unwrap();
+    repair_pointer(&mut image, pointer);
+    repair_pointer(&mut image, superblock + 48);
+    let block = image.block(superblock / BLOCK_SIZE);
+    let checksum = crc32::checksum(&block[..4092]);
+    block[4092..].copy_from_slice(&checksum.to_le_bytes());
+
+    let mut volume = Volume::mount(Disk::from_bytes(image.bytes), OPTIONS).unwrap();
+    assert_eq!(volume.damage(), Some(Error::Corrupted("a block has two owners")));
+    read_file(&mut volume, "/d/medium").unwrap();
+    let error = read_file(&mut volume, "/d/e/short").err();
+    assert_eq!(error, Some(Error::Corrupted("a block doesn't match its checksum")));
+}
+
 #[test]
 fn directories_that_contain_each_other_are_found() {
     let circle = |image: &mut Image| {
