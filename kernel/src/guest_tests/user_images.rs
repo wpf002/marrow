@@ -222,11 +222,7 @@ fn fill_all_segments(intact: &[u8]) -> bool {
 const ROUNDS: usize = 12;
 
 pub fn leaks() -> bool {
-    // The first round creates tables that the kernel keeps.
-    if !end_in_every_way() || !leave_children() {
-        return false;
-    }
-    let before = Resources::now();
+    let Some(before) = Resources::after_peak() else { return false };
     (0..ROUNDS).all(|_| end_in_every_way() && before.are_back("processes that ended"))
         && (0..ROUNDS).all(|_| leave_children())
         && before.come_back("processes without a parent")
@@ -247,7 +243,7 @@ fn end_in_every_way() -> bool {
         Kind::Halt,
         Kind::UndefinedInstruction,
         Kind::RaiseX87Error,
-        Kind::PushOutsideAddressSpace,
+        Kind::FaultWithoutStack,
     ];
     run("exiter", exiter::argument(0, -3), ExitStatus::Exited(-3))
         && run("limits", limits::LEAVE_MEMORY, SUCCESS)

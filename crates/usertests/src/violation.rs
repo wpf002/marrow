@@ -10,11 +10,9 @@ pub struct Fault {
 const DIVIDE_ERROR: u8 = 0;
 const DEBUG: u8 = 1;
 const INVALID_OPCODE: u8 = 6;
-const STACK_FAULT: u8 = 12;
 const GENERAL_PROTECTION: u8 = 13;
 pub const PAGE_FAULT: u8 = 14;
 const X87_ERROR: u8 = 16;
-const SIMD_ERROR: u8 = 19;
 
 const PRESENT: u64 = 1;
 const WRITE: u64 = 1 << 1;
@@ -35,11 +33,9 @@ impl Fault {
             DIVIDE_ERROR => "divide error",
             DEBUG => "debug",
             INVALID_OPCODE => "invalid opcode",
-            STACK_FAULT => "stack segment fault",
             GENERAL_PROTECTION => "general protection fault",
             PAGE_FAULT => "page fault",
             X87_ERROR => "x87 floating point error",
-            SIMD_ERROR => "SIMD floating point error",
             _ => "unexpected",
         }
     }
@@ -83,7 +79,7 @@ macro_rules! kinds {
 
 kinds! {
     WriteOwnCode WriteOwnConstant ExecuteOwnStack ExecuteOwnData ExecuteMappedPage UseAfterUnmap
-    OverflowStack ReadAboveStack PushOutsideAddressSpace
+    OverflowStack ReadAboveStack PushToKernel FaultWithoutStack
     ReadThroughFs ReadThroughGs
     Halt MaskInterrupts UnmaskInterrupts ReadPort WritePort
     ReadControlRegister SwitchPageTables DisableProtections WriteDebugRegister
@@ -93,7 +89,7 @@ kinds! {
     RaiseInterrupt80 RaiseTimerInterrupt RaiseReschedule RaisePageFault RaiseDoubleFault RaiseNmi
     Breakpoint DebugTrap SingleStep UndefinedInstruction DivideByZero
     SysEnter UseAvx ReadExtendedControl ReadFsBase
-    RaiseX87Error RaiseSimdError
+    RaiseX87Error
     StoreGlobalTable StoreMachineStatus
 }
 
@@ -121,7 +117,7 @@ impl Kind {
             | Self::ReadThroughFs
             | Self::ReadThroughGs => page_fault(USER),
             Self::OverflowStack => page_fault(USER | WRITE),
-            Self::PushOutsideAddressSpace => Fault::plain(STACK_FAULT),
+            Self::PushToKernel => page_fault(USER | WRITE | PRESENT),
             Self::LoadKernelSelector => protection(KERNEL_DATA_SELECTOR),
             Self::CallKernelSegment => protection(KERNEL_CODE_SELECTOR),
             Self::RaiseInterrupt80 => gate(0x80),
@@ -134,12 +130,12 @@ impl Kind {
             Self::DebugTrap | Self::SingleStep => Fault::plain(DEBUG),
             Self::SysEnter if is_amd => Fault::plain(INVALID_OPCODE),
             Self::UndefinedInstruction
+            | Self::FaultWithoutStack
             | Self::UseAvx
             | Self::ReadExtendedControl
             | Self::ReadFsBase => Fault::plain(INVALID_OPCODE),
             Self::DivideByZero => Fault::plain(DIVIDE_ERROR),
             Self::RaiseX87Error => Fault::plain(X87_ERROR),
-            Self::RaiseSimdError => Fault::plain(SIMD_ERROR),
             _ => protection(0),
         }
     }

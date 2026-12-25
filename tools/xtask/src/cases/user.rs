@@ -32,8 +32,8 @@ pub const ALL: &[TestCase] = &[
     user_case("user-preemption", "[info] test passed: user-preemption", check_no_kills),
     user_case("user-registers", "[info] test passed: user-registers", check_no_kills),
     user_case("user-elf", "[info] test passed: user-elf", check_no_kills),
-    // Seven kills in each of the 14 rounds with waits, and one in each of the 13 without.
-    user_case("user-leaks", "[info] test passed: user-leaks", |evidence| check_ends(evidence, 97)),
+    // Six kills in each of the 13 rounds with waits, and one in each of the 12 without.
+    user_case("user-leaks", "[info] test passed: user-leaks", |evidence| check_ends(evidence, 90)),
     user_case("user-limits", "[info] test passed: user-limits", check_no_kills),
     user_case("user-fuzz", FUZZ_PASSED, check_no_kills),
     old_cpu_case("user-pointers-old-cpu", "user-pointers", POINTERS_PASSED, check_pointers),

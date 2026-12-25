@@ -35,6 +35,18 @@ impl Resources {
         }
     }
 
+    /// The kernel keeps page tables for as many stacks as there were at once, and the largest heap.
+    /// This makes it use more of both than a test does, so that whatever is missing later is lost.
+    pub fn after_peak() -> Option<Self> {
+        const LIFETIME_MILLISECONDS: u32 = 300;
+        drop(AllFrames::take());
+        let sleeper = ("exiter", exiter::argument(LIFETIME_MILLISECONDS, 0), SUCCESS);
+        let all_ended = run_together(&[sleeper; CAPACITY]);
+        // The next thread to run frees the stack of the one that ended last.
+        task::sleep(Duration::from_millis(20));
+        all_ended.then(Self::now)
+    }
+
     /// True if they are the same now.
     pub fn are_back(&self, step: &str) -> bool {
         let now = Self::now();
@@ -182,10 +194,7 @@ pub fn fuzz() -> bool {
             ("limits", limits::LEAVE_MEMORY, SUCCESS),
         ])
     };
-    if !run("hello", 0, SUCCESS) || !run("limits", limits::LEAVE_MEMORY, SUCCESS) {
-        return false;
-    }
-    let before = Resources::now();
+    let Some(before) = Resources::after_peak() else { return false };
     run_all(FUZZERS) && before.come_back("random calls") && run("fresh", 3, ExitStatus::Exited(3))
 }
 
@@ -193,7 +202,7 @@ pub fn limits() -> bool {
     let is_within_limits = run("limits", limits::MEMORY, SUCCESS)
         && run("limits", limits::CHILDREN, SUCCESS)
         && run("limits", limits::LEAVE_MEMORY, SUCCESS);
-    let before = Resources::now();
+    let Some(before) = Resources::after_peak() else { return false };
     // The second one gets the frames that the first one has filled.
     is_within_limits
         && run("limits", limits::LEAVE_MEMORY, SUCCESS)

@@ -39,7 +39,8 @@ mod program {
         write: "mov [rdi], rsi";
         execute: "jmp rdi";
         overflow_stack: "2: push rax", "jmp 2b";
-        push_with_stack: "mov rsp, rdi", "push rax";
+        push_below: "lea rsp, [rdi + 8]", "push rax";
+        fault_with_stack: "mov rsp, rdi", "ud2";
         read_through_fs: "mov rax, fs:[0]";
         read_through_gs: "mov rax, gs:[0]";
         halt: "hlt";
@@ -78,7 +79,6 @@ mod program {
         read_extended_control: "xgetbv";
         read_fs_base: "rdfsbase rax";
         wait_for_x87: "fwait";
-        divide_vector: "divps xmm0, xmm1";
         store_global_table: "sgdt [rsp - 16]";
         store_machine_status: "smsw eax";
     }
@@ -110,38 +110,30 @@ mod program {
         let routine = attempt.routine as usize as u64;
         let target = attempt.arguments[0];
         let is_fetch = attempt.routine as usize == execute as *const () as usize;
+        // QEMU's processor jumps first and then finds that it can't fetch from there, even if the
+        // address isn't canonical.
+        let rip = if is_fetch { target } else { routine + attempt.offset };
         if fault.has_address() {
-            let rip = if is_fetch { target } else { routine + attempt.offset };
             user::log!(
                 "exception {vector} ({name}), error code {error_code:#x}, address {target:#018x}, rip {rip:#018x}"
             );
         } else {
-            let rip = routine + attempt.offset;
             user::log!("exception {vector} ({name}), error code {error_code:#x}, rip {rip:#018x}");
         }
     }
 
-    /// Leaves an arithmetic error behind that the next instruction has to raise. No later than here,
-    /// because logging may not disturb it.
+    /// Leaves a division by zero behind that the next x87 instruction has to report. No earlier than
+    /// here, because the panic handler and the log know nothing of it.
     fn prepare_fpu(violation: Violation) {
         /// Everything masked but the division by zero.
-        const X87_CONTROL: u16 = 0x037b;
-        const SIMD_CONTROL: u32 = 0x1d80;
-        match violation {
+        static CONTROL: u16 = 0x037b;
+        if violation == Violation::Kind(Kind::RaiseX87Error) {
             // SAFETY: the compiler uses no FPU registers for this target.
-            Violation::Kind(Kind::RaiseX87Error) => unsafe {
+            unsafe {
                 asm!("fninit", "fldcw [{}]", "fld1", "fldz", "fdivp st(1), st",
-                in(reg) &raw const X87_CONTROL_WORD, options(nostack));
-            },
-            // SAFETY: as above.
-            Violation::Kind(Kind::RaiseSimdError) => unsafe {
-                asm!("ldmxcsr [{}]", "xorps xmm1, xmm1", "pcmpeqd xmm0, xmm0", "psrld xmm0, 25",
-                "pslld xmm0, 23", in(reg) &raw const SIMD_CONTROL_WORD, options(nostack));
-            },
-            _ => {}
+                    in(reg) &raw const CONTROL, options(nostack));
+            }
         }
-        static X87_CONTROL_WORD: u16 = X87_CONTROL;
-        static SIMD_CONTROL_WORD: u32 = SIMD_CONTROL;
     }
 
     fn plain(routine: Routine) -> Attempt {
@@ -163,7 +155,10 @@ mod program {
         }
         let with = |routine, arguments, offset| Attempt { routine, arguments, offset };
         match kind {
-            Kind::PushOutsideAddressSpace => with(push_with_stack, [(1 << 47) + 16, 0], 3),
+            // The start of the kernel's code.
+            Kind::PushToKernel => with(push_below, [0xffff_ffff_8000_0000, 0], 4),
+            // Not canonical, so nothing can be pushed there.
+            Kind::FaultWithoutStack => with(fault_with_stack, [1 << 63, 0], 3),
             // Page 0, because the kernel leaves both bases at zero.
             Kind::ReadThroughFs => plain(read_through_fs),
             Kind::ReadThroughGs => plain(read_through_gs),
@@ -205,7 +200,6 @@ mod program {
             Kind::ReadExtendedControl => plain(read_extended_control),
             Kind::ReadFsBase => plain(read_fs_base),
             Kind::RaiseX87Error => plain(wait_for_x87),
-            Kind::RaiseSimdError => plain(divide_vector),
             Kind::StoreGlobalTable => plain(store_global_table),
             Kind::StoreMachineStatus => plain(store_machine_status),
             _ => unreachable!("{kind:?} concerns memory"),

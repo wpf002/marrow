@@ -88,11 +88,10 @@ pub fn isolation() -> bool {
     let all_accesses = |address| Access::ALL.into_iter().all(|access| guard_with(access, address));
     let kinds =
         if mmu::read_cr4() & CR4_UMIP != 0 { guard::ALL_KINDS_WITH_UMIP } else { guard::ALL_KINDS };
-    // The kernel must have dropped every trace of a program once its parent has ended.
     if !run("guard", kinds, SUCCESS) {
         return false;
     }
-    let before = Resources::now();
+    let Some(before) = Resources::after_peak() else { return false };
     for_every_range("user-isolation", all_accesses)
         && all_accesses(0)
         && all_accesses(abi::layout::USER_END)
