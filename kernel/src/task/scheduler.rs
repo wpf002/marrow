@@ -3,7 +3,8 @@
 //! This only keeps the books. Its callers switch stacks and unmap those of finished threads, so
 //! nothing here allocates, and all of it is tested on the host.
 
-use super::table::{ThreadId, ThreadIndex, ThreadQueue, ThreadTable};
+use super::table::{ThreadId, ThreadIndex, ThreadQueue, ThreadTable, UserThread};
+use crate::arch::user::UserContext;
 use crate::time::Instant;
 
 /// Exactly one thread runs. Every other one is ready, sleeping, in a wait queue, waiting to join a
@@ -19,6 +20,16 @@ pub struct Scheduler<Stack> {
     /// The thread that the CPU is leaving, from [`Self::next_switch`] to [`Self::finish_switch`].
     leaving: Option<ThreadIndex>,
     is_current_finished: bool,
+}
+
+/// What the CPU must do to leave one thread for another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Switch {
+    /// Where the next thread stopped.
+    pub stack_pointer: u64,
+    /// The programs of the two threads.
+    pub from: Option<UserContext>,
+    pub to: Option<UserContext>,
 }
 
 impl<Stack> Scheduler<Stack> {
@@ -51,6 +62,20 @@ impl<Stack> Scheduler<Stack> {
 
     pub fn current_name(&self) -> &'static str {
         self.table[self.current()].name
+    }
+
+    /// `None` for the boot stack.
+    pub fn current_stack(&self) -> Option<&Stack> {
+        self.table[self.current()].stack.as_ref()
+    }
+
+    pub fn current_user(&self) -> Option<UserThread> {
+        self.table[self.current()].user
+    }
+
+    pub fn set_current_user(&mut self, user: Option<UserThread>) {
+        let current = self.current();
+        self.table[current].user = user;
     }
 
     pub fn has_ready_thread(&self) -> bool {
@@ -112,10 +137,10 @@ impl<Stack> Scheduler<Stack> {
         woken.is_some()
     }
 
-    /// Chooses the next thread and returns its stack pointer. `None` if the current one goes on.
+    /// Chooses the next thread and returns how to get there. `None` if the current one goes on.
     /// The current thread must have been put where it belongs, for example by
     /// [`Self::give_way`]. After the switch, [`Self::finish_switch`] must follow.
-    pub fn next_switch(&mut self) -> Option<u64> {
+    pub fn next_switch(&mut self) -> Option<Switch> {
         let current = self.current();
         let next = self.ready.pop(&mut self.table).or(self.idle);
         let next = next.expect("the idle thread can always run");
@@ -125,7 +150,12 @@ impl<Stack> Scheduler<Stack> {
         assert!(self.leaving.is_none(), "the last switch was never finished");
         self.leaving = Some(current);
         self.current = Some(next);
-        Some(self.table[next].stack_pointer)
+        let context = |thread: ThreadIndex| self.table[thread].user.map(|user| user.context);
+        Some(Switch {
+            stack_pointer: self.table[next].stack_pointer,
+            from: context(current),
+            to: context(next),
+        })
     }
 
     /// Records where the thread stopped that the CPU has left. If it is finished, removes it,
@@ -219,13 +249,40 @@ mod tests {
         let mut machine = Machine::new(&["a"]);
         let scheduler = &mut machine.scheduler;
         scheduler.give_way();
-        assert_eq!(scheduler.next_switch(), Some(1));
+        let next_stack = |scheduler: &mut Scheduler<u64>| {
+            scheduler.next_switch().map(|switch| switch.stack_pointer)
+        };
+        assert_eq!(next_stack(scheduler), Some(1));
         assert_eq!(scheduler.finish_switch(77), None);
         scheduler.give_way();
-        assert_eq!(scheduler.next_switch(), Some(77));
+        assert_eq!(next_stack(scheduler), Some(77));
         assert_eq!(scheduler.finish_switch(88), None);
         scheduler.give_way();
-        assert_eq!(scheduler.next_switch(), Some(88));
+        assert_eq!(next_stack(scheduler), Some(88));
+    }
+
+    #[test]
+    fn a_switch_names_the_programs_of_both_threads() {
+        let mut machine = Machine::new(&["a", "b"]);
+        let user = |process| UserThread { process, context: UserContext::from_raw(process, 0) };
+        machine.give_way();
+        machine.scheduler.set_current_user(Some(user(1)));
+        machine.give_way();
+        machine.scheduler.set_current_user(Some(user(2)));
+        let mut contexts = Vec::new();
+        for _ in 0..4 {
+            machine.scheduler.give_way();
+            let switch = machine.scheduler.next_switch().unwrap();
+            machine.scheduler.finish_switch(0);
+            contexts.push((switch.from, switch.to));
+        }
+        let [first, second] = [user(1), user(2)].map(|user| Some(user.context));
+        assert_eq!(
+            contexts,
+            [(second, None), (None, first), (first, second), (second, None)],
+            "main has no program"
+        );
+        assert_eq!(machine.scheduler.current_user(), None);
     }
 
     #[test]

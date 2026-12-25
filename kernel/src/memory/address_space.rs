@@ -6,7 +6,9 @@ use super::frames::{FrameAllocator, place_bitmap};
 use super::memory_map::MemoryMap;
 use super::{MemoryError, direct_map_address};
 use crate::arch::mmu;
-use bootinfo::layout::{BOOT_STACK_BOTTOM, BOOT_STACK_TOP, KERNEL_IMAGE_BASE, PAGE_SIZE};
+use bootinfo::layout::{
+    BOOT_STACK_BOTTOM, BOOT_STACK_TOP, KERNEL_HEAP_BASE, KERNEL_IMAGE_BASE, PAGE_SIZE,
+};
 use bootinfo::{BootInfo, FramebufferInfo, MemoryRegion};
 use core::ops::Range;
 use core::ptr::with_exposed_provenance_mut;
@@ -31,24 +33,45 @@ struct FrameTables {
 impl TableMemory for FrameTables {
     fn allocate(&mut self) -> Result<u64, PagingError> {
         let table = self.frames.allocate().ok_or(PagingError::OutOfMemory)?;
-        // SAFETY: the frame was free, so nothing else uses it, and the direct map has all frames
-        // of the allocator writable.
-        unsafe { entry_pointer(table, 0).write_bytes(0, ENTRIES_PER_TABLE) };
+        // SAFETY: the frame was free, so nothing else uses it.
+        unsafe { clear_frame(table) };
         Ok(table)
     }
 
     unsafe fn entry(&self, table: u64, index: usize) -> u64 {
-        // SAFETY: the caller guarantees that this is an entry of a table in RAM. Volatile because
-        // the CPU sets accessed and dirty bits in tables that it uses.
-        unsafe { entry_pointer(table, index).read_volatile() }
+        // SAFETY: passed on to the caller.
+        unsafe { read_entry(table, index) }
     }
 
     unsafe fn set_entry(&mut self, table: u64, index: usize, entry: u64) {
-        // Finishes earlier writes to a table that this entry links, or to a page that it unmaps.
-        compiler_fence(Ordering::SeqCst);
-        // SAFETY: as for `entry`, and the caller vouches for the new value.
-        unsafe { entry_pointer(table, index).write_volatile(entry) }
+        // SAFETY: passed on to the caller.
+        unsafe { write_entry(table, index, entry) }
     }
+}
+
+/// # Safety
+/// Nothing may use the frame, which must come from the frame allocator.
+pub(super) unsafe fn clear_frame(frame: u64) {
+    // SAFETY: the direct map has all frames of the allocator writable, and the caller vouches for
+    // the rest.
+    unsafe { entry_pointer(frame, 0).write_bytes(0, ENTRIES_PER_TABLE) };
+}
+
+/// # Safety
+/// As for [`TableMemory::entry`], for tables in single frames.
+pub(super) unsafe fn read_entry(table: u64, index: usize) -> u64 {
+    // SAFETY: the caller guarantees that this is an entry of a table in RAM. Volatile because the
+    // CPU sets accessed and dirty bits in tables that it uses.
+    unsafe { entry_pointer(table, index).read_volatile() }
+}
+
+/// # Safety
+/// As for [`TableMemory::set_entry`], for tables in single frames.
+pub(super) unsafe fn write_entry(table: u64, index: usize, entry: u64) {
+    // Finishes earlier writes to a table that this entry links, or to a page that it unmaps.
+    compiler_fence(Ordering::SeqCst);
+    // SAFETY: as for `read_entry`, and the caller vouches for the new value.
+    unsafe { entry_pointer(table, index).write_volatile(entry) }
 }
 
 fn entry_pointer(table: u64, index: usize) -> *mut u64 {
@@ -89,6 +112,8 @@ impl AddressSpace {
         )?;
         for_each_mapping(memory, &constant_image, |mapping| space.tables.map(mapping))?;
         space.tables.map(&framebuffer)?;
+        // The direct map below never changes, so processes can share the whole upper half.
+        space.tables.complete_root(KERNEL_HEAP_BASE)?;
 
         let region_bytes = boot_info.memory_region_count * size_of::<MemoryRegion>() as u64;
         for (address, byte_length) in [

@@ -15,7 +15,7 @@ static SPURIOUS_COUNT: AtomicU64 = AtomicU64::new(0);
 static STRAY_COUNT: AtomicU64 = AtomicU64::new(0);
 
 /// Called by the entry code for every vector from 32 up.
-pub extern "sysv64" fn dispatch(vector: u64) {
+pub fn dispatch(vector: u64) {
     match vector as u8 {
         TIMER_VECTOR => {
             // Comes first, because the scheduler may switch to another thread and return much

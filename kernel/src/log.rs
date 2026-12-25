@@ -16,6 +16,8 @@ use core::sync::atomic::{AtomicU8, Ordering};
 pub enum Level {
     Info,
     Error,
+    /// Text from a program.
+    User,
     #[cfg(feature = "guest-tests")]
     Test,
 }
@@ -25,6 +27,7 @@ impl Level {
         match self {
             Self::Info => "[info] ",
             Self::Error => "[error] ",
+            Self::User => "[user] ",
             #[cfg(feature = "guest-tests")]
             Self::Test => "[test] ",
         }

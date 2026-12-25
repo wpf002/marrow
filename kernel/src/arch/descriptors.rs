@@ -1,7 +1,8 @@
 //! Encodings of the descriptors that the CPU reads from the GDT and the IDT.
 
-/// Every segment here is present and belongs to ring 0.
 const PRESENT: u64 = 1 << 7;
+/// The privilege level of a segment that ring 3 may use. Every other one belongs to ring 0.
+const RING_3: u64 = 3 << 5;
 const CODE_OR_DATA: u64 = 1 << 4;
 const EXECUTABLE: u64 = 1 << 3;
 /// Readable for code, writable for data.
@@ -15,9 +16,11 @@ const PAGE_GRANULARITY: u64 = 1 << 3;
 const DEFAULT_32_BIT: u64 = 1 << 2;
 const LONG_MODE_CODE: u64 = 1 << 1;
 
-/// The CPU ignores base and limit of these two in 64-bit mode. They cover everything.
+/// The CPU ignores base and limit of these in 64-bit mode. They cover everything.
 pub const KERNEL_CODE: u64 = flat_segment(EXECUTABLE, PAGE_GRANULARITY | LONG_MODE_CODE);
 pub const KERNEL_DATA: u64 = flat_segment(0, PAGE_GRANULARITY | DEFAULT_32_BIT);
+pub const USER_CODE: u64 = flat_segment(RING_3 | EXECUTABLE, PAGE_GRANULARITY | LONG_MODE_CODE);
+pub const USER_DATA: u64 = flat_segment(RING_3, PAGE_GRANULARITY | DEFAULT_32_BIT);
 
 const fn flat_segment(kind: u64, flags: u64) -> u64 {
     const LIMIT_LOW: u64 = 0xffff;
@@ -54,6 +57,8 @@ mod tests {
     fn flat_segments_have_their_architectural_values() {
         assert_eq!(KERNEL_CODE, 0x00af_9b00_0000_ffff);
         assert_eq!(KERNEL_DATA, 0x00cf_9300_0000_ffff);
+        assert_eq!(USER_CODE, 0x00af_fb00_0000_ffff);
+        assert_eq!(USER_DATA, 0x00cf_f300_0000_ffff);
     }
 
     #[test]

@@ -14,6 +14,7 @@ pub mod guest_tests;
 pub mod handoff;
 pub mod memory;
 pub mod memory_summary;
+pub mod process;
 pub mod serial;
 pub mod sync;
 pub mod task;
@@ -27,3 +28,5 @@ pub mod interrupts;
 pub mod log;
 #[cfg(target_os = "none")]
 pub mod programs;
+#[cfg(target_os = "none")]
+pub mod syscall;

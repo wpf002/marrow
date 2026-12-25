@@ -15,8 +15,8 @@ const FEATURE_SMAP: u32 = 1 << 20;
 /// In `ecx` of the structured feature leaf.
 const FEATURE_UMIP: u32 = 1 << 2;
 
-const EFER: u32 = 0xc000_0080;
-const EFER_NO_EXECUTE_ENABLE: u64 = 1 << 11;
+pub(super) const EFER: u32 = 0xc000_0080;
+pub(super) const EFER_NO_EXECUTE_ENABLE: u64 = 1 << 11;
 const CR0_WRITE_PROTECT: u64 = 1 << 16;
 const CR3_ADDRESS_MASK: u64 = 0x000f_ffff_ffff_f000;
 const CR4_UMIP: u64 = 1 << 11;
@@ -58,10 +58,10 @@ pub fn enable_protections() -> Result<Protections, MissingProtection> {
     }
     let supported = supported_cr4_protections();
     // SAFETY: the CPU has NXE and every CR4 bit in `supported`. The bits only take rights away:
-    // the kernel doesn't rely on writing to read-only pages, on executing no-execute pages, or on
-    // touching user pages, of which there are none.
+    // the kernel doesn't rely on writing to read-only pages or on executing no-execute pages. It
+    // touches user pages only in `user_copy`, which suspends SMAP.
     unsafe {
-        write_efer(read_efer() | EFER_NO_EXECUTE_ENABLE);
+        write_model_specific_register(EFER, read_efer() | EFER_NO_EXECUTE_ENABLE);
         write_cr0(read_cr0() | CR0_WRITE_PROTECT);
         write_cr4(read_cr4() | supported);
         if supported & CR4_SMAP != 0 {
@@ -80,6 +80,11 @@ pub fn enable_protections() -> Result<Protections, MissingProtection> {
         Some((name, _)) => Err(MissingProtection(name)),
         None => Ok(Protections { cr4 }),
     }
+}
+
+/// True if ring 0 can access user pages only between `stac` and `clac`.
+pub(super) fn is_user_access_prevented() -> bool {
+    read_cr4() & CR4_SMAP != 0
 }
 
 fn supported_cr4_protections() -> u64 {
@@ -125,7 +130,7 @@ pub fn flush_page(virtual_address: u64) {
     }
 }
 
-pub(super) fn read_cr0() -> u64 {
+pub fn read_cr0() -> u64 {
     let value;
     // SAFETY: reading CR0 has no side effects, and the kernel runs in ring 0.
     unsafe { asm!("mov {}, cr0", out(reg) value, options(nomem, nostack, preserves_flags)) };
@@ -139,7 +144,7 @@ pub(super) unsafe fn write_cr0(value: u64) {
     unsafe { asm!("mov cr0, {}", in(reg) value, options(nostack, preserves_flags)) };
 }
 
-pub(super) fn read_cr4() -> u64 {
+pub fn read_cr4() -> u64 {
     let value;
     // SAFETY: reading CR4 has no side effects, and the kernel runs in ring 0.
     unsafe { asm!("mov {}, cr4", out(reg) value, options(nomem, nostack, preserves_flags)) };
@@ -161,7 +166,7 @@ fn read_efer() -> u64 {
 
 /// # Safety
 /// The CPU must have the register, and reading it must have no side effect.
-pub(super) unsafe fn read_model_specific_register(register: u32) -> u64 {
+pub unsafe fn read_model_specific_register(register: u32) -> u64 {
     let (high, low): (u32, u32);
     // SAFETY: the caller vouches for the register, and the kernel runs in ring 0.
     unsafe {
@@ -172,12 +177,13 @@ pub(super) unsafe fn read_model_specific_register(register: u32) -> u64 {
 }
 
 /// # Safety
-/// As for [`write_cr4`].
-unsafe fn write_efer(value: u64) {
+/// The CPU must have the register, and the new value must keep everything working that the kernel
+/// relies on.
+pub(super) unsafe fn write_model_specific_register(register: u32, value: u64) {
     let (high, low) = ((value >> u32::BITS) as u32, value as u32);
-    // SAFETY: the caller vouches for the value.
+    // SAFETY: the caller vouches for register and value.
     unsafe {
-        asm!("wrmsr", in("ecx") EFER, in("edx") high, in("eax") low,
+        asm!("wrmsr", in("ecx") register, in("edx") high, in("eax") low,
             options(nostack, preserves_flags));
     }
 }
