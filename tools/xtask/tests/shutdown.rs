@@ -7,11 +7,12 @@ use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// Records its own process id and its parent's, then ignores its input like a hung QEMU.
+/// Records its own process id and its parent's, then ignores its input like a hung QEMU. `xtask`
+/// starts several at once, so each writes a file of its own before it replaces the record.
 const STAND_IN: &str = "#!/bin/sh
 trap '' TERM INT HUP
-echo \"$$ $PPID\" > \"$STAND_IN_RECORD.partial\"
-mv \"$STAND_IN_RECORD.partial\" \"$STAND_IN_RECORD\"
+echo \"$$ $PPID\" > \"$STAND_IN_RECORD.$$\"
+mv \"$STAND_IN_RECORD.$$\" \"$STAND_IN_RECORD\"
 exec sleep 300
 ";
 const STEP_TIME_LIMIT: Duration = Duration::from_secs(20);

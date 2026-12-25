@@ -7,6 +7,8 @@ cd "$(dirname "$0")/.."
 
 readonly RUST_VERSION="1.95.0"
 readonly BREW_PACKAGES=(qemu mtools gptfdisk)
+# The first release with "-run-with exit-with-parent", which make test uses.
+readonly OLDEST_QEMU="10.2"
 readonly DIRECTORIES=(
   boot/src           # UEFI loader
   kernel/src         # kernel
@@ -35,6 +37,39 @@ create_file() {
   echo "create  $path"
 }
 
+# Succeeds if version $1 is $2 or newer. Both are numbers separated by dots.
+is_at_least() {
+  local -a actual oldest
+  local index
+  IFS=. read -r -a actual <<<"$1"
+  IFS=. read -r -a oldest <<<"$2"
+  for index in "${!oldest[@]}"; do
+    ((${actual[index]:-0} > oldest[index])) && return 0
+    ((${actual[index]:-0} < oldest[index])) && return 1
+  done
+  return 0
+}
+
+# Prints the version of the QEMU that make test would start.
+qemu_version() {
+  local output
+  output="$(qemu-system-x86_64 --version)" || fail "qemu-system-x86_64 does not run"
+  [[ "$output" =~ version\ ([0-9]+(\.[0-9]+)+) ]] || fail "unexpected QEMU version: $output"
+  echo "${BASH_REMATCH[1]}"
+}
+
+ensure_qemu_version() {
+  local version
+  version="$(qemu_version)"
+  if ! is_at_least "$version" "$OLDEST_QEMU"; then
+    echo "upgrade qemu $version"
+    brew upgrade qemu
+    version="$(qemu_version)"
+    is_at_least "$version" "$OLDEST_QEMU" ||
+      fail "QEMU $OLDEST_QEMU or newer is needed, but $(command -v qemu-system-x86_64) is $version"
+  fi
+}
+
 install_host_tools() {
   [[ "$(uname -s)" == "Darwin" ]] || fail "this script supports macOS hosts only"
   command -v brew >/dev/null || fail "Homebrew is required: https://brew.sh"
@@ -44,6 +79,7 @@ install_host_tools() {
   for package in "${BREW_PACKAGES[@]}"; do
     brew list --versions "$package" >/dev/null || brew install "$package"
   done
+  ensure_qemu_version
   rustup toolchain install "$RUST_VERSION" --profile minimal --no-self-update \
     --component rustfmt,clippy \
     --target x86_64-unknown-none,x86_64-unknown-uefi

@@ -8,6 +8,7 @@ use bootinfo::layout;
 use crate::evidence::Evidence;
 use crate::fault::{ExpectedFault, Hit, Target};
 use crate::harness::{Expectation, TestCase};
+use crate::qemu::DEFAULT_MACHINE;
 
 const BOOT_COMPLETE: &str = "[info] boot complete";
 const LOADER_PREFIX: &str = "[loader] ";
@@ -38,15 +39,21 @@ pub const ALL: &[TestCase] = &[
     TestCase {
         name: "boot",
         guest_test: None,
+        machine: DEFAULT_MACHINE,
         memory: DEFAULT_MEMORY,
         time_limit: TIME_LIMIT,
+        is_timed: false,
+        nmi_after: None,
         expectation: Expectation::Completion { line: BOOT_COMPLETE, check: check_boot },
     },
     TestCase {
         name: "boot-6g",
         guest_test: None,
+        machine: DEFAULT_MACHINE,
         memory: LARGE_MEMORY,
         time_limit: TIME_LIMIT,
+        is_timed: false,
+        nmi_after: None,
         expectation: Expectation::Completion { line: BOOT_COMPLETE, check: check_large_boot },
     },
     check_case("cpu-tables", "cpu-tables", "[info] test passed: cpu-tables", DEFAULT_MEMORY),
@@ -134,6 +141,17 @@ pub const ALL: &[TestCase] = &[
             target: None,
         },
     ),
+    // Shows that NMIs from the host arrive, which every fault case relies on after its report.
+    TestCase {
+        nmi_after: Some("[test] host-nmi: waiting"),
+        ..fault_case(
+            "host-nmi",
+            ExpectedFault::Exception {
+                description: &["exception 2 (non-maskable interrupt), error code 0x0"],
+                target: None,
+            },
+        )
+    },
     fault_case("panic-locked", ExpectedFault::Panic { message: "the outputs are locked" }),
 ];
 
@@ -147,8 +165,11 @@ const fn check_case(
     TestCase {
         name,
         guest_test: Some(guest_test),
+        machine: DEFAULT_MACHINE,
         memory,
         time_limit: TIME_LIMIT,
+        is_timed: false,
+        nmi_after: None,
         // The harness has already refused any error line.
         expectation: Expectation::Completion { line: passed, check: |_| Ok(()) },
     }
@@ -159,8 +180,11 @@ const fn fault_case(name: &'static str, expected: ExpectedFault) -> TestCase {
     TestCase {
         name,
         guest_test: Some(name),
+        machine: DEFAULT_MACHINE,
         memory: DEFAULT_MEMORY,
         time_limit: TIME_LIMIT,
+        is_timed: false,
+        nmi_after: None,
         expectation: Expectation::Fault(expected),
     }
 }

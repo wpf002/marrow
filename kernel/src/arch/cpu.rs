@@ -49,6 +49,28 @@ pub fn raise_nmi() {
     unsafe { asm!("int 2") }
 }
 
+/// Only for code whose interrupts can be handled: the interrupt table is loaded and no lock is held.
+pub fn enable_interrupts() {
+    // SAFETY: every vector has a gate, and handlers leave the interrupted state as it was. `nomem`
+    // is left out so that the compiler doesn't move memory accesses across it.
+    unsafe { asm!("sti", options(nostack)) }
+}
+
+pub fn are_interrupts_enabled() -> bool {
+    const INTERRUPT_FLAG: u64 = 1 << 9;
+    let flags: u64;
+    // SAFETY: this only reads the flags, through a push that is popped again.
+    unsafe { asm!("pushfq", "pop {}", out(reg) flags, options(nomem, preserves_flags)) };
+    flags & INTERRUPT_FLAG != 0
+}
+
+/// Enables interrupts and halts until one has been handled. Nothing can be missed in between,
+/// because `sti` takes effect only after the next instruction.
+pub fn wait_for_interrupt() {
+    // SAFETY: as for `enable_interrupts`, and `hlt` only waits.
+    unsafe { asm!("sti", "hlt", options(nostack)) }
+}
+
 pub fn disable_interrupts() {
     // SAFETY: masking interrupts can't break memory safety. `nomem` is left out so that the
     // compiler doesn't move memory accesses across it.

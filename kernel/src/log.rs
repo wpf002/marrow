@@ -9,7 +9,7 @@ use crate::sync::SpinLock;
 use bootinfo::FramebufferInfo;
 use core::fmt::{self, Write};
 use core::panic::PanicInfo;
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicU8, Ordering};
 
 #[derive(Clone, Copy)]
 pub enum Level {
@@ -85,8 +85,14 @@ static SCREEN_CELLS: SpinLock<CellBuffer> = SpinLock::new([0; MAX_COLUMNS * MAX_
 /// What a panic needs to draw on the screen while the interrupted code holds [`OUTPUTS`].
 static SCREEN_INFO: SpinLock<Option<FramebufferInfo>> = SpinLock::new(None);
 static PANIC_CELLS: SpinLock<CellBuffer> = SpinLock::new([0; MAX_COLUMNS * MAX_ROWS]);
-/// How many fatal errors have been reported or are being reported.
-static REPORT_COUNT: AtomicU32 = AtomicU32::new(0);
+/// One of the `REPORT` constants. It only moves forward.
+static REPORT_PROGRESS: AtomicU8 = AtomicU8::new(REPORT_NONE);
+const REPORT_NONE: u8 = 0;
+const REPORT_RUNNING: u8 = 1;
+/// A second fatal error struck during the report of the first.
+const REPORT_NESTED: u8 = 2;
+/// Everything about the first error is out.
+const REPORT_COMPLETE: u8 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AttachError {
@@ -164,18 +170,24 @@ pub fn report_exception(exception: &Exception) -> ! {
 }
 
 /// Reports a fatal error and stops the CPU. A second one while the first is being reported, such
-/// as a stack overflow in the formatting code, goes to serial only. A third stops the CPU at once.
+/// as a stack overflow in the formatting code, goes to serial only. A third stops the CPU at once,
+/// and so does one after a complete report, such as an NMI that wakes the halted CPU.
 ///
 /// The interrupted code may hold any lock and will never release it, so this waits for none and
 /// uses a UART handle of its own.
 fn report(message: fmt::Arguments) -> ! {
     arch::disable_interrupts();
-    match REPORT_COUNT.fetch_add(1, Ordering::Relaxed) {
-        0 => report_everywhere(message),
-        1 => report_nested(message),
-        _ => {}
+    if advance_report(REPORT_NONE, REPORT_RUNNING) {
+        report_everywhere(message);
+    } else if advance_report(REPORT_RUNNING, REPORT_NESTED) {
+        report_nested(message);
     }
     arch::halt_forever()
+}
+
+/// Returns false if the progress isn't `from`. One step, because an NMI can strike at any point.
+fn advance_report(from: u8, to: u8) -> bool {
+    REPORT_PROGRESS.compare_exchange(from, to, Ordering::Relaxed, Ordering::Relaxed).is_ok()
 }
 
 fn report_everywhere(message: fmt::Arguments) {
@@ -184,6 +196,7 @@ fn report_everywhere(message: fmt::Arguments) {
         write_report(serial, message);
     }
     report_on_screen(message);
+    REPORT_PROGRESS.store(REPORT_COMPLETE, Ordering::Relaxed);
     if let Some(serial) = &mut serial {
         write_line(serial, "", format_args!("[panic] halted"));
     }

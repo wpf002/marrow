@@ -2,7 +2,9 @@
 
 use std::fs::{self, File};
 use std::io;
+use std::num::NonZero;
 use std::path::{self, Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -17,7 +19,11 @@ const FAILURE_GRACE: Duration = Duration::from_millis(500);
 /// How long the guest may take from the first line of a panic report to the last. It draws the
 /// report on the screen in between.
 const REPORT_TIME_LIMIT: Duration = Duration::from_secs(30);
+/// How long a kernel that wrongly reacts to an NMI gets to show it on serial.
+const NMI_GRACE: Duration = Duration::from_millis(300);
 const REPORTED_LINES: usize = 25;
+/// Every guest keeps one core busy. More at once would slow each other down on small hosts.
+const MOST_PARALLEL_CASES: usize = 4;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct TestOptions {
@@ -28,15 +34,23 @@ pub struct TestOptions {
     pub artifacts: PathBuf,
     /// Replaces the limit of every case.
     pub time_limit: Option<Duration>,
+    /// Runs only the case with this name.
+    pub only: Option<String>,
 }
 
 pub struct TestCase {
     pub name: &'static str,
     /// The guest test to run. Without one the case boots the released image.
     pub guest_test: Option<&'static str>,
+    /// As QEMU's `-machine` takes it.
+    pub machine: &'static str,
     /// A size as QEMU's `-m` takes it.
     pub memory: &'static str,
     pub time_limit: Duration,
+    /// The case measures time, so nothing else may run beside it.
+    pub is_timed: bool,
+    /// The host sends the guest an NMI once this line is on serial.
+    pub nmi_after: Option<&'static str>,
     pub expectation: Expectation,
 }
 
@@ -44,28 +58,62 @@ pub struct TestCase {
 pub enum Expectation {
     /// This line is on serial, and no failure line is.
     Completion { line: &'static str, check: fn(&Evidence) -> Result<(), String> },
-    /// The kernel reports exactly this fault and stops.
+    /// The kernel reports exactly this fault and stops. An NMI after the report changes nothing.
     Fault(ExpectedFault),
+    /// The first failure line is this one, and it is the last line on serial.
+    Error { line: &'static str },
 }
 
-/// Runs every case, also after a failure, and fails if any of them did.
+/// Runs every selected case, also after a failure, and fails if any of them did. Cases that measure
+/// time run one by one after all others.
 pub fn run_all(cases: &[TestCase], options: &TestOptions) -> Result<(), String> {
     let firmware = qemu::firmware()?;
-    let mut failures = 0;
-    for case in cases {
-        println!("test {} ...", case.name);
-        let started = Instant::now();
-        let outcome = run_case(case, options, &firmware);
-        let seconds = started.elapsed().as_secs_f64();
-        match outcome {
-            Ok(()) => println!("test {} passed in {seconds:.1} s", case.name),
-            Err(error) => {
-                failures += 1;
-                println!("test {} FAILED in {seconds:.1} s: {error}", case.name);
-            }
-        }
+    let is_selected = |case: &&TestCase| options.only.as_ref().is_none_or(|only| only == case.name);
+    let (timed, untimed): (Vec<&TestCase>, Vec<&TestCase>) =
+        cases.iter().filter(is_selected).partition(|case| case.is_timed);
+    let count = timed.len() + untimed.len();
+    if count == 0 {
+        return Err("no test case has that name".to_owned());
     }
-    if failures == 0 { Ok(()) } else { Err(format!("{failures} of {} tests failed", cases.len())) }
+    let run = |case: &TestCase| run_and_print(case, options, &firmware);
+    let cores = thread::available_parallelism().map_or(1, NonZero::get);
+    let failures = count_failures(&untimed, (cores / 2).clamp(1, MOST_PARALLEL_CASES), run)
+        + count_failures(&timed, 1, run);
+    if failures == 0 { Ok(()) } else { Err(format!("{failures} of {count} tests failed")) }
+}
+
+/// Calls `run` for every case, on `worker_count` threads that each take the next one left.
+fn count_failures(
+    cases: &[&TestCase],
+    worker_count: usize,
+    run: impl Fn(&TestCase) -> bool + Sync,
+) -> usize {
+    let next = AtomicUsize::new(0);
+    let failures = AtomicUsize::new(0);
+    thread::scope(|scope| {
+        for _ in 0..worker_count {
+            scope.spawn(|| {
+                while let Some(case) = cases.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    if !run(case) {
+                        failures.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+            });
+        }
+    });
+    failures.into_inner()
+}
+
+/// Returns true if the case passed.
+fn run_and_print(case: &TestCase, options: &TestOptions, firmware: &Path) -> bool {
+    let started = Instant::now();
+    let outcome = run_case(case, options, firmware);
+    let seconds = started.elapsed().as_secs_f64();
+    match &outcome {
+        Ok(()) => println!("test {} passed in {seconds:.1} s", case.name),
+        Err(error) => println!("test {} FAILED in {seconds:.1} s: {error}", case.name),
+    }
+    outcome.is_ok()
 }
 
 fn run_case(case: &TestCase, options: &TestOptions, firmware: &Path) -> Result<(), String> {
@@ -92,6 +140,17 @@ fn judge(case: &TestCase, evidence: &Evidence) -> Result<(), String> {
             None => check(evidence),
         },
         Expectation::Fault(expected) => fault::check(expected, evidence),
+        Expectation::Error { line } => check_error(line, &evidence.serial),
+    }
+}
+
+fn check_error(expected: &str, serial: &[String]) -> Result<(), String> {
+    let first = serial::first_failure(serial);
+    let last = serial.iter().rfind(|line| !line.is_empty()).map(String::as_str);
+    if first == Some(expected) && last == Some(expected) {
+        Ok(())
+    } else {
+        Err(format!("the first failure is {first:?} and the last line {last:?}, not {expected:?}"))
     }
 }
 
@@ -107,12 +166,23 @@ fn capture(
         firmware,
         image: &files.disk,
         serial_log: &files.serial,
+        machine: case.machine,
         memory: case.memory,
         guest_test: case.guest_test,
     })?;
     let mut machine = Machine::start(command, create(&files.qemu_log)?)?;
+    if let Some(line) = case.nmi_after {
+        let ready = Expectation::Completion { line, check: |_| Ok(()) };
+        wait_for_guest(&mut machine, &files.serial, &ready, time_limit)?;
+        machine.qmp.connect()?;
+        machine.qmp.inject_nmi()?;
+    }
     wait_for_guest(&mut machine, &files.serial, &case.expectation, time_limit)?;
     machine.qmp.connect()?;
+    if let Expectation::Fault(_) = case.expectation {
+        machine.qmp.inject_nmi()?;
+        thread::sleep(NMI_GRACE);
+    }
     machine.qmp.screendump(&files.screen)?;
     drop(machine);
 
@@ -153,6 +223,11 @@ fn progress(lines: &[String], expectation: &Expectation) -> Progress {
                 Some(line) => Progress::Failed(line.clone()),
                 None => Progress::Running,
             },
+        },
+        Expectation::Error { line } => match failure {
+            Some(failure) if failure != *line => Progress::Failed(failure.to_owned()),
+            Some(_) => Progress::Done,
+            None => Progress::Running,
         },
     }
 }
@@ -331,6 +406,48 @@ mod tests {
             let log = format!("[info] kernel\n{line}\n");
             let progress = progress(&serial::lines(log.as_bytes()), &FAULT);
             assert_eq!(progress, Progress::Failed(line.to_owned()));
+        }
+    }
+
+    #[test]
+    fn an_error_case_needs_that_error_first_and_last() {
+        const EXPECTED: &str = "[error] no timer";
+        let expectation = Expectation::Error { line: EXPECTED };
+        let after = |log: &str| {
+            let lines = serial::lines(log.as_bytes());
+            (progress(&lines, &expectation), check_error(EXPECTED, &lines).is_ok())
+        };
+        assert_eq!(after("[info] kernel\n"), (Progress::Running, false));
+        assert_eq!(after("[info] kernel\n[error] no timer\n\n"), (Progress::Done, true));
+        assert_eq!(after("[error] no timer\n[info] boot complete\n"), (Progress::Done, false));
+        let other = Progress::Failed("[error] disk".to_owned());
+        assert_eq!(after("[error] disk\n[error] no timer\n"), (other, false));
+    }
+
+    #[test]
+    fn every_case_runs_once_and_failures_are_counted() {
+        const fn case(name: &'static str) -> TestCase {
+            TestCase {
+                name,
+                guest_test: None,
+                machine: "",
+                memory: "",
+                time_limit: Duration::ZERO,
+                is_timed: false,
+                nmi_after: None,
+                expectation: COMPLETION,
+            }
+        }
+        const CASES: [TestCase; 5] = [case("a"), case("b"), case("c"), case("d"), case("e")];
+        for worker_count in [1, 3, 8] {
+            let names = std::sync::Mutex::new(Vec::new());
+            let failures = count_failures(&CASES.each_ref(), worker_count, |case: &TestCase| {
+                names.lock().unwrap().push(case.name);
+                !["b", "e"].contains(&case.name)
+            });
+            let mut names = names.into_inner().unwrap();
+            names.sort_unstable();
+            assert_eq!((names, failures), (vec!["a", "b", "c", "d", "e"], 2));
         }
     }
 

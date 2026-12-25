@@ -15,6 +15,7 @@ pub mod memory;
 pub mod memory_summary;
 pub mod serial;
 pub mod sync;
+pub mod task;
 
 #[cfg(target_os = "none")]
 pub mod boot;

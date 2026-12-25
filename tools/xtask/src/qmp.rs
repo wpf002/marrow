@@ -14,6 +14,7 @@ const REPLY_TIME_LIMIT: Duration = Duration::from_secs(30);
 pub struct Client<W> {
     commands: W,
     messages: Receiver<io::Result<String>>,
+    is_connected: bool,
 }
 
 impl<W: Write> Client<W> {
@@ -27,16 +28,27 @@ impl<W: Write> Client<W> {
                 }
             }
         });
-        Self { commands, messages }
+        Self { commands, messages, is_connected: false }
     }
 
-    /// Waits for the greeting and leaves negotiation mode. Must come before any other command.
+    /// Waits for the greeting and leaves negotiation mode. Must come before any other command. Does
+    /// nothing if it has already succeeded.
     pub fn connect(&mut self) -> Result<(), String> {
+        if self.is_connected {
+            return Ok(());
+        }
         let greeting = self.receive(Instant::now() + REPLY_TIME_LIMIT)?;
         if greeting.get("QMP").is_none() {
             return Err(format!("unexpected QMP greeting: {greeting:?}"));
         }
-        self.execute("{\"execute\":\"qmp_capabilities\"}")
+        self.execute("{\"execute\":\"qmp_capabilities\"}")?;
+        self.is_connected = true;
+        Ok(())
+    }
+
+    /// Sends an NMI to the guest through its local APIC.
+    pub fn inject_nmi(&mut self) -> Result<(), String> {
+        self.execute("{\"execute\":\"inject-nmi\"}")
     }
 
     /// Saves the display as a PPM file. QEMU answers once the file is complete.
@@ -95,6 +107,7 @@ mod tests {
         let mut client = client(&format!(
             "{GREETING}{{\"return\": {{}}}}\n{{\"event\": \"RESUME\"}}\n{{\"return\": {{}}}}\n"
         ));
+        client.connect().unwrap();
         client.connect().unwrap();
         client.screendump(Path::new("/a \"b\"/screen.ppm")).unwrap();
         assert_eq!(

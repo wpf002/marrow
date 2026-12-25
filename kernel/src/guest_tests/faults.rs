@@ -1,6 +1,7 @@
 //! Each function here causes one fatal fault.
 
 use super::runner::announce;
+use crate::log::Level;
 use crate::{arch, log, memory};
 use bootinfo::layout;
 use core::arch::asm;
@@ -99,6 +100,12 @@ pub fn fault_without_handler(name: &str) {
 
 pub fn raise_nmi(_name: &str) {
     arch::raise_nmi();
+}
+
+/// The host sends the NMI once it has seen this line.
+pub fn wait_for_nmi(name: &str) {
+    log::write(Level::Test, format_args!("{name}: waiting"));
+    arch::halt_forever();
 }
 
 pub fn panic_with_locked_outputs(_name: &str) {

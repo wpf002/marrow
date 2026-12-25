@@ -13,6 +13,7 @@ Usage: cargo xtask <command>
   run --image <path>
       Boot the image in QEMU with serial on stdio, discarding disk writes
   test --image <path> --guest-test-image <path> [--artifacts <directory>] [--time-limit <seconds>]
+       [--only <case>]
       Boot the released image and the one with the guest tests headless, and check the serial log
       and the screen
 
@@ -60,7 +61,7 @@ pub fn parse(mut arguments: impl Iterator<Item = OsString>) -> Result<Command, S
         Some("test") => {
             let mut options = Options::parse(
                 arguments,
-                &["--image", "--guest-test-image", "--artifacts", "--time-limit"],
+                &["--image", "--guest-test-image", "--artifacts", "--time-limit", "--only"],
             )?;
             Ok(Command::Test(TestOptions {
                 image: options.required("--image")?.into(),
@@ -73,6 +74,7 @@ pub fn parse(mut arguments: impl Iterator<Item = OsString>) -> Result<Command, S
                     .take("--time-limit")
                     .map(|value| parse_seconds(&value))
                     .transpose()?,
+                only: options.take("--only").map(parse_case_name).transpose()?,
             }))
         }
         Some(supervisor::SUBCOMMAND) => {
@@ -90,6 +92,10 @@ fn parse_seconds(value: &OsStr) -> Result<Duration, String> {
         .filter(|&seconds| seconds > 0)
         .map(|seconds| Duration::from_secs(seconds.into()))
         .ok_or_else(|| format!("--time-limit needs a whole number of seconds, got {value:?}"))
+}
+
+fn parse_case_name(value: OsString) -> Result<String, String> {
+    value.into_string().map_err(|value| format!("--only needs the name of a case, got {value:?}"))
 }
 
 struct Options(Vec<(&'static str, OsString)>);
@@ -150,7 +156,8 @@ mod tests {
                 image: "i".into(),
                 guest_test_image: "g".into(),
                 artifacts: "build/test".into(),
-                time_limit: None
+                time_limit: None,
+                only: None,
             }))
         );
         assert_eq!(
@@ -158,6 +165,8 @@ mod tests {
                 "test",
                 "--time-limit",
                 "5",
+                "--only",
+                "nmi",
                 "--artifacts",
                 "a",
                 "--guest-test-image",
@@ -169,7 +178,8 @@ mod tests {
                 image: "i".into(),
                 guest_test_image: "g".into(),
                 artifacts: "a".into(),
-                time_limit: Some(Duration::from_secs(5))
+                time_limit: Some(Duration::from_secs(5)),
+                only: Some("nmi".to_owned()),
             }))
         );
     }

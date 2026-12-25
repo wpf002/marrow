@@ -17,7 +17,10 @@ mod pic;
 mod tables;
 
 #[cfg(target_os = "none")]
-pub use cpu::{disable_interrupts, halt_forever, read_port, write_port};
+pub use cpu::{
+    are_interrupts_enabled, disable_interrupts, enable_interrupts, halt_forever, read_port,
+    wait_for_interrupt, write_port,
+};
 #[cfg(all(target_os = "none", feature = "guest-tests"))]
 pub use cpu::{raise_nmi, write_port_u16};
 #[cfg(target_os = "none")]

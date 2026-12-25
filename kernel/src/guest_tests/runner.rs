@@ -33,6 +33,7 @@ const TESTS: &[GuestTest] = &[
     GuestTest { name: "panic-without-stack", body: Body::Fault(faults::panic_without_stack) },
     GuestTest { name: "double-fault", body: Body::Fault(faults::fault_without_handler) },
     GuestTest { name: "nmi", body: Body::Fault(faults::raise_nmi) },
+    GuestTest { name: "host-nmi", body: Body::Fault(faults::wait_for_nmi) },
     GuestTest { name: "panic-locked", body: Body::Fault(faults::panic_with_locked_outputs) },
 ];
 

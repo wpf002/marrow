@@ -19,7 +19,7 @@ cd marrow
 ./scripts/bootstrap.sh
 ```
 
-`bootstrap.sh` installs QEMU (10.2 or newer is needed), mtools, gptfdisk and the pinned Rust toolchain. It never overwrites existing files.
+`bootstrap.sh` installs QEMU, or upgrades one older than 10.2, and installs mtools, gptfdisk and the pinned Rust toolchain. It never overwrites existing files.
 
 ## Commands
 
