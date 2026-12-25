@@ -308,29 +308,12 @@ fn random_workloads_survive() {
 }
 
 /// First the disk fails, and then the power, at any moment after that.
-#[test]
-fn a_crash_after_a_failed_commit_survives() {
-    let mut pair = Pair::new(BLOCKS);
-    pair.run(Operation::file("/old"));
-    pair.run(Operation::write("/old", 0, data(1, 30_000)));
-    pair.run(Operation::Sync);
-    let model = pair.model;
-    let disk = pair.volume.into_device();
-    let operations = [
-        Operation::write("/old", 9000, data(2, 5000)),
-        Operation::Sync,
-        Operation::file("/new"),
-        Operation::write("/new", 0, data(3, 65_536)),
-        Operation::Sync,
-        Operation::rename("/new", "/old"),
-        Operation::write("/old", 4096, data(4, 8192)),
-        Operation::Sync,
-        Operation::remove("/old"),
-        Operation::Sync,
-    ];
+fn crash_after_each_fault(prepared: Pair, operations: &[Operation]) {
+    let model = prepared.model;
+    let disk = prepared.volume.into_device();
     let requests = {
         let mut volume = mount(disk.clone());
-        for operation in &operations {
+        for operation in operations {
             operation.apply_to_volume(&mut volume).unwrap();
         }
         volume.device_mut().requests - disk.requests
@@ -343,12 +326,55 @@ fn a_crash_after_a_failed_commit_survives() {
                 // The mount itself needs some requests to succeed.
                 let Ok(volume) = Volume::mount(disk.clone(), Options::default()) else { continue };
                 if volume.damage().is_none() {
-                    let recording = record(disk, model.clone(), SMALL_CACHE, &operations);
+                    let recording = record(disk, model.clone(), SMALL_CACHE, operations);
                     recording.try_from(first.saturating_sub(6) as usize);
                 }
             }
         }
     }
+}
+
+#[test]
+fn a_crash_after_a_failed_commit_survives() {
+    let mut pair = Pair::new(BLOCKS);
+    pair.run(Operation::file("/old"));
+    pair.run(Operation::write("/old", 0, data(1, 30_000)));
+    pair.run(Operation::Sync);
+    let operations = [
+        Operation::write("/old", 9000, data(2, 5000)),
+        Operation::Sync,
+        Operation::file("/new"),
+        Operation::write("/new", 0, data(3, 65_536)),
+        Operation::Sync,
+        Operation::rename("/new", "/old"),
+        Operation::write("/old", 4096, data(4, 8192)),
+        Operation::Sync,
+        Operation::remove("/old"),
+        Operation::Sync,
+    ];
+    crash_after_each_fault(pair, &operations);
+}
+
+/// The blocks that a failed commit would have released lie where the next changes look for space.
+#[test]
+fn a_failed_commit_releases_no_blocks() {
+    const PIECE: usize = 65_536;
+    let mut pair = Pair::new(BLOCKS);
+    for path in ["/gap", "/kept"] {
+        pair.run(Operation::file(path));
+        pair.run(Operation::write(path, 0, data(1, PIECE)));
+        pair.run(Operation::Sync);
+    }
+    pair.run(Operation::remove("/gap"));
+    pair.run(Operation::Sync);
+    let operations = [
+        Operation::write("/kept", 0, data(2, PIECE)),
+        Operation::Sync,
+        Operation::file("/new"),
+        Operation::write("/new", 0, data(3, PIECE)),
+        Operation::Sync,
+    ];
+    crash_after_each_fault(pair, &operations);
 }
 
 /// The power fails, comes back before the disk has lost its cache, and fails again after more work.
