@@ -6,11 +6,14 @@
 extern crate alloc;
 
 mod contiguous;
+mod teardown;
+mod user;
 
 use bootinfo::layout::PAGE_SIZE;
 use core::fmt;
 
 pub use contiguous::{ContiguousTables, Table};
+pub use teardown::Teardown;
 
 pub const LARGE_PAGE_SIZE: u64 = 2 * 1024 * 1024;
 
@@ -23,6 +26,8 @@ const LARGE_PAGE_LEVEL: u32 = 1;
 
 const PRESENT: u64 = 1 << 0;
 const WRITABLE: u64 = 1 << 1;
+/// Lets ring 3 use a page, if it is set at every level. Only [`PageTables::map_user_page`] sets it.
+const USER: u64 = 1 << 2;
 const WRITE_THROUGH: u64 = 1 << 3;
 const CACHE_DISABLE: u64 = 1 << 4;
 const LARGE_PAGE: u64 = 1 << 7;
@@ -33,8 +38,9 @@ const ADDRESS_MASK: u64 = 0x000f_ffff_ffff_f000;
 const LOWER_HALF_END: u64 = 1 << 47;
 /// First address of the upper canonical half.
 const UPPER_HALF_START: u64 = 0xffff_8000_0000_0000;
+const LOWER_HALF_ENTRIES: usize = ENTRY_COUNT / 2;
 
-/// What the supervisor may do with a page. Writable and executable at once can't be expressed.
+/// What code may do with a page that it can use at all. Writable and executable at once can't be expressed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Permissions {
     ReadOnly,
@@ -70,7 +76,7 @@ impl PageSize {
     }
 }
 
-/// A run of pages. Addresses and length must be multiples of the page size.
+/// A run of pages for the supervisor alone. Addresses and length must be multiples of the page size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Mapping {
     pub virtual_address: u64,
@@ -95,6 +101,10 @@ pub enum PagingError {
     NotMapped {
         virtual_address: u64,
     },
+    /// Only the supervisor can use what the table for this address maps.
+    SupervisorTable {
+        virtual_address: u64,
+    },
     OutOfTables {
         capacity: usize,
     },
@@ -113,6 +123,9 @@ impl fmt::Display for PagingError {
             }
             Self::NotMapped { virtual_address } => {
                 write!(formatter, "no 4 KiB page is mapped at {virtual_address:#x}")
+            }
+            Self::SupervisorTable { virtual_address } => {
+                write!(formatter, "the table for {virtual_address:#x} belongs to the supervisor")
             }
             Self::OutOfTables { capacity } => {
                 write!(formatter, "address space needs more than {capacity} page tables")
@@ -232,7 +245,7 @@ impl<Memory: TableMemory> PageTables<Memory> {
     ) -> Result<(), PagingError> {
         let mut table = self.root;
         for level in (leaf_level + 1..=ROOT_LEVEL).rev() {
-            table = self.next_table(table, virtual_address, level)?;
+            table = self.next_table(table, virtual_address, level, leaf & USER)?;
         }
         let index = table_index(virtual_address, leaf_level);
         // SAFETY: `table` is the root or came from `next_table`, so it belongs to this address
@@ -246,12 +259,14 @@ impl<Memory: TableMemory> PageTables<Memory> {
     }
 
     /// Follows the entry for `virtual_address` in a table of this address space at `level`, adding
-    /// the table below it if there is none. Returns the address of that table.
+    /// the table below it if there is none. `user` is [`USER`] or zero. Returns the address of that
+    /// table.
     fn next_table(
         &mut self,
         table: u64,
         virtual_address: u64,
         level: u32,
+        user: u64,
     ) -> Result<u64, PagingError> {
         let index = table_index(virtual_address, level);
         // SAFETY: `map_page` passes the root or an earlier result of this function.
@@ -260,12 +275,15 @@ impl<Memory: TableMemory> PageTables<Memory> {
             return Err(PagingError::AlreadyMapped { virtual_address });
         }
         if entry & PRESENT != 0 {
+            if entry & user != user {
+                return Err(PagingError::SupervisorTable { virtual_address });
+            }
             return Ok(entry & ADDRESS_MASK);
         }
         let new_table = self.memory.allocate()?;
-        // Upper levels grant everything because the leaf entry alone decides the permissions.
+        // Upper levels grant writing and execution because the leaf entry alone decides on them.
         // SAFETY: as above, and the entry was empty, so no mapping is lost.
-        unsafe { self.memory.set_entry(table, index, new_table | PRESENT | WRITABLE) };
+        unsafe { self.memory.set_entry(table, index, new_table | PRESENT | WRITABLE | user) };
         Ok(new_table)
     }
 }
@@ -276,9 +294,33 @@ impl<Memory: TableMemory> PageTables<Memory> {
 /// `root` must be the root of an address space whose tables all lie in `memory`.
 pub unsafe fn translate(memory: &impl TableMemory, root: u64, virtual_address: u64) -> Option<u64> {
     // SAFETY: passed on to the caller.
+    unsafe { find(memory, root, virtual_address) }.map(|target| target.physical_address)
+}
+
+/// What an address is mapped to, and what the tables of all levels together allow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Target {
+    pub physical_address: u64,
+    pub is_user: bool,
+    pub is_writable: bool,
+    pub is_executable: bool,
+}
+
+/// Like [`translate`], with the permissions.
+///
+/// # Safety
+/// As for [`translate`].
+pub unsafe fn find(memory: &impl TableMemory, root: u64, virtual_address: u64) -> Option<Target> {
+    // SAFETY: passed on to the caller.
     let leaf = unsafe { find_leaf(memory, root, virtual_address) }?;
     let offset_mask = (1 << level_shift(leaf.level)) - 1;
-    Some((leaf.entry & ADDRESS_MASK & !offset_mask) | (virtual_address & offset_mask))
+    Some(Target {
+        physical_address: (leaf.entry & ADDRESS_MASK & !offset_mask)
+            | (virtual_address & offset_mask),
+        is_user: leaf.granted & USER != 0,
+        is_writable: leaf.granted & WRITABLE != 0,
+        is_executable: !leaf.is_no_execute,
+    })
 }
 
 /// An entry that maps a page, and where it is.
@@ -286,6 +328,10 @@ struct Leaf {
     table: u64,
     level: u32,
     entry: u64,
+    /// The bits that are set at every level.
+    granted: u64,
+    /// True if any level forbids execution.
+    is_no_execute: bool,
 }
 
 /// # Safety
@@ -295,6 +341,8 @@ unsafe fn find_leaf(memory: &impl TableMemory, root: u64, virtual_address: u64) 
         return None;
     }
     let mut table = root;
+    let mut granted = u64::MAX;
+    let mut is_no_execute = false;
     for level in (0..=ROOT_LEVEL).rev() {
         // SAFETY: `table` is the root or was linked from a present entry one level up, and the
         // caller guarantees that all of these lie in `memory`.
@@ -302,8 +350,10 @@ unsafe fn find_leaf(memory: &impl TableMemory, root: u64, virtual_address: u64) 
         if entry & PRESENT == 0 {
             return None;
         }
+        granted &= entry;
+        is_no_execute |= entry & NO_EXECUTE != 0;
         if level == PageSize::Small.level() || entry & LARGE_PAGE != 0 {
-            return Some(Leaf { table, level, entry });
+            return Some(Leaf { table, level, entry, granted, is_no_execute });
         }
         table = entry & ADDRESS_MASK;
     }
@@ -318,12 +368,15 @@ const fn table_index(virtual_address: u64, level: u32) -> usize {
     (virtual_address >> level_shift(level)) as usize % ENTRY_COUNT
 }
 
-const fn leaf_flags(mapping: &Mapping) -> u64 {
-    let permissions = match mapping.permissions {
+const fn permission_flags(permissions: Permissions) -> u64 {
+    match permissions {
         Permissions::ReadOnly => NO_EXECUTE,
         Permissions::ReadWrite => WRITABLE | NO_EXECUTE,
         Permissions::ReadExecute => 0,
-    };
+    }
+}
+
+const fn leaf_flags(mapping: &Mapping) -> u64 {
     let caching = match mapping.caching {
         Caching::WriteBack => 0,
         Caching::Uncached => CACHE_DISABLE | WRITE_THROUGH,
@@ -332,7 +385,7 @@ const fn leaf_flags(mapping: &Mapping) -> u64 {
         PageSize::Small => 0,
         PageSize::Large => LARGE_PAGE,
     };
-    PRESENT | permissions | caching | size
+    PRESENT | permission_flags(mapping.permissions) | caching | size
 }
 
 fn check_range(mapping: &Mapping) -> Result<(), PagingError> {
