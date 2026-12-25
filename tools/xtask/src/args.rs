@@ -8,10 +8,11 @@ use crate::supervisor;
 pub const USAGE: &str = "\
 Usage: cargo xtask <command>
 
-  image --loader <path> --kernel <path> --out <path>
-      Write a bootable raw GPT disk image
-  run --image <path>
-      Boot the image in QEMU with serial on stdio, discarding disk writes
+  image --loader <path> --kernel <path> --program <path>... --out <path>
+      Write a bootable raw GPT disk image. Each --program becomes a file in /bin
+  run --image <path> --disk <path>
+      Boot the disk in QEMU with serial on stdio. It is made from the image if it is missing.
+      Otherwise it gets the loader, the kernel and the programs of the image, and keeps the rest
   test --image <path> --guest-test-image <path> [--artifacts <directory>] [--time-limit <seconds>]
        [--only <case>]
       Boot the released image and the one with the guest tests headless, and check the serial log
@@ -29,10 +30,12 @@ pub enum Command {
     Image {
         loader: PathBuf,
         kernel: PathBuf,
+        programs: Vec<PathBuf>,
         out: PathBuf,
     },
     Run {
         image: PathBuf,
+        disk: PathBuf,
     },
     Test(TestOptions),
     CheckPrograms {
@@ -54,16 +57,24 @@ pub fn parse(mut arguments: impl Iterator<Item = OsString>) -> Result<Command, S
     match command.to_str() {
         Some("help" | "--help" | "-h") => Ok(Command::Help),
         Some("image") => {
-            let mut options = Options::parse(arguments, &["--loader", "--kernel", "--out"])?;
+            let mut options = Options::parse_with_repeated(
+                arguments,
+                &["--loader", "--kernel", "--out"],
+                &["--program"],
+            )?;
             Ok(Command::Image {
                 loader: options.required("--loader")?.into(),
                 kernel: options.required("--kernel")?.into(),
+                programs: options.at_least_one("--program")?,
                 out: options.required("--out")?.into(),
             })
         }
         Some("run") => {
-            let mut options = Options::parse(arguments, &["--image"])?;
-            Ok(Command::Run { image: options.required("--image")?.into() })
+            let mut options = Options::parse(arguments, &["--image", "--disk"])?;
+            Ok(Command::Run {
+                image: options.required("--image")?.into(),
+                disk: options.required("--disk")?.into(),
+            })
         }
         Some("test") => {
             let mut options = Options::parse(
@@ -120,15 +131,24 @@ struct Options(Vec<(&'static str, OsString)>);
 
 impl Options {
     fn parse(
-        mut arguments: impl Iterator<Item = OsString>,
+        arguments: impl Iterator<Item = OsString>,
         allowed: &[&'static str],
+    ) -> Result<Self, String> {
+        Self::parse_with_repeated(arguments, allowed, &[])
+    }
+
+    fn parse_with_repeated(
+        mut arguments: impl Iterator<Item = OsString>,
+        allowed_once: &[&'static str],
+        allowed_repeatedly: &[&'static str],
     ) -> Result<Self, String> {
         let mut options: Vec<(&'static str, OsString)> = Vec::new();
         while let Some(argument) = arguments.next() {
-            let Some(&name) = allowed.iter().find(|&&name| argument == name) else {
+            let mut allowed = allowed_once.iter().chain(allowed_repeatedly);
+            let Some(&name) = allowed.find(|&&name| argument == name) else {
                 return Err(format!("unexpected argument {argument:?}"));
             };
-            if options.iter().any(|&(earlier, _)| earlier == name) {
+            if allowed_once.contains(&name) && options.iter().any(|&(earlier, _)| earlier == name) {
                 return Err(format!("{name} is given twice"));
             }
             let value = arguments
@@ -143,6 +163,14 @@ impl Options {
     fn take(&mut self, name: &str) -> Option<OsString> {
         let index = self.0.iter().position(|&(candidate, _)| candidate == name)?;
         Some(self.0.swap_remove(index).1)
+    }
+
+    /// Returns all values of a repeated option in the order in which they were given.
+    fn at_least_one(&mut self, name: &str) -> Result<Vec<PathBuf>, String> {
+        let is_wanted = |option: &mut (&str, OsString)| option.0 == name;
+        let values: Vec<PathBuf> =
+            self.0.extract_if(.., is_wanted).map(|(_, value)| value.into()).collect();
+        if values.is_empty() { Err(format!("{name} is required")) } else { Ok(values) }
     }
 
     fn required(&mut self, name: &str) -> Result<OsString, String> {
@@ -161,8 +189,25 @@ mod tests {
     #[test]
     fn image_takes_its_options_in_any_order() {
         assert_eq!(
-            parse_words(&["image", "--out", "a b.img", "--kernel", "k", "--loader", "l"]),
-            Ok(Command::Image { loader: "l".into(), kernel: "k".into(), out: "a b.img".into() })
+            parse_words(&[
+                "image",
+                "--program",
+                "p",
+                "--out",
+                "a b.img",
+                "--kernel",
+                "k",
+                "--program",
+                "a",
+                "--loader",
+                "l"
+            ]),
+            Ok(Command::Image {
+                loader: "l".into(),
+                kernel: "k".into(),
+                programs: vec!["p".into(), "a".into()],
+                out: "a b.img".into()
+            })
         );
     }
 
@@ -219,6 +264,9 @@ mod tests {
         assert!(error(&[]).starts_with("no command given"));
         assert!(error(&["boot"]).starts_with("unknown command \"boot\""));
         assert_eq!(error(&["run"]), "--image is required");
+        assert_eq!(error(&["run", "--image", "i"]), "--disk is required");
+        let image = ["image", "--loader", "l", "--kernel", "k", "--out", "o"];
+        assert_eq!(error(&image), "--program is required");
         assert_eq!(error(&["run", "--image"]), "--image needs a value");
         assert_eq!(error(&["run", "--image", "a", "--image", "b"]), "--image is given twice");
         assert_eq!(error(&["run", "--loader", "l"]), "unexpected argument \"--loader\"");

@@ -10,15 +10,14 @@ use crate::qemu::{
 
 const INTERACTIVE_MEMORY: &str = "512M";
 
-/// Boots `image` in a window until the user closes it. Disk writes are discarded, which keeps the
-/// image fit for writing to a USB stick.
+/// Boots `disk` in a window until the user closes it. What the system writes stays on it.
 ///
 /// QEMU replaces this process, so it gets the terminal and every signal meant for `xtask`. This
 /// returns only if QEMU can't be started.
-pub fn run_interactive(image: &Path) -> Result<(), String> {
+pub fn run_interactive(disk: &Path) -> Result<(), String> {
     let mut command = base_command(
         &firmware()?,
-        &format!("if={DEFAULT_IMAGE_INTERFACE},file={},snapshot=on", option_value(image)?),
+        &format!("if={DEFAULT_IMAGE_INTERFACE},file={}", option_value(disk)?),
         DEFAULT_MACHINE,
         DEFAULT_CPU,
         INTERACTIVE_MEMORY,

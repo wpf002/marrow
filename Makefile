@@ -6,6 +6,8 @@ LOADER := target/x86_64-unknown-uefi/release/boot.efi
 PROGRAMS := target/x86_64-unknown-none/release
 KERNEL := $(PROGRAMS)/kernel
 IMAGE  := build/marrow.img
+# What `make run` boots. It keeps what the system writes.
+RUN_DISK := build/run.img
 
 # The kernel with the guest tests has its own target directory, so neither build replaces the other.
 GUEST_TEST_TARGET := target/guest-tests
@@ -15,7 +17,7 @@ GUEST_TEST_IMAGE  := build/marrow-guest-tests.img
 # How a kernel with the guest tests finds out which one to run. The released kernel must not have it.
 GUEST_TEST_MARKER := opt/org.marrowos/test
 
-.PHONY: help build programs guest-test-programs iso guest-test-iso check-released-kernel run test check clean
+.PHONY: help build programs guest-test-programs iso guest-test-iso check-released-kernel run reset-disk test check clean
 
 help: ## List targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | sed -E 's/:.*## /\t/'
@@ -33,13 +35,15 @@ guest-test-programs:
 		--features test-programs --target-dir "$(GUEST_TEST_TARGET)"
 
 iso: build ## Write the bootable disk image build/marrow.img
-	cargo xtask image --loader "$(LOADER)" --kernel "$(KERNEL)" --out "$(IMAGE)"
+	cargo xtask image --loader "$(LOADER)" --kernel "$(KERNEL)" \
+		--program "$(PROGRAMS)/hello" --out "$(IMAGE)"
 
 guest-test-iso: build guest-test-programs ## Write the disk image that contains the guest tests
 	MARROW_PROGRAMS="$(CURDIR)/$(GUEST_TEST_PROGRAMS)" \
 		cargo build --release --package kernel --target x86_64-unknown-none \
 		--features guest-tests --target-dir "$(GUEST_TEST_TARGET)"
-	cargo xtask image --loader "$(LOADER)" --kernel "$(GUEST_TEST_KERNEL)" --out "$(GUEST_TEST_IMAGE)"
+	cargo xtask image --loader "$(LOADER)" --kernel "$(GUEST_TEST_KERNEL)" \
+		--program "$(PROGRAMS)/hello" --out "$(GUEST_TEST_IMAGE)"
 
 # Finding the marker in the other kernel shows that the search works.
 check-released-kernel: iso guest-test-iso
@@ -48,8 +52,11 @@ check-released-kernel: iso guest-test-iso
 	cargo xtask check-programs --released-kernel "$(KERNEL)" \
 		--guest-test-kernel "$(GUEST_TEST_KERNEL)" --programs "$(GUEST_TEST_PROGRAMS)"
 
-run: iso ## Boot the image in a QEMU window with serial on stdio
-	cargo xtask run --image "$(IMAGE)"
+run: iso ## Boot the system in a QEMU window with serial on stdio, with a disk that keeps its files
+	cargo xtask run --image "$(IMAGE)" --disk "$(RUN_DISK)"
+
+reset-disk: ## Delete the disk of `make run`, so the next one starts afresh
+	rm -f "$(RUN_DISK)"
 
 test: ## Run the host unit tests, then boot both images in headless QEMU
 	cargo test --workspace
