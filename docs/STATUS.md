@@ -28,6 +28,9 @@ Last updated: 2026-12-24
 | The loader's page tables stay marked as loader memory and are never reused | Not planned. They take well under 1 MiB |
 | Page tables that become empty when a stack is unmapped are kept for the next one | Not planned. Their number is bounded by the stack range |
 | Heap allocation time grows with the number of free blocks, and the heap never shrinks | M9, if the measured load needs it |
+| An NMI after a finished report wakes the halted CPU and prints a second report, which wrongly ends in `halted while reporting` | M3 |
+| The `panic-without-stack` case can't tell which fault came first, because that one has no output. It checks only the second | Not planned |
+| `bootstrap.sh` keeps an installed QEMU older than 10.2, which `make test` can't use. Run `brew upgrade qemu` | M3 |
 | `make run` discards guest disk writes | M6 |
 | `crates/diskimage` handles 512-byte sectors only | M10 |
 
