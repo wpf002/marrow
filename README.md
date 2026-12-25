@@ -39,7 +39,7 @@ cd marrow
 
 `make test` leaves the serial log and the screenshot of each QEMU test in `build/test/<case>/`, and the images of the disks that the test used.
 
-`make run` starts a machine with a PS/2 keyboard, a SATA disk with the image, and QEMU's default network card.
+`make run` starts a machine with a PS/2 keyboard and the image on a SATA disk. It has no network card.
 
 The QEMU commands use the UEFI firmware from Homebrew's QEMU. Set `MARROW_FIRMWARE` to the path of another x86_64 firmware image to use that instead.
 
