@@ -8,6 +8,8 @@ pub mod descriptors;
 pub mod exception;
 
 #[cfg(target_os = "none")]
+pub mod context;
+#[cfg(target_os = "none")]
 mod cpu;
 #[cfg(target_os = "none")]
 mod entry;

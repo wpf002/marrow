@@ -1,8 +1,14 @@
 //! Kernel threads and the scheduler.
 
-/// Called by the timer interrupt after its end-of-interrupt, with interrupts disabled.
-pub fn on_timer_tick() {}
+pub mod scheduler;
+pub mod table;
 
-/// Called by the software interrupt that a thread raises to give up the CPU, with interrupts
-/// disabled.
-pub fn on_reschedule() {}
+#[cfg(target_os = "none")]
+mod threads;
+#[cfg(target_os = "none")]
+mod wait_queue;
+
+#[cfg(target_os = "none")]
+pub use threads::*;
+#[cfg(target_os = "none")]
+pub use wait_queue::WaitQueue;

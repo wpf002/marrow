@@ -1,4 +1,4 @@
-//! The boot sequence, from the loader's jump to the idle loop.
+//! The boot sequence, from the loader's jump to the end of the main thread.
 
 use crate::handoff::{self, Handoff};
 use crate::log;
@@ -6,7 +6,7 @@ use crate::log;
 use crate::log::Level;
 use crate::memory::stack::KernelStack;
 use crate::memory::{self, MemoryError};
-use crate::{arch, error, info, memory_summary, time};
+use crate::{arch, error, info, memory_summary, task, time};
 use bootinfo::layout::PAGE_SIZE;
 use bootinfo::{BootInfo, FramebufferInfo, MemoryRegion};
 
@@ -57,6 +57,10 @@ pub unsafe fn run(boot_info: *const BootInfo) -> ! {
         error!("can't start the timer: {error}");
         arch::halt_forever();
     }
+    if let Err(error) = task::init() {
+        error!("can't start threads: {error}");
+        arch::halt_forever();
+    }
 
     finish()
 }
@@ -93,7 +97,7 @@ fn finish() -> ! {
 fn finish() -> ! {
     log::write_to_screen(format_args!("Boot Complete"));
     log::write_to_serial(Level::Info, format_args!("boot complete"));
-    arch::halt_forever()
+    task::exit()
 }
 
 fn report_framebuffer(framebuffer: &FramebufferInfo) {
