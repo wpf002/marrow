@@ -2,6 +2,7 @@
 
 mod devices;
 mod input;
+mod network;
 mod user;
 
 use std::ops::Range;
@@ -49,7 +50,7 @@ const KERNEL_IMAGE: Range<u64> = layout::KERNEL_IMAGE_BASE..u64::MAX;
 
 /// Every case, in the order in which they start.
 pub fn all() -> impl Iterator<Item = &'static TestCase> {
-    KERNEL_CASES.iter().chain(user::ALL).chain(devices::ALL).chain(input::ALL)
+    KERNEL_CASES.iter().chain(user::ALL).chain(devices::ALL).chain(input::ALL).chain(network::ALL)
 }
 
 const KERNEL_CASES: &[TestCase] = &[

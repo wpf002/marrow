@@ -107,6 +107,15 @@ impl<W: Write> Client<W> {
         self.wait_for_event("DEVICE_DELETED", is_removal)
     }
 
+    /// Pulls or plugs the cable of a network card.
+    pub fn set_link(&mut self, id: &str, is_up: bool) -> Result<(), String> {
+        let id = json::quote(id);
+        self.execute(&format!(
+            "{{\"execute\":\"set_link\",\"arguments\":{{\"name\":{id},\"up\":{is_up}}}}}"
+        ))
+        .map(drop)
+    }
+
     /// Takes the first event with this name that `is_wanted` accepts, which may have arrived before.
     /// Earlier events are kept.
     pub fn wait_for_event(

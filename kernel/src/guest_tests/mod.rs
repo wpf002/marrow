@@ -15,6 +15,8 @@ mod interrupts;
 #[cfg(target_os = "none")]
 mod load;
 #[cfg(target_os = "none")]
+mod network;
+#[cfg(target_os = "none")]
 mod process;
 #[cfg(target_os = "none")]
 mod registers;

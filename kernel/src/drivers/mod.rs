@@ -9,6 +9,8 @@
 
 pub mod block;
 pub mod dma;
+pub mod e1000e;
+pub mod frame_queue;
 pub mod input;
 pub mod network;
 pub mod pci;
@@ -26,6 +28,7 @@ pub use kernel_drivers::*;
 mod kernel_drivers {
     use super::block::BlockDevice;
     use super::dma::OutOfDmaMemory;
+    use super::e1000e;
     use super::network::NetworkDevice;
     use super::pci::config::MappedConfigSpace;
     use super::pci::enumerate::find_functions;
@@ -56,8 +59,10 @@ mod kernel_drivers {
         attach: fn(PciDevice) -> Result<(), DriverError>,
     }
 
-    const PCI_DRIVERS: &[PciDriver] =
-        &[PciDriver { name: "USB controller", matches: xhci::is_controller, attach: xhci::attach }];
+    const PCI_DRIVERS: &[PciDriver] = &[
+        PciDriver { name: "USB controller", matches: xhci::is_controller, attach: xhci::attach },
+        PciDriver { name: "Intel 82574L", matches: e1000e::is_82574, attach: e1000e::attach },
+    ];
 
     static BLOCK_DEVICES: SpinLock<Vec<Arc<dyn BlockDevice>>> = SpinLock::new(Vec::new());
     static NETWORK_DEVICES: SpinLock<Vec<Arc<dyn NetworkDevice>>> = SpinLock::new(Vec::new());
