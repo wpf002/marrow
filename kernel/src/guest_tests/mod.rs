@@ -20,6 +20,12 @@ mod threads_load;
 mod threads_waiting;
 #[cfg(target_os = "none")]
 mod time;
+#[cfg(target_os = "none")]
+mod user;
+#[cfg(target_os = "none")]
+mod user_access;
+#[cfg(target_os = "none")]
+mod user_images;
 
 #[cfg(target_os = "none")]
 pub use runner::{hides_acpi, run};

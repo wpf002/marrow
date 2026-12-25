@@ -8,6 +8,7 @@ mod program {
     use user::cpu_state::{CpuState, Event, R11, RAX, RCX, SPIN_FLAGS, observe};
     use user::random::Random;
     use user::system;
+    use usertests::registers;
 
     user::entry_point!(main);
 
@@ -41,7 +42,11 @@ mod program {
                 before.check_same(&after, &[RAX, RCX, R11], 0);
             }
         }
-        assert!(interruptions >= FEWEST_INTERRUPTIONS, "only {interruptions} interruptions");
+        let is_alone = seed & registers::ALONE != 0;
+        assert!(
+            is_alone || interruptions >= FEWEST_INTERRUPTIONS,
+            "only {interruptions} interruptions"
+        );
         0
     }
 }

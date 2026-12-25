@@ -2,6 +2,7 @@
 
 use std::ops::Range;
 
+use abi::layout::{IMAGE_END, IMAGE_START};
 use bootinfo::layout::PAGE_SIZE;
 
 use crate::evidence::Evidence;
@@ -35,6 +36,12 @@ pub enum ExpectedFault {
     /// An exception that strikes before the report of an earlier fault has any output. It is
     /// reported on serial only.
     ExceptionWhileReporting { description: &'static [&'static str], target: Target },
+    /// An exception that stops the kernel while a user program runs.
+    ExceptionInProgram {
+        description: &'static [&'static str],
+        /// What the program keeps in that register.
+        r15: u64,
+    },
     /// A Rust panic with this message.
     Panic { message: &'static str },
 }
@@ -82,6 +89,9 @@ pub fn check(expected: &ExpectedFault, evidence: &Evidence) -> Result<(), String
         ExpectedFault::ExceptionWhileReporting { description, target } => {
             let registers = parse_exception(&report, description, NESTED_LAST_LINE)?;
             return check_target(target, announced_target(before)?, &registers);
+        }
+        ExpectedFault::ExceptionInProgram { description, r15 } => {
+            check_program(&parse_exception(&report, description, LAST_LINE)?, *r15)?;
         }
         ExpectedFault::Panic { message } => check_panic(&report, message)?,
     }
@@ -179,16 +189,29 @@ fn announced_target(before: &[String]) -> Result<u64, String> {
         .ok_or_else(|| format!("{line:?} has no target address"))
 }
 
+fn register(registers: &[(&str, u64)], name: &str) -> Result<u64, String> {
+    let found = registers.iter().find(|(candidate, _)| *candidate == name);
+    found.map(|&(_, value)| value).ok_or_else(|| format!("the report has no {name}"))
+}
+
+/// The registers must be those of the program, not of the kernel code that reports them.
+fn check_program(registers: &[(&str, u64)], expected_r15: u64) -> Result<(), String> {
+    const RING_3: u64 = 3;
+    let [rip, cs, r15] = ["rip", "cs", "r15"].map(|name| register(registers, name));
+    let (rip, cs, r15) = (rip?, cs?, r15?);
+    if (IMAGE_START..IMAGE_END).contains(&rip) && cs & RING_3 == RING_3 && r15 == expected_r15 {
+        Ok(())
+    } else {
+        Err(format!("rip {rip:#x}, cs {cs:#x} and r15 {r15:#x} aren't those of the program"))
+    }
+}
+
 fn check_target(target: &Target, address: u64, registers: &[(&str, u64)]) -> Result<(), String> {
-    let register = |name: &str| {
-        let found = registers.iter().find(|(candidate, _)| *candidate == name);
-        found.map(|&(_, value)| value).ok_or_else(|| format!("the report has no {name}"))
-    };
     if !target.range.contains(&address) {
         let Range { start, end } = target.range;
         return Err(format!("the target {address:#x} is not in {start:#x}..{end:#x}"));
     }
-    let (cr2, rip) = (register("cr2")?, register("rip")?);
+    let (cr2, rip) = (register(registers, "cr2")?, register(registers, "rip")?);
     let cr2_matches = match target.hit {
         Hit::Exact | Hit::Execute => cr2 == address,
         Hit::SamePage => cr2.checked_sub(address).is_some_and(|offset| offset < PAGE_SIZE),
@@ -264,6 +287,15 @@ mod tests {
         let mut serial = passing_serial();
         change(&mut serial);
         judge(&expected(hit), serial).unwrap_err()
+    }
+
+    #[test]
+    fn a_program_is_told_from_the_kernel_by_its_registers() {
+        let check = |rip, cs, r15| check_program(&[("rip", rip), ("cs", cs), ("r15", r15)], 7);
+        assert_eq!(check(IMAGE_START, 0x33, 7), Ok(()));
+        assert!(check(IMAGE_END, 0x33, 7).is_err());
+        assert!(check(IMAGE_START, 0x08, 7).is_err());
+        assert!(check(IMAGE_START, 0x33, 8).is_err());
     }
 
     #[test]

@@ -44,6 +44,8 @@ pub struct TestCase {
     pub guest_test: Option<&'static str>,
     /// As QEMU's `-machine` takes it.
     pub machine: &'static str,
+    /// As QEMU's `-cpu` takes it.
+    pub cpu: &'static str,
     /// A size as QEMU's `-m` takes it.
     pub memory: &'static str,
     pub time_limit: Duration,
@@ -51,6 +53,8 @@ pub struct TestCase {
     pub is_timed: bool,
     /// The host sends the guest an NMI once this line is on serial.
     pub nmi_after: Option<&'static str>,
+    /// A line that must be on serial besides what `expectation` asks for.
+    pub required_line: Option<&'static str>,
     pub expectation: Expectation,
 }
 
@@ -66,11 +70,14 @@ pub enum Expectation {
 
 /// Runs every selected case, also after a failure, and fails if any of them did. Cases that measure
 /// time run one by one after all others.
-pub fn run_all(cases: &[TestCase], options: &TestOptions) -> Result<(), String> {
+pub fn run_all<'a>(
+    cases: impl Iterator<Item = &'a TestCase>,
+    options: &TestOptions,
+) -> Result<(), String> {
     let firmware = qemu::firmware()?;
     let is_selected = |case: &&TestCase| options.only.as_ref().is_none_or(|only| only == case.name);
     let (timed, untimed): (Vec<&TestCase>, Vec<&TestCase>) =
-        cases.iter().filter(is_selected).partition(|case| case.is_timed);
+        cases.filter(is_selected).partition(|case| case.is_timed);
     let count = timed.len() + untimed.len();
     if count == 0 {
         return Err("no test case has that name".to_owned());
@@ -134,6 +141,11 @@ fn run_case(case: &TestCase, options: &TestOptions, firmware: &Path) -> Result<(
 }
 
 fn judge(case: &TestCase, evidence: &Evidence) -> Result<(), String> {
+    if let Some(required) = case.required_line
+        && !evidence.serial.iter().any(|line| line == required)
+    {
+        return Err(format!("no serial line is {required:?}"));
+    }
     match &case.expectation {
         Expectation::Completion { check, .. } => match serial::first_failure(&evidence.serial) {
             Some(failure) => Err(format!("the guest reported {failure:?}")),
@@ -167,6 +179,7 @@ fn capture(
         image: &files.disk,
         serial_log: &files.serial,
         machine: case.machine,
+        cpu: case.cpu,
         memory: case.memory,
         guest_test: case.guest_test,
     })?;
@@ -431,10 +444,12 @@ mod tests {
                 name,
                 guest_test: None,
                 machine: "",
+                cpu: "",
                 memory: "",
                 time_limit: Duration::ZERO,
                 is_timed: false,
                 nmi_after: None,
+                required_line: None,
                 expectation: COMPLETION,
             }
         }

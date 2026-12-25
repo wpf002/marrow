@@ -30,6 +30,7 @@ mod program {
                 fill(pages, QUOTA * PAGE_SIZE);
             }
             limits::FILL_PROCESS_TABLE => fill_process_table(),
+            limits::SCARCE_MEMORY => run_out_of_memory(),
             limits::FILLER => {
                 let error = start_endless_children();
                 assert_eq!(error, Error::LimitReached);
@@ -169,6 +170,16 @@ mod program {
         assert_zero(shorter, (RUN - 1) * PAGE_SIZE);
     }
 
+    /// A failed call must give back the pages that it got.
+    fn run_out_of_memory() {
+        const AVAILABLE: u64 = 100;
+        for _ in 0..10 {
+            assert_eq!(map(QUOTA * PAGE_SIZE), Err(Error::OutOfMemory));
+        }
+        let pages = map(AVAILABLE * PAGE_SIZE).expect("some memory is left");
+        assert_zero(pages, AVAILABLE * PAGE_SIZE);
+    }
+
     fn check_children() {
         const MOST: usize = abi_limits::CHILDREN;
         // Children count while they run and after they have ended.
@@ -201,7 +212,6 @@ mod program {
         panic!("no limit on children")
     }
 
-    /// Never returns.
     fn fill_process_table() {
         /// Fewer than one process can have, and each of them starts as many as it can.
         const FILLERS: usize = 5;
@@ -214,8 +224,6 @@ mod program {
         }
         while spawn("exiter", exiter::argument(exiter::FOREVER, 0)).is_ok() {}
         assert_eq!(spawn("hello", 0), Err(Error::LimitReached));
-        user::log!("{}", limits::TABLE_IS_FULL);
-        system::sleep(Duration::MAX);
     }
 }
 

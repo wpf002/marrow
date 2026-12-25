@@ -1,6 +1,9 @@
 //! Selects and runs one test.
 
-use super::{checks, faults, fw_cfg, interrupts, threads, threads_load, threads_waiting, time};
+use super::{
+    checks, faults, fw_cfg, interrupts, threads, threads_load, threads_waiting, time, user,
+    user_access, user_images,
+};
 use crate::log::{self, Level};
 use crate::{arch, error, info};
 
@@ -49,6 +52,17 @@ const TESTS: &[GuestTest] = &[
     GuestTest { name: "concurrency", body: Body::Check(threads_load::concurrency) },
     GuestTest { name: "thread-stack-overflow", body: Body::Fault(faults::overflow_thread_stack) },
     GuestTest { name: "thread-panic", body: Body::Fault(faults::panic_in_thread) },
+    GuestTest { name: "user-exit", body: Body::Check(user::exit) },
+    GuestTest { name: "user-pointers", body: Body::Check(user_access::pointers) },
+    GuestTest { name: "user-isolation", body: Body::Check(user_access::isolation) },
+    GuestTest { name: "user-entry", body: Body::Check(user::calls) },
+    GuestTest { name: "user-preemption", body: Body::Check(user::preemption) },
+    GuestTest { name: "user-registers", body: Body::Check(user::registers) },
+    GuestTest { name: "user-elf", body: Body::Check(user_images::hostile_images) },
+    GuestTest { name: "user-leaks", body: Body::Check(user_images::leaks) },
+    GuestTest { name: "user-limits", body: Body::Check(user::limits) },
+    GuestTest { name: "user-fuzz", body: Body::Check(user::fuzz) },
+    GuestTest { name: "user-nmi", body: Body::Fault(user::wait_for_nmi) },
 ];
 
 /// True if the boot must act as if the firmware had no ACPI tables.

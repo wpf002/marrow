@@ -36,7 +36,7 @@ fn run() -> Result<ExitCode, String> {
         }
         Command::Image { loader, kernel, out } => image::build(&loader, &kernel, &out)?,
         Command::Run { image } => qemu::run_interactive(&image)?,
-        Command::Test(options) => harness::run_all(cases::ALL, &options)?,
+        Command::Test(options) => harness::run_all(cases::all(), &options)?,
         Command::CheckPrograms { released_kernel, guest_test_kernel, programs } => {
             programs::check(&released_kernel, &guest_test_kernel, &programs)?;
         }

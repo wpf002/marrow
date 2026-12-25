@@ -73,11 +73,17 @@ pub mod limits {
     pub const CHILDREN: u64 = 1;
     /// Maps memory, uses it and exits with it.
     pub const LEAVE_MEMORY: u64 = 2;
-    /// Uses up all processes with children that never end, which others start as well.
+    /// Fills the process table with processes that never end, and leaves them behind.
     pub const FILL_PROCESS_TABLE: u64 = 3;
     pub const FILLER: u64 = 4;
-    /// The program did what it was asked to and will never end.
-    pub const TABLE_IS_FULL: &str = "the process table is full";
+    /// Asks for more than the machine has free.
+    pub const SCARCE_MEMORY: u64 = 5;
+}
+
+/// `registers` takes the seed of its values as its argument.
+pub mod registers {
+    /// Added to the seed if the other processes leave most of the CPU to this one.
+    pub const ALONE: u64 = 1 << 32;
 }
 
 /// Arguments of `spinner`, which computes without calls.

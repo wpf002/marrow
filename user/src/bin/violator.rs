@@ -163,7 +163,7 @@ mod program {
         }
         let with = |routine, arguments, offset| Attempt { routine, arguments, offset };
         match kind {
-            Kind::PushOutsideAddressSpace => with(push_with_stack, [1 << 47, 0], 3),
+            Kind::PushOutsideAddressSpace => with(push_with_stack, [(1 << 47) + 16, 0], 3),
             // Page 0, because the kernel leaves both bases at zero.
             Kind::ReadThroughFs => plain(read_through_fs),
             Kind::ReadThroughGs => plain(read_through_gs),

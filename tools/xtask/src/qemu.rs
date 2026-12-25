@@ -13,7 +13,8 @@ const QEMU: &str = "qemu-system-x86_64";
 const FIRMWARE_VARIABLE: &str = "MARROW_FIRMWARE";
 const FIRMWARE_IN_PREFIX: &str = "share/qemu/edk2-x86_64-code.fd";
 pub const DEFAULT_MACHINE: &str = "q35";
-const MACHINE_ARGUMENTS: [&str; 5] = ["-cpu", "max", "-no-reboot", "-net", "none"];
+pub const DEFAULT_CPU: &str = "max";
+const MACHINE_ARGUMENTS: [&str; 3] = ["-no-reboot", "-net", "none"];
 const INTERACTIVE_MEMORY: &str = "512M";
 /// The name is mirrored in `kernel/src/guest_tests/runner.rs`.
 const TEST_NAME_ITEM: &str = "opt/org.marrowos/test";
@@ -63,8 +64,14 @@ impl Drop for Process {
 /// QEMU replaces this process, so it gets the terminal and every signal meant for `xtask`. This
 /// returns only if QEMU can't be started.
 pub fn run_interactive(image: &Path) -> Result<(), String> {
-    let mut command =
-        base_command(&firmware()?, image, ",snapshot=on", DEFAULT_MACHINE, INTERACTIVE_MEMORY)?;
+    let mut command = base_command(
+        &firmware()?,
+        image,
+        ",snapshot=on",
+        DEFAULT_MACHINE,
+        DEFAULT_CPU,
+        INTERACTIVE_MEMORY,
+    )?;
     command.args(["-serial", "stdio"]);
     Err(format!("cannot start {QEMU}: {}", command.exec()))
 }
@@ -76,6 +83,8 @@ pub struct Setup<'a> {
     pub serial_log: &'a Path,
     /// As QEMU's `-machine` takes it.
     pub machine: &'a str,
+    /// As QEMU's `-cpu` takes it.
+    pub cpu: &'a str,
     /// A size as QEMU's `-m` takes it.
     pub memory: &'a str,
     /// Read by a kernel that contains the guest tests.
@@ -89,7 +98,8 @@ pub fn headless_command(setup: &Setup) -> Result<Command, String> {
 }
 
 fn headless_qemu(setup: &Setup) -> Result<Command, String> {
-    let mut command = base_command(setup.firmware, setup.image, "", setup.machine, setup.memory)?;
+    let mut command =
+        base_command(setup.firmware, setup.image, "", setup.machine, setup.cpu, setup.memory)?;
     command.args(["-display", "none"]);
     command.args(["-chardev", &format!("file,id=serial,path={}", option_value(setup.serial_log)?)]);
     command.args(["-serial", "chardev:serial"]);
@@ -107,12 +117,14 @@ fn base_command(
     image: &Path,
     image_options: &str,
     machine: &str,
+    cpu: &str,
     memory: &str,
 ) -> Result<Command, String> {
     let firmware = option_value(firmware)?;
     let image = option_value(image)?;
     let mut command = Command::new(QEMU);
     command.args(["-machine", machine]);
+    command.args(["-cpu", cpu]);
     command.args(MACHINE_ARGUMENTS);
     command.args(["-m", memory]);
     command.args(["-drive", &format!("if=pflash,format=raw,readonly=on,file={firmware}")]);
@@ -164,6 +176,7 @@ mod tests {
             image: Path::new("/my disk,1.img"),
             serial_log: Path::new("/logs/x,y/serial.log"),
             machine: "q35,acpi=off",
+            cpu: "max,smap=off",
             memory,
             guest_test,
         };
@@ -176,6 +189,7 @@ mod tests {
         let released = arguments("6G", None);
         assert!(released.windows(2).any(|pair| pair == ["-m", "6G"]));
         assert!(released.windows(2).any(|pair| pair == ["-machine", "q35,acpi=off"]));
+        assert!(released.windows(2).any(|pair| pair == ["-cpu", "max,smap=off"]));
         assert!(!released.iter().any(|argument| argument == "-fw_cfg"));
         let guest_test = arguments("512M", Some("nmi"));
         let expected = ["-fw_cfg", "name=opt/org.marrowos/test,string=nmi"];

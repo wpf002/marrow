@@ -1,0 +1,291 @@
+//! Tests that start user programs. The programs in `user/` check what only they can see, and the
+//! host compares what they log about their end with what the kernel logs.
+
+use crate::memory::{self, global_heap, stack};
+use crate::process::table::CAPACITY;
+use crate::process::{self, ProcessId, SpawnError};
+use crate::task;
+use crate::time::{self, Instant};
+use crate::{error, info};
+use abi::ExitStatus;
+use alloc::vec::Vec;
+use core::time::Duration;
+use usertests::{entry, exiter, family, fuzz, limits, registers, spinner};
+
+const SUCCESS: ExitStatus = ExitStatus::Exited(0);
+pub const INVALID_OPCODE: ExitStatus = ExitStatus::Killed { vector: 6 };
+const DEBUG: ExitStatus = ExitStatus::Killed { vector: 1 };
+
+/// What programs use up while they run.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Resources {
+    free_frames: u64,
+    free_stack_slots: usize,
+    used_heap_bytes: usize,
+    processes: usize,
+}
+
+impl Resources {
+    pub fn now() -> Self {
+        Self {
+            free_frames: memory::free_frame_count(),
+            free_stack_slots: stack::free_slot_count(),
+            used_heap_bytes: global_heap::used_size(),
+            processes: process::count(),
+        }
+    }
+
+    /// True if they are the same now.
+    pub fn are_back(&self, step: &str) -> bool {
+        let now = Self::now();
+        if now != *self {
+            error!("user: {step} turned {self:?} into {now:?}");
+        }
+        now == *self
+    }
+
+    /// Like [`Self::are_back`], for processes that nobody waits for.
+    pub fn come_back(&self, step: &str) -> bool {
+        const TIME_LIMIT: Duration = Duration::from_secs(20);
+        let end = time::now() + TIME_LIMIT;
+        while Self::now() != *self && time::now() < end {
+            task::sleep(Duration::from_millis(5));
+        }
+        self.are_back(step)
+    }
+}
+
+pub fn start(program: &str, argument: u64) -> Option<ProcessId> {
+    process::spawn(program, argument)
+        .inspect_err(|error| error!("user: {program} {argument:#x} didn't start: {error}"))
+        .ok()
+}
+
+pub fn ends_with(child: ProcessId, expected: ExitStatus) -> bool {
+    let status = process::wait(child);
+    if status != Some(expected) {
+        error!("user: process {child} ended with {status:?}, not {expected:?}");
+    }
+    status == Some(expected)
+}
+
+pub fn run(program: &str, argument: u64, expected: ExitStatus) -> bool {
+    start(program, argument).is_some_and(|child| ends_with(child, expected))
+}
+
+/// Starts all programs before it waits for the first.
+fn run_together(programs: &[(&str, u64, ExitStatus)]) -> bool {
+    let children: Vec<Option<ProcessId>> =
+        programs.iter().map(|&(program, argument, _)| start(program, argument)).collect();
+    let mut all_hold = true;
+    for (child, &(.., expected)) in children.into_iter().zip(programs) {
+        all_hold &= child.is_some_and(|child| ends_with(child, expected));
+    }
+    all_hold
+}
+
+fn exits_with_own_id(program: &str, argument: u64) -> bool {
+    start(program, argument)
+        .is_some_and(|child| ends_with(child, ExitStatus::Exited(child.get() as i32)))
+}
+
+pub fn exit() -> bool {
+    let codes = [0, 1, -1, 101, 256, i32::MAX, i32::MIN];
+    let mut ids = Vec::new();
+    for code in codes {
+        let Some(child) = start("exiter", exiter::argument(0, code)) else { return false };
+        if !ends_with(child, ExitStatus::Exited(code)) {
+            return false;
+        }
+        let second = process::wait(child);
+        if second.is_some() || child.get() == 0 || ids.contains(&child) {
+            error!("user-exit: {child} was {second:?} the second time, after {}", ids.len());
+            return false;
+        }
+        ids.push(child);
+    }
+    exits_with_own_id("family", family::CHECK_CALLS)
+        && exits_with_own_id("family", family::STRANGER | ids[0].get())
+        && process::count() == 0
+}
+
+pub fn calls() -> bool {
+    let arguments = [0, 0x7fff_ffff, 0x8000_0000_0000_0001, u64::MAX - 1];
+    arguments
+        .into_iter()
+        .all(|argument| run("fresh", argument, ExitStatus::Exited(argument as i32)))
+        && run("entry", entry::CHECK_CALLS, SUCCESS)
+        && run("entry", entry::SINGLE_STEP, DEBUG)
+}
+
+/// Without preemption, the first endless program would keep the CPU.
+pub fn preemption() -> bool {
+    const ROUNDS: [u64; 3] = [40_000_000, 80_000_000, 80_000_000];
+    const FEWEST_TICKS: u64 = 20;
+    const NAPS: usize = 10;
+    const LONGEST_NAPS: Duration = Duration::from_secs(5);
+    let endless = [(); 2].map(|()| start("spinner", spinner::FOREVER));
+    if endless.contains(&None) {
+        return false;
+    }
+    let first_tick = time::ticks();
+    let children = ROUNDS.map(|rounds| start("spinner", rounds));
+
+    // A thread of the kernel gets its turn as well.
+    let start = time::now();
+    for _ in 0..NAPS {
+        task::sleep(Duration::from_millis(10));
+    }
+    let naps = time::now().duration_since(start);
+    let all_end = children.into_iter().flatten().fold(true, |all_end, child| {
+        all_end & ends_with(child, ExitStatus::Exited(spinner::EXIT_CODE))
+    });
+    let ticks = time::ticks() - first_tick;
+    let is_running = process::count() == endless.len();
+    if naps > LONGEST_NAPS || ticks < FEWEST_TICKS || !is_running {
+        error!("user-preemption: {naps:?} of naps, {ticks} ticks, {} left", process::count());
+        return false;
+    }
+    all_end && !children.contains(&None)
+}
+
+pub fn registers() -> bool {
+    let mut programs = Vec::new();
+    for seed in 1..=4 {
+        programs.push(("registers", seed, SUCCESS));
+    }
+    let children: Vec<_> =
+        programs.iter().filter_map(|&(name, seed, _)| start(name, seed)).collect();
+    // These start while the others keep the FPU full.
+    for argument in 1..=20 {
+        if !run("fresh", argument, ExitStatus::Exited(argument as i32)) {
+            return false;
+        }
+        task::sleep(Duration::from_millis(20));
+    }
+    children.len() == programs.len()
+        && children.into_iter().fold(true, |all_hold, child| all_hold & ends_with(child, SUCCESS))
+        && run("fresh", 0, SUCCESS)
+}
+
+pub fn fuzz() -> bool {
+    const FUZZERS: [u64; 3] = [0x1001, 0x1002, 0x1003];
+    let run_all = |seeds: [u64; 3]| {
+        let [first, second, third] =
+            seeds.map(|seed| ("fuzz", seed, ExitStatus::Exited(fuzz::EXIT_CODE)));
+        // The last two are bystanders: one with full registers, one with memory.
+        run_together(&[
+            first,
+            second,
+            third,
+            ("registers", registers::ALONE | 9, SUCCESS),
+            ("limits", limits::LEAVE_MEMORY, SUCCESS),
+        ])
+    };
+    if !run("hello", 0, SUCCESS) || !run("limits", limits::LEAVE_MEMORY, SUCCESS) {
+        return false;
+    }
+    let before = Resources::now();
+    run_all(FUZZERS) && before.come_back("random calls") && run("fresh", 3, ExitStatus::Exited(3))
+}
+
+pub fn limits() -> bool {
+    let is_within_limits = run("limits", limits::MEMORY, SUCCESS)
+        && run("limits", limits::CHILDREN, SUCCESS)
+        && run("limits", limits::LEAVE_MEMORY, SUCCESS);
+    let before = Resources::now();
+    // The second one gets the frames that the first one has filled.
+    is_within_limits
+        && run("limits", limits::LEAVE_MEMORY, SUCCESS)
+        && run("limits", limits::LEAVE_MEMORY, SUCCESS)
+        && before.are_back("leaving memory behind")
+        && map_without_frames()
+        && before.are_back("mapping without memory")
+        && fill_process_table()
+}
+
+/// Every free frame. Some come back with [`Self::release`], and the rest when this is dropped.
+pub struct AllFrames(Vec<u64>);
+
+impl AllFrames {
+    pub fn take() -> Self {
+        let mut frames = Vec::with_capacity(memory::free_frame_count() as usize);
+        while let Some(frame) = memory::allocate_frame() {
+            frames.push(frame);
+        }
+        Self(frames)
+    }
+
+    /// False if fewer than `count` were left.
+    pub fn release(&mut self, count: usize) -> bool {
+        let kept = self.0.len().saturating_sub(count);
+        let is_enough = self.0.len() >= count;
+        for frame in self.0.drain(kept..) {
+            // SAFETY: `take` allocated the frame, and nothing has used it.
+            unsafe { memory::free_frame(frame) };
+        }
+        is_enough
+    }
+
+    /// Releases frames one by one until a small program starts, and lets it run.
+    pub fn release_until_start(&mut self) -> bool {
+        let mut failures = 0;
+        loop {
+            let before = Resources::now();
+            match process::spawn("hello", 0) {
+                Ok(child) => return failures > 0 && ends_with(child, SUCCESS),
+                Err(SpawnError::OutOfMemory) if before.are_back("a start without memory") => {
+                    failures += 1;
+                }
+                Err(error) => {
+                    error!("user: with {before:?}, a start gives {error:?}");
+                    return false;
+                }
+            }
+            if !self.release(1) {
+                return false;
+            }
+        }
+    }
+}
+
+impl Drop for AllFrames {
+    fn drop(&mut self) {
+        self.release(self.0.len());
+    }
+}
+
+fn map_without_frames() -> bool {
+    /// Enough for a larger program, but not for all that it may map.
+    const MORE: usize = 300;
+    let mut frames = AllFrames::take();
+    frames.release_until_start()
+        && frames.release(MORE)
+        && run("limits", limits::SCARCE_MEMORY, SUCCESS)
+}
+
+/// Leaves the table full of processes that sleep until the clock ends.
+fn fill_process_table() -> bool {
+    if !run("limits", limits::FILL_PROCESS_TABLE, SUCCESS) {
+        return false;
+    }
+    // The program that has just ended was one of them.
+    let last = start("exiter", exiter::argument(exiter::FOREVER, 0));
+    let count = process::count();
+    let result = process::spawn("hello", 0);
+    if last.is_none() || count != CAPACITY || result != Err(SpawnError::LimitReached) {
+        error!("user-limits: {count} processes, and one more gives {result:?}");
+        return false;
+    }
+    let start: Instant = time::now();
+    task::sleep(Duration::from_millis(50));
+    info!("a full table and {:?} of sleep later", time::now().duration_since(start));
+    process::count() == CAPACITY
+}
+
+/// Waits for an NMI from the host while a program runs.
+pub fn wait_for_nmi(_name: &str) {
+    if let Some(child) = start("spinner", spinner::FOREVER) {
+        process::wait(child);
+    }
+}

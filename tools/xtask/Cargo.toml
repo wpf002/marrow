@@ -9,6 +9,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+abi = { path = "../../crates/abi" }
 bootinfo = { path = "../../crates/bootinfo" }
 diskimage = { path = "../../crates/diskimage" }
 font = { path = "../../crates/font" }

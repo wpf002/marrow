@@ -1,5 +1,7 @@
 //! The QEMU test cases. Each one boots a fresh copy of an image.
 
+mod user;
+
 use std::ops::Range;
 use std::time::Duration;
 
@@ -8,13 +10,15 @@ use bootinfo::layout;
 use crate::evidence::Evidence;
 use crate::fault::{ExpectedFault, Hit, Target};
 use crate::harness::{Expectation, TestCase};
-use crate::qemu::DEFAULT_MACHINE;
+use crate::qemu::{DEFAULT_CPU, DEFAULT_MACHINE};
 
 const BOOT_COMPLETE: &str = "[info] boot complete";
 const LOADER_PREFIX: &str = "[loader] ";
 const KERNEL_PREFIX: &str = "[info] ";
 /// The kernel takes its version from the same workspace.
 const SCREEN_TITLE: &str = concat!("MarrowOS ", env!("CARGO_PKG_VERSION"));
+/// The program that the kernel starts during boot is the first process.
+const HELLO_LINE: &str = "[user] 1 hello: Hello from user space";
 const SCREEN_COMPLETE: &str = "Boot Complete";
 
 const MEMORY_LINE_START: &str = "[info] memory ";
@@ -41,25 +45,34 @@ const THREAD_STACKS: Range<u64> = layout::BOOT_STACK_TOP..layout::FRAMEBUFFER_BA
 const DIRECT_MAP: Range<u64> = layout::DIRECT_MAP_BASE..layout::KERNEL_HEAP_BASE;
 const KERNEL_IMAGE: Range<u64> = layout::KERNEL_IMAGE_BASE..u64::MAX;
 
-pub const ALL: &[TestCase] = &[
+/// Every case, in the order in which they start.
+pub fn all() -> impl Iterator<Item = &'static TestCase> {
+    KERNEL_CASES.iter().chain(user::ALL)
+}
+
+const KERNEL_CASES: &[TestCase] = &[
     TestCase {
         name: "boot",
         guest_test: None,
         machine: DEFAULT_MACHINE,
+        cpu: DEFAULT_CPU,
         memory: DEFAULT_MEMORY,
         time_limit: TIME_LIMIT,
         is_timed: false,
         nmi_after: None,
+        required_line: None,
         expectation: Expectation::Completion { line: BOOT_COMPLETE, check: check_boot },
     },
     TestCase {
         name: "boot-6g",
         guest_test: None,
         machine: DEFAULT_MACHINE,
+        cpu: DEFAULT_CPU,
         memory: LARGE_MEMORY,
         time_limit: TIME_LIMIT,
         is_timed: false,
         nmi_after: None,
+        required_line: None,
         expectation: Expectation::Completion { line: BOOT_COMPLETE, check: check_large_boot },
     },
     check_case("cpu-tables", "cpu-tables", "[info] test passed: cpu-tables", DEFAULT_MEMORY),
@@ -229,10 +242,12 @@ const fn check_case(
         name,
         guest_test: Some(guest_test),
         machine: DEFAULT_MACHINE,
+        cpu: DEFAULT_CPU,
         memory,
         time_limit: TIME_LIMIT,
         is_timed: false,
         nmi_after: None,
+        required_line: None,
         // The harness has already refused any error line.
         expectation: Expectation::Completion { line: passed, check: |_| Ok(()) },
     }
@@ -244,10 +259,12 @@ const fn fault_case(name: &'static str, expected: ExpectedFault) -> TestCase {
         name,
         guest_test: Some(name),
         machine: DEFAULT_MACHINE,
+        cpu: DEFAULT_CPU,
         memory: DEFAULT_MEMORY,
         time_limit: TIME_LIMIT,
         is_timed: false,
         nmi_after: None,
+        required_line: None,
         expectation: Expectation::Fault(expected),
     }
 }
@@ -276,6 +293,10 @@ fn check_boot(evidence: &Evidence) -> Result<(), String> {
     }
     if !evidence.serial.iter().any(|line| line == ALL_PROTECTIONS) {
         return Err(format!("no serial line is {ALL_PROTECTIONS:?}"));
+    }
+    let hello_count = evidence.serial.iter().filter(|line| *line == HELLO_LINE).count();
+    if hello_count != 1 {
+        return Err(format!("{hello_count} serial lines are {HELLO_LINE:?}, not one"));
     }
     let last_line = evidence.serial.iter().rfind(|line| !line.is_empty());
     if last_line.is_none_or(|line| line != BOOT_COMPLETE) {
@@ -320,11 +341,12 @@ mod tests {
         Evidence { serial: owned(serial), screen: owned(screen) }
     }
 
-    const SERIAL: [&str; 5] = [
+    const SERIAL: [&str; 6] = [
         "BdsDxe: starting",
         "[loader] start",
         "[info] kernel",
         "[info] protections: WP NXE SMEP SMAP UMIP",
+        "[user] 1 hello: Hello from user space",
         "[info] boot complete",
     ];
 
@@ -342,7 +364,8 @@ mod tests {
         assert!(error(&SERIAL[2..], &screen).contains("\"[loader] \""));
         assert!(error(&SERIAL[..2], &screen).contains("\"[info] \""));
         assert!(error(&SERIAL[..3], &screen).contains("protections"));
-        assert!(error(&SERIAL[..4], &screen).contains("last serial line"));
+        assert!(error(&SERIAL[..4], &screen).contains("0 serial lines are"));
+        assert!(error(&SERIAL[..5], &screen).contains("last serial line"));
         assert!(error(&SERIAL, &[]).contains("no text rows"));
         assert!(error(&SERIAL, &["MarrowOS 0.1", "Boot Complete"]).contains("screen line 1"));
         assert!(error(&SERIAL, &["MarrowOS 0.1.0", "Boot Complete."]).contains("after the first"));
