@@ -226,6 +226,7 @@ dependencies = [
  "abi",
  "bootinfo",
  "diskimage",
+ "elf",
  "font",
  "marrowfs",
  "usertests",

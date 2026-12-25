@@ -10,8 +10,8 @@ use std::time::Duration;
 use usertests::files::{ANSWERS_WANTED, SILENCE_WANTED, rounds};
 
 use super::{
-    DEFAULT_MEMORY, boot_case, check_boot, check_boot_with_damaged_program,
-    check_boot_without_root, check_case,
+    DEFAULT_MEMORY, boot_case, check_boot, check_boot_with_bad_program,
+    check_boot_with_damaged_program, check_boot_without_root, check_case,
 };
 use crate::guest::Guest;
 use crate::harness::{BootEnd, DISK_FILE, EarlierBoot, SERIAL_FILE, TestCase, earlier_serial_file};
@@ -19,7 +19,7 @@ use crate::rig::Rig;
 use crate::serial;
 use root_disk::{
     Root, break_program, break_volume, check_failing_files, check_tree, erase_superblocks,
-    open_checked, read_partition,
+    open_checked, read_partition, replace_program_start,
 };
 
 /// Leaves the drive with the image to the NVMe disk below.
@@ -28,6 +28,9 @@ const NVME_DEVICE: &[&str] = &["-device", "nvme,serial=MARROWROOT,drive=image,bo
 const NVME_DRIVE: &str = "image";
 /// How QEMU names the default drive of a machine.
 const AHCI_DRIVE: &str = "ide0-hd0";
+
+const JUMP_TO_ITSELF: [u8; 2] = [0xeb, 0xfe];
+const UNDEFINED_INSTRUCTION: [u8; 2] = [0x0f, 0x0b];
 
 const DAMAGE_WARNING: &str = "the root filesystem is damaged and can only be read: ";
 
@@ -122,6 +125,22 @@ pub const ALL: &[TestCase] = &[
         rig: Some(|directory| DamagedDisk::damaged_by(directory, break_program)),
         warnings: &["can't start /bin/hello: can't read the file: Corrupted"],
         ..boot_case("boot-damaged-program", check_boot_with_damaged_program)
+    },
+    TestCase {
+        rig: Some(|directory| {
+            replace_program_start(&directory.join(DISK_FILE), &JUMP_TO_ITSELF)?;
+            RootDisk::on_ahci(directory, |_, _| Ok(()))
+        }),
+        warnings: &["/bin/hello still runs, the boot goes on without it"],
+        ..boot_case("boot-endless-program", check_boot_with_bad_program)
+    },
+    TestCase {
+        rig: Some(|directory| {
+            replace_program_start(&directory.join(DISK_FILE), &UNDEFINED_INSTRUCTION)?;
+            RootDisk::on_ahci(directory, |_, _| Ok(()))
+        }),
+        warnings: &["/bin/hello ended with Some(Killed { vector: 6 })"],
+        ..boot_case("boot-crashing-program", check_boot_with_bad_program)
     },
     TestCase {
         rig: Some(|directory| DamagedDisk::damaged_by(directory, erase_superblocks)),

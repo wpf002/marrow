@@ -316,6 +316,11 @@ fn check_boot_with_damaged_program(evidence: &Evidence) -> Result<(), String> {
     check_boot_lines(evidence, &[(PROGRAM_FILE_LINE, 0), (HELLO_LINE, 0)])
 }
 
+/// Only the program's own output is missing.
+fn check_boot_with_bad_program(evidence: &Evidence) -> Result<(), String> {
+    check_boot_lines(evidence, &[(PROGRAM_FILE_LINE, 1), (HELLO_LINE, 0)])
+}
+
 /// Each of the lines must be on serial as often as its number says.
 fn check_boot_lines(evidence: &Evidence, expected: &[(&str, usize)]) -> Result<(), String> {
     for prefix in [LOADER_PREFIX, KERNEL_PREFIX] {
@@ -420,6 +425,11 @@ mod tests {
         assert_eq!(check_boot_without_root(&with_own_program), Ok(()));
         assert!(check_boot_with_damaged_program(&with_own_program).is_err());
         assert_eq!(check_boot_with_damaged_program(&without_program), Ok(()));
+        assert!(check_boot_with_bad_program(&with_file).is_err());
+        assert!(check_boot_with_bad_program(&without_program).is_err());
+        let mut serial = SERIAL.to_vec();
+        serial.remove(5);
+        assert_eq!(check_boot_with_bad_program(&evidence(&serial, &screen)), Ok(()));
     }
 
     #[test]

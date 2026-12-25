@@ -4,6 +4,7 @@ use std::fs::{File, OpenOptions};
 use std::os::unix::fs::FileExt;
 use std::path::Path;
 
+use abi::layout::{IMAGE_END, IMAGE_START};
 use marrowfs::{BLOCK_SIZE, Kind, Name, Status, Volume, WRITE_BYTES};
 use usertests::files::{
     ABSENT, BROKEN_DIRECTORY, BROKEN_FILE, BROKEN_FILE_BYTES, CROWDED, CROWDED_FILES, CROWDED_SEED,
@@ -154,6 +155,28 @@ pub fn break_program(image: &Path) -> Result<(), String> {
     let program = read_file(&mut open_root(image, true)?, PROGRAM)?;
     let block = program.get(..BLOCK_SIZE).ok_or("the program is shorter than a block")?;
     change_partition(image, |partition| flip_byte_of(partition, block))
+}
+
+/// Puts `code` where the program that the kernel starts during boot begins. The volume and the file
+/// stay valid.
+pub fn replace_program_start(image: &Path, code: &[u8]) -> Result<(), String> {
+    let mut root = open_root(image, false)?;
+    let program = read_file(&mut root, PROGRAM)?;
+    let elf = elf::Image::parse(&program, IMAGE_START..IMAGE_END)
+        .map_err(|error| format!("{PROGRAM}: {error}"))?;
+    let start = elf
+        .segments()
+        .iter()
+        .find_map(|segment| {
+            let instruction = elf.entry.checked_sub(segment.virtual_address)?;
+            let first = segment.data.get(instruction as usize..)?.as_ptr();
+            Some(first.addr() - program.as_ptr().addr())
+        })
+        .ok_or("the program has no code at its entry point")?;
+    let file = find(&mut root, PROGRAM)?.ok_or("the program is missing")?.node;
+    root.write_at(file, start as u64, code)
+        .and_then(|_| root.sync())
+        .map_err(|error| format!("cannot change {PROGRAM}: {error}"))
 }
 
 pub fn erase_superblocks(image: &Path) -> Result<(), String> {

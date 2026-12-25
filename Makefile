@@ -52,7 +52,7 @@ check-released-kernel: iso guest-test-iso
 	cargo xtask check-programs --released-kernel "$(KERNEL)" \
 		--guest-test-kernel "$(GUEST_TEST_KERNEL)" --programs "$(GUEST_TEST_PROGRAMS)"
 
-run: iso ## Boot the system in a QEMU window with serial on stdio, with a disk that keeps its files
+run: iso ## Boot the system in a QEMU window with serial on stdio, with a disk that keeps its files outside /bin
 	cargo xtask run --image "$(IMAGE)" --disk "$(RUN_DISK)"
 
 reset-disk: ## Delete the disk of `make run`, so the next one starts afresh

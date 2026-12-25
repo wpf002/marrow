@@ -47,6 +47,7 @@ Last updated: 2026-12-25
 | A mount checks the trees but not the contents of directories and files. Damage there shows when they are read | Not planned. The installer and `xtask` can check a whole volume |
 | If the commit that runs every 5 seconds is the first to get `WritesLost`, only the log says so. The changes stay in memory and are written again, so a later `Sync` that returns `Ok` is right | Not planned |
 | A system started from a USB stick has no root volume, because there is no driver for USB storage | M11 |
+| Any program can replace `/bin/hello`, because files have no owners. If it never ends, the boot goes on after 10 seconds, but it keeps using the CPU | M7, with `init` and a way to end processes |
 | Only the first partition with MarrowFS is tried. If its mount fails, there is no root | M10 |
 | An xHCI controller that fails for good isn't started again, so its keyboards stay dead until the next boot | M11, if it happens |
 | The count of a USB port that keeps losing its devices can start anew too early, if the driver was busy with another port for 300 ms or after a set-up was given up. The pauses then begin at 250 ms again | M9, with the USB mouse |
@@ -146,3 +147,6 @@ Unverified:
 | 2026-12-25 | DMA buffers are copied in words of 8 bytes | Measured with 16 MiB through the system calls in QEMU: copying took 38 to 47% of the time byte by byte, and 8 to 12% in words. Writes went from 19 to 41 MiB/s to 67 to 71 |
 | 2026-12-25 | Failing writes are tested with a disk inside the guest tests, not with QEMU's `blkdebug` | The guest test decides which write fails and when the disk works again |
 | 2026-12-25 | `hello` runs from its copy in the kernel only if there is no root volume | A machine without a disk still shows that user mode works. If the file can't be started, a warning says why |
+| 2026-12-25 | Problems of `/bin/hello` are warnings, and the boot waits for it for at most 10 seconds | Any program can change the file. It must not be able to stop every later boot |
+| 2026-12-25 | A directory that has a name twice refuses every change of that name | The kernel looks a name up to see whether the file is open. The removal has to find the same file |
+| 2026-12-25 | `make run` locks its disk for as long as QEMU runs | A second run would replace the file under the first machine, whose writes would then be lost |

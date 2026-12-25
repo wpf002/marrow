@@ -20,6 +20,8 @@ use abi::layout::{IMAGE_END, IMAGE_START, PAGE_SIZE, STACK_TOP};
 use abi::limits::IMAGE_PAGES;
 use abi::{Error, ExitStatus};
 use core::fmt;
+#[cfg(not(feature = "guest-tests"))]
+use core::time::Duration;
 use elf::{ElfError, Image};
 use marrowfs::NodeId;
 
@@ -222,8 +224,14 @@ pub(crate) fn release(parent: Parent, child: ProcessId) -> bool {
     thread.map(JoinHandle::join).is_some()
 }
 
+/// Waits until a child of the kernel has ended, but not much longer than `timeout`. Returns whether
+/// it has. If so, [`wait`] returns at once.
+#[cfg(not(feature = "guest-tests"))]
+pub fn ends_within(child: ProcessId, timeout: Duration) -> bool {
+    ENDINGS.wait_until_timeout(timeout, || !is_running(child))
+}
+
 /// Whether a child of the kernel hasn't ended yet.
-#[cfg(feature = "guest-tests")]
 pub fn is_running(child: ProcessId) -> bool {
     PROCESSES.lock().child_state(Parent::Kernel, child) == ChildState::Running
 }

@@ -12,6 +12,7 @@ workspace = true
 abi = { path = "../../crates/abi" }
 bootinfo = { path = "../../crates/bootinfo" }
 diskimage = { path = "../../crates/diskimage" }
+elf = { path = "../../crates/elf" }
 font = { path = "../../crates/font" }
 marrowfs = { path = "../../crates/marrowfs" }
 usertests = { path = "../../crates/usertests" }

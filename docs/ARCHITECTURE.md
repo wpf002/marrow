@@ -102,7 +102,7 @@ A process is one thread with an address space of its own. `crates/abi` holds the
 | `0x10_0000_0000`, 64 MiB | Pages from the `Map` call, at most 1024 at a time | RW, NX |
 | `0x7fff_ffef_0000` to `0x7fff_fff0_0000` | Stack, with an unmapped page below | RW, NX |
 
-- There are at most 64 processes, and 16 children for each. The kernel allocates nothing on its heap for a process, and gives processes no memory from the last 1024 free frames. Only the kernel stacks of their threads, 8 pages each and about 512 in total, may come from those.
+- There are at most 64 processes, and 16 children for each. The kernel keeps nothing on its heap for a process, and gives processes no memory from the last 1024 free frames. Only the kernel stacks of their threads, 8 pages each and about 512 in total, may come from those. A program that comes from a file is on the heap while it is loaded.
 - Process ids are never reused. A parent waits for each child once. Children that have ended go with their parent. Running ones go on and free themselves.
 - Everything a process had is free again when the wait for it returns: frames, page tables, kernel stack and table entry.
 - User frames are cleared before a program can see them.

@@ -208,6 +208,12 @@ mod program {
         let constant = (&raw const CONSTANT).cast::<u8>() as u64;
         refuse_targets_at(constant, 8);
         refuse_targets_at(IMAGE_START, 8);
+        // Nothing is copied at the end of a file, so only the check of the buffer can refuse this.
+        let file = File::open_to_read(FILE).expect("it is there");
+        file.seek(Position::End(0)).expect("the end is a valid position");
+        let result = call(Call::Read, [file.descriptor(), constant, 8, 0]);
+        assert_eq!(result, Err(Error::BadAddress));
+        drop(file);
         // SAFETY: the memory belongs to a static that lives forever.
         let bytes = unsafe { (&raw const CONSTANT).read_volatile() };
         assert_eq!(bytes, [0xa5; 128]);

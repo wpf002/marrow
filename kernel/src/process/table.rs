@@ -128,9 +128,10 @@ impl<Space, Thread> ProcessTable<Space, Thread> {
         self.entries.iter().flatten().any(|process| process.open_files.contains(node))
     }
 
-    /// Records the end of a process and closes its files. Drops it if nobody can wait for it, and makes its running
-    /// children orphans. But if a child has ended that wasn't waited for, only drops that child and
-    /// returns its thread. Then the caller must wait for the thread and call this again.
+    /// Records the end of a process and closes its files. Drops it if nobody can wait for it, and
+    /// makes its running children orphans. But if a child has ended that wasn't waited for, only
+    /// drops that child and returns its thread. Then the caller must wait for the thread and call
+    /// this again.
     pub fn finish(&mut self, id: ProcessId, status: ExitStatus) -> Option<Thread> {
         let as_parent = Some(Parent::Process(id));
         let ended_child =

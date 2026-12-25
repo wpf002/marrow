@@ -19,13 +19,15 @@ use abi::ExitStatus;
 use bootinfo::layout::PAGE_SIZE;
 use bootinfo::{BootInfo, FramebufferInfo, MemoryRegion};
 #[cfg(not(feature = "guest-tests"))]
-use core::fmt;
+use core::{fmt, time::Duration};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 #[cfg(not(feature = "guest-tests"))]
 const FIRST_PROGRAM: &str = "hello";
 #[cfg(not(feature = "guest-tests"))]
 const FIRST_PROGRAM_FILE: &str = "/bin/hello";
+#[cfg(not(feature = "guest-tests"))]
+const FIRST_PROGRAM_FILE_TIME_LIMIT: Duration = Duration::from_secs(10);
 
 /// # Safety
 /// Must be called once, by the entry point, in the machine state described in [`bootinfo`].
@@ -145,21 +147,35 @@ fn finish() -> ! {
 /// Shows that programs run before the boot counts as complete.
 #[cfg(not(feature = "guest-tests"))]
 fn run_first_program() -> Result<(), FirstProgramError> {
-    let id = if fs::has_root() {
-        match start_first_program_file() {
-            Ok(id) => id,
-            // A damaged filesystem must not keep the machine from starting.
-            Err(error) => {
-                warning!("can't start {FIRST_PROGRAM_FILE}: {error}");
-                return Ok(());
-            }
-        }
-    } else {
-        process::spawn(FIRST_PROGRAM, 0).map_err(FirstProgramError::Spawn)?
-    };
+    if fs::has_root() {
+        run_first_program_file();
+        return Ok(());
+    }
+    let id = process::spawn(FIRST_PROGRAM, 0).map_err(FirstProgramError::Spawn)?;
     match process::wait(id) {
         Some(ExitStatus::Exited(0)) => Ok(()),
         status => Err(FirstProgramError::Ended(status)),
+    }
+}
+
+/// Only warns about problems. Any program can change the file, and neither that nor a damaged
+/// filesystem must keep the machine from starting.
+#[cfg(not(feature = "guest-tests"))]
+fn run_first_program_file() {
+    let id = match start_first_program_file() {
+        Ok(id) => id,
+        Err(error) => {
+            warning!("can't start {FIRST_PROGRAM_FILE}: {error}");
+            return;
+        }
+    };
+    if !process::ends_within(id, FIRST_PROGRAM_FILE_TIME_LIMIT) {
+        warning!("{FIRST_PROGRAM_FILE} still runs, the boot goes on without it");
+        return;
+    }
+    let status = process::wait(id);
+    if status != Some(ExitStatus::Exited(0)) {
+        warning!("{FIRST_PROGRAM_FILE} ended with {status:?}");
     }
 }
 

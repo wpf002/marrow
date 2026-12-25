@@ -424,6 +424,30 @@ fn damaged_entries() -> Damages {
     ]
 }
 
+/// Whoever looked the name up before would otherwise know another file than the one that goes.
+#[test]
+fn a_name_that_is_there_twice_is_not_removed_replaced_or_moved() {
+    let (mut image, _) = sample();
+    let entry = entry_offset(&mut image, "/d", "10");
+    image.bytes[entry + 16] = b'2';
+    image.repair();
+    let mut volume = Volume::mount(Disk::from_bytes(image.bytes), OPTIONS).unwrap();
+    assert_eq!(volume.damage(), None);
+    let directory = resolve(&mut volume, "/d").unwrap();
+    let twice = Name::new("20").unwrap();
+    let once = Name::new("30").unwrap();
+    let refused = Err(Error::Corrupted("a directory has a name twice"));
+    let found = volume.lookup(directory, twice);
+    let free_blocks = volume.free_blocks();
+    assert_eq!(volume.remove(directory, twice), refused);
+    assert_eq!(volume.rename(directory, twice, directory, once), refused);
+    assert_eq!(volume.rename(directory, once, directory, twice), refused);
+    assert_eq!(volume.lookup(directory, twice), found);
+    assert_eq!(volume.free_blocks(), free_blocks);
+    assert!(!volume.has_changes());
+    volume.remove(directory, once).unwrap();
+}
+
 #[test]
 fn the_check_names_each_kind_of_damage() {
     assert_eq!(verdict(|_| {}), Ok(()));

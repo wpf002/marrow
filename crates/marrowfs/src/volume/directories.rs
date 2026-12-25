@@ -56,12 +56,18 @@ impl<D: BlockDevice> Volume<D> {
         Ok(None)
     }
 
+    /// Refuses a directory that has the name twice. Otherwise the caller could have looked at one of
+    /// the two before and change the other now.
     fn search(&mut self, directory: &Inode, name: Name) -> Result<Search, D> {
         let count = entry_count(directory);
         let mut search = Search { found: None, has_others: false, free: count };
         for index in 0..count {
             match self.entry(directory, index)? {
-                Some(entry) if entry.name() == name.as_str() => search.found = Some((index, entry)),
+                Some(entry) if entry.name() == name.as_str() => {
+                    if search.found.replace((index, entry)).is_some() {
+                        return Err(Error::Corrupted("a directory has a name twice"));
+                    }
+                }
                 Some(_) => search.has_others = true,
                 None => search.free = search.free.min(index),
             }

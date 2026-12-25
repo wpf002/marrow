@@ -1,7 +1,9 @@
 //! The disk of `make run`, which keeps what the system writes when the system is built again.
 
-use std::fs::{self, File, OpenOptions};
+use std::ffi::c_int;
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::FileExt;
 use std::path::Path;
 
@@ -11,6 +13,44 @@ use crate::image::{ESP_BLOCKS, ESP_FIRST_BLOCK, replace};
 use crate::root_volume;
 
 const COPY_BYTES: usize = 1024 * 1024;
+
+unsafe extern "C" {
+    // SAFETY: POSIX declares it like this, and it takes any number and fails for a bad one.
+    safe fn dup(descriptor: c_int) -> c_int;
+}
+
+/// Shows that nothing else uses the disk. The lock is on a file beside the disk, because
+/// [`prepare`] puts another file in the place of the disk itself. A machine that still ran with the
+/// old one would lose everything it writes.
+pub struct DiskLock(File);
+
+impl DiskLock {
+    pub fn take(disk: &Path) -> Result<Self, String> {
+        let mut path = disk.as_os_str().to_owned();
+        path.push(".lock");
+        let path = Path::new(&path);
+        let describe = |error: io::Error| format!("cannot lock {}: {error}", path.display());
+        let file = File::create(path).map_err(describe)?;
+        match file.try_lock() {
+            Ok(()) => Ok(Self(file)),
+            Err(TryLockError::WouldBlock) => Err(format!(
+                "{} is in use by another `make run`. Close its window first",
+                disk.display()
+            )),
+            Err(TryLockError::Error(error)) => Err(describe(error)),
+        }
+    }
+
+    /// Keeps the disk locked until this process ends, also if it turns into another program.
+    pub fn keep(self) -> Result<(), String> {
+        // The standard library closes its descriptors at that moment. A duplicate stays open and
+        // shares the lock.
+        if dup(self.0.as_raw_fd()) < 0 {
+            return Err(format!("cannot keep the disk locked: {}", io::Error::last_os_error()));
+        }
+        Ok(())
+    }
+}
 
 /// Makes `disk` ready to boot what `image` holds. A new disk is a copy of the image. On one that
 /// exists, the EFI partition and the files in `/bin` are replaced, and the rest is kept.
