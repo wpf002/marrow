@@ -1,6 +1,6 @@
 //! Selects and runs one test.
 
-use super::{checks, faults, fw_cfg, time};
+use super::{checks, faults, fw_cfg, threads, threads_load, threads_waiting, time};
 use crate::log::{self, Level};
 use crate::{arch, error, info};
 
@@ -36,6 +36,14 @@ const TESTS: &[GuestTest] = &[
     GuestTest { name: "nmi", body: Body::Fault(faults::raise_nmi) },
     GuestTest { name: "host-nmi", body: Body::Fault(faults::wait_for_nmi) },
     GuestTest { name: "panic-locked", body: Body::Fault(faults::panic_with_locked_outputs) },
+    GuestTest { name: "preemption", body: Body::Check(threads::preemption) },
+    GuestTest { name: "register-preservation", body: Body::Check(threads::register_preservation) },
+    GuestTest { name: "sleep", body: Body::Check(threads::sleep) },
+    GuestTest { name: "wait-queue", body: Body::Check(threads_waiting::wait_queue) },
+    GuestTest { name: "thread-churn", body: Body::Check(threads_load::thread_churn) },
+    GuestTest { name: "concurrency", body: Body::Check(threads_load::concurrency) },
+    GuestTest { name: "thread-stack-overflow", body: Body::Fault(faults::overflow_thread_stack) },
+    GuestTest { name: "thread-panic", body: Body::Fault(faults::panic_in_thread) },
 ];
 
 /// Runs the test named by the host and stops the CPU.

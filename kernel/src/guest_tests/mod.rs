@@ -7,7 +7,15 @@ mod checks;
 #[cfg(target_os = "none")]
 mod faults;
 #[cfg(target_os = "none")]
+mod registers;
+#[cfg(target_os = "none")]
 mod runner;
+#[cfg(target_os = "none")]
+mod threads;
+#[cfg(target_os = "none")]
+mod threads_load;
+#[cfg(target_os = "none")]
+mod threads_waiting;
 #[cfg(target_os = "none")]
 mod time;
 

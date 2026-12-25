@@ -1,12 +1,16 @@
 //! Each function here causes one fatal fault.
 
 use super::runner::announce;
+use super::threads_load;
 use crate::log::Level;
+use crate::memory::stack_slots;
+use crate::task::{self, JoinHandle};
 use crate::{arch, log, memory};
 use bootinfo::layout;
 use core::arch::asm;
-use core::hint::black_box;
+use core::hint::{black_box, spin_loop};
 use core::sync::atomic::AtomicU8;
+use core::time::Duration;
 
 /// The last page of the kernel stack range, far above every stack.
 const UNMAPPED_ADDRESS: u64 = layout::FRAMEBUFFER_BASE - layout::PAGE_SIZE;
@@ -60,6 +64,8 @@ pub fn execute_data(name: &str) {
 /// Runs on the boot stack, so the first address it can't use is in that stack's guard page.
 pub fn overflow_stack(name: &str) {
     announce(name, layout::KERNEL_STACKS_BASE);
+    // An interrupt near the end would overflow the stack before `recurse` does.
+    arch::disable_interrupts();
     recurse(0);
 }
 
@@ -78,6 +84,8 @@ pub fn panic_without_stack(name: &str) {
     /// holds from 224 to at least 416 bytes. Outside that range the test fails.
     const REMAINING_BYTES: u64 = 320;
     announce(name, layout::KERNEL_STACKS_BASE);
+    // An interrupt would not fit on the rest of the stack.
+    arch::disable_interrupts();
     // SAFETY: the new stack pointer is aligned and inside the boot stack. What that overwrites is
     // never used again, because `panic_at_stack_end` doesn't return.
     unsafe {
@@ -94,6 +102,8 @@ extern "sysv64" fn panic_at_stack_end() -> ! {
 
 pub fn fault_without_handler(name: &str) {
     announce(name, UNMAPPED_ADDRESS);
+    // The table loses the timer's gate as well.
+    arch::disable_interrupts();
     arch::shorten_interrupt_table();
     load_byte(UNMAPPED_ADDRESS);
 }
@@ -110,6 +120,42 @@ pub fn wait_for_nmi(name: &str) {
 
 pub fn panic_with_locked_outputs(_name: &str) {
     log::with_outputs_locked(|| panic!("the outputs are locked"));
+}
+
+/// Overflows the stack of a thread while other threads run.
+pub fn overflow_thread_stack(_name: &str) {
+    spawn_or_panic("spinner", || {
+        loop {
+            spin_loop();
+        }
+    });
+    let overflowing = spawn_or_panic("overflowing", || {
+        let position = 0_u8;
+        let address = (&raw const position).addr() as u64;
+        let guard_page = address - (address - layout::KERNEL_STACKS_BASE) % stack_slots::SLOT_SIZE;
+        announce("thread-stack-overflow", guard_page);
+        recurse(0);
+    });
+    overflowing.join();
+}
+
+/// Panics in one thread while others log. Their lines may come only before the report.
+pub fn panic_in_thread(_name: &str) {
+    const LOGGERS: usize = 3;
+    /// Leaves time for some lines.
+    const DELAY: Duration = Duration::from_millis(200);
+    spawn_or_panic("panicking", || {
+        task::sleep(DELAY);
+        panic!("a thread gives up");
+    });
+    threads_load::log_forever(LOGGERS);
+}
+
+fn spawn_or_panic(name: &'static str, entry: fn()) -> JoinHandle {
+    match task::spawn(name, entry) {
+        Ok(handle) => handle,
+        Err(error) => panic!("{name}: {error}"),
+    }
 }
 
 fn load_byte(address: u64) {
