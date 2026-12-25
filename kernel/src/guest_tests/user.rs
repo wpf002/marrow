@@ -1,7 +1,8 @@
 //! Tests that start user programs. The programs in `user/` check what only they can see, and the
 //! host compares what they log about their end with what the kernel logs.
 
-use crate::memory::{self, global_heap, stack};
+use crate::memory::stack::{self, KernelStack};
+use crate::memory::{self, global_heap};
 use crate::process::table::CAPACITY;
 use crate::process::{self, ProcessId, SpawnError};
 use crate::task;
@@ -9,6 +10,7 @@ use crate::time::{self, Instant};
 use crate::{error, info};
 use abi::ExitStatus;
 use alloc::vec::Vec;
+use core::iter;
 use core::time::Duration;
 use usertests::{entry, exiter, family, fuzz, limits, registers, spinner, storm};
 
@@ -37,9 +39,12 @@ impl Resources {
 
     /// The kernel keeps page tables for as many stacks as there were at once, and the largest heap.
     /// This makes it use more of both than a test does, so that whatever is missing later is lost.
+    /// More stacks than processes can exist, because a process is gone before its last stack is.
     pub fn after_peak() -> Option<Self> {
         const LIFETIME_MILLISECONDS: u32 = 300;
         drop(AllFrames::take());
+        let all_stacks: Vec<_> = iter::from_fn(|| KernelStack::allocate(1).ok()).collect();
+        drop(all_stacks);
         let sleeper = ("exiter", exiter::argument(LIFETIME_MILLISECONDS, 0), SUCCESS);
         let all_ended = run_together(&[sleeper; CAPACITY]);
         // The next thread to run frees the stack of the one that ended last.
