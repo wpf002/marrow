@@ -1,6 +1,5 @@
 //! Tests of interrupt entry, stray interrupts and the ban on the FPU.
 
-use super::time::enable_interrupts;
 use crate::arch::apic;
 use crate::arch::exception::VECTOR_COUNT;
 use crate::interrupts::{SPURIOUS_VECTOR, TIMER_VECTOR, spurious_count, stray_count};
@@ -16,7 +15,6 @@ const _: () = assert!(
 );
 
 pub fn interrupts() -> bool {
-    enable_interrupts();
     let checks = [
         ("software interrupts", check_software_interrupts as fn() -> Result<(), &'static str>),
         ("a stray low interrupt", || check_sent_interrupt(LOW_STRAY_VECTOR)),

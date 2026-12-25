@@ -1,11 +1,10 @@
 //! Tests of the clock and the periodic timer.
 
 use crate::time::pm_timer;
-use crate::{arch, error, info, time};
+use crate::{error, info, time};
 
 /// Compares the tick count and the clock with the reference clock, read directly.
 pub fn timer_rate() -> bool {
-    enable_interrupts();
     measure_rate().inspect_err(|failure| error!("timer-rate: {failure}")).is_ok() && is_monotonic()
 }
 
@@ -92,10 +91,4 @@ fn is_monotonic() -> bool {
         previous = next;
     }
     true
-}
-
-pub fn enable_interrupts() {
-    if !arch::are_interrupts_enabled() {
-        arch::enable_interrupts();
-    }
 }

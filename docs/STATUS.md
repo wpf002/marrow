@@ -7,10 +7,11 @@ Last updated: 2026-12-24
 - Repository scaffold, bootstrap script and design documents
 - M1: UEFI loader, kernel entry, serial log, framebuffer console, disk image builder, QEMU test runner
 - M2: GDT, TSS, IDT and exception reports, frame allocator, the kernel's own page tables, CPU protections, heap, guarded kernel stacks, guest tests with expected faults
+- M3: interrupt handling, local APIC timer, calibrated clock, locks safe against interrupts and preemption, kernel threads, preemptive scheduler, sleep and wait queues
 
 ## In progress
 
-- Nothing. M3 is next.
+- Nothing. M4 is next.
 
 ## Blocked
 
@@ -18,7 +19,7 @@ Last updated: 2026-12-24
 
 ## Not started
 
-- M3 to M10
+- M4 to M10
 
 ## Known issues
 
@@ -28,14 +29,19 @@ Last updated: 2026-12-24
 | The loader's page tables stay marked as loader memory and are never reused | Not planned. They take well under 1 MiB |
 | Page tables that become empty when a stack is unmapped are kept for the next one | Not planned. Their number is bounded by the stack range |
 | Heap allocation time grows with the number of free blocks, and the heap never shrinks | M9, if the measured load needs it |
-| An NMI after a finished report wakes the halted CPU and prints a second report, which wrongly ends in `halted while reporting` | M3 |
 | The `panic-without-stack` case can't tell which fault came first, because that one has no output. It checks only the second | Not planned |
-| `bootstrap.sh` keeps an installed QEMU older than 10.2, which `make test` can't use. Run `brew upgrade qemu` | M3 |
+| A machine whose firmware leaves the local APIC in x2APIC mode stops with an error | M11 |
+| A machine without the ACPI power management timer stops with an error, because the clock has no other reference | M11 |
+| `task::exit` runs no destructors, so memory owned by values on the thread's stack is lost | Not planned. Returning from the entry function drops them |
 | `make run` discards guest disk writes | M6 |
 | `crates/diskimage` handles 512-byte sectors only | M10 |
 
 Unverified:
 
+- The time stamp counter keeping a constant rate on real CPUs. The kernel doesn't check for that feature, which emulated CPUs lack.
+- A boot on firmware without a MADT. OVMF needs ACPI itself, so the QEMU case hides the root pointer from the kernel, and unit tests cover missing and broken tables.
+- A panic inside the scheduler's own critical section, and a wait queue woken directly by an interrupt handler.
+- `bootstrap.sh` upgrading a real old QEMU. Only its version check was run.
 - Nothing has run on physical hardware. That includes the PIC delays and a CPU without SMEP, SMAP or UMIP, which was only emulated.
 - A framebuffer above 4 GiB, and RGB pixel order or padded stride in a real boot.
 - A panic in the middle of drawing to the screen. The test covers a panic while the log lock is held.
@@ -61,3 +67,12 @@ Unverified:
 | 2026-12-24 | First-fit heap over an address-sorted free list | Neighbouring blocks merge without extra metadata |
 | 2026-12-24 | Page faults run on their own stack, besides double faults and NMI | A stack overflow is then reported as the page fault it is, with the address |
 | 2026-12-24 | `xtask test` runs QEMU under a supervisor process, and `xtask run` replaces itself with QEMU | SIGKILL can't be caught, so another process has to notice that `xtask` is gone |
+| 2026-12-24 | `acpi` 5.2.0 without default features | Version 6 needs a nightly compiler |
+| 2026-12-24 | The clock uses the time stamp counter, calibrated against the ACPI power management timer | Counted ticks run late when interrupts are masked. The reference has a fixed frequency and is easy to read |
+| 2026-12-24 | xAPIC mode through mapped registers | Every x86_64 CPU so far has it, and firmware normally leaves it active |
+| 2026-12-24 | 100 ticks a second, one tick per slice | Short enough for interactive use, and rare enough that a loaded test host keeps up |
+| 2026-12-24 | No FPU state in the kernel, enforced with `CR0.TS` | The kernel target compiles without floating point, so saving it would cost time for nothing |
+| 2026-12-24 | `SpinLock` masks interrupts, and the log only disables preemption | Masked sections stay short, while a log line can take milliseconds |
+| 2026-12-24 | A lock that is already held panics instead of waiting | On one CPU the wait would never end |
+| 2026-12-24 | Threads live in a fixed table, and the entry closure on the new stack | The scheduler never allocates, so it can run in an interrupt |
+| 2026-12-24 | `xtask test` runs up to four cases at once and timed ones alone | The suite stays fast without distorting time measurements |
