@@ -26,7 +26,7 @@ const LINK_RESET_TIME: Duration = Duration::from_millis(2);
 /// A hard disk that stands still has to spin up first.
 pub const DRIVE_TIME_LIMIT: Duration = Duration::from_secs(20);
 pub const IDENTIFY_TIME_LIMIT: Duration = Duration::from_secs(20);
-/// For a drive whose turn comes after the common time has passed.
+/// How long a drive gets in any case, even if the time for it has passed.
 pub const LEAST_IDENTIFY_TIME: Duration = Duration::from_secs(2);
 /// A drive that starts up, or a loose plug, can connect again while it is identified.
 const MOST_CONNECTIONS: usize = 3;
@@ -165,11 +165,9 @@ impl Port<MappedRegisters> {
             let has_stopped = self.stop_commands().is_ok();
             self.abandon_command();
             self.reset_link();
-            if !has_stopped {
-                // A port that hung on its drive can stop now.
-                self.stop_commands()?;
-            }
-            let result = match self.wait_for_drive(remaining()) {
+            // A port that hung on its drive can stop now.
+            let stopped = if has_stopped { Ok(()) } else { self.stop_commands() };
+            let result = match stopped.and_then(|()| self.wait_for_drive(remaining())) {
                 Ok(DriveKind::Ata) => {
                     self.start_commands();
                     self.identify(remaining())

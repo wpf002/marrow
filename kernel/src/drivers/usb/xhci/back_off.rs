@@ -7,14 +7,16 @@ use core::time::Duration;
 const FIRST_LOSS_TO_REST: u32 = 5;
 const FIRST_REST: Duration = Duration::from_millis(250);
 const LONGEST_REST: Duration = Duration::from_secs(8);
-/// A port that kept its device, or had none, for so long starts anew. It is short enough for someone
-/// who plugs a device in and out all the time, and a port that loses more is mostly at rest.
-const QUIET_TIME: Duration = Duration::from_millis(500);
+/// A port that keeps its device, or has none, for so long starts anew. Someone who plugs a device in
+/// and out once a second gives it that time.
+const QUIET_TIME: Duration = Duration::from_millis(300);
 
 #[derive(Default)]
 pub struct BackOff {
     losses: u32,
-    /// When the last device was set up or lost, or when the rest after that ends.
+    rests_until: Option<Instant>,
+    /// Since when the port is known to have kept its device or to have none. Unknown after a loss,
+    /// because nobody looks at a port that rests.
     quiet_since: Option<Instant>,
 }
 
@@ -26,6 +28,11 @@ impl BackOff {
         }
     }
 
+    /// For a port that was found without a device.
+    pub fn note_empty(&mut self, now: Instant) {
+        self.quiet_since.get_or_insert(now);
+    }
+
     pub fn note_attached(&mut self, now: Instant) {
         self.quiet_since = Some(now);
     }
@@ -33,12 +40,14 @@ impl BackOff {
     /// For a device that is gone or was never stable. Returns true if the rests begin with it.
     pub fn note_loss(&mut self, now: Instant) -> bool {
         self.losses = self.losses.saturating_add(1);
-        self.quiet_since = Some(now + rest_after(self.losses));
+        self.rests_until = Some(now + rest_after(self.losses));
+        self.quiet_since = None;
         self.losses == FIRST_LOSS_TO_REST
     }
 
-    pub fn is_resting(&self, now: Instant) -> bool {
-        self.quiet_since.is_some_and(|end| now < end)
+    /// Zero if the port doesn't rest.
+    pub fn remaining_rest(&self, now: Instant) -> Duration {
+        self.rests_until.map_or(Duration::ZERO, |end| end.duration_since(now))
     }
 }
 
@@ -56,47 +65,50 @@ mod tests {
         Instant::from_nanoseconds(milliseconds * 1_000_000)
     }
 
-    /// Loses a device that took a second to set up. Returns whether the rests begin.
-    fn lose(back_off: &mut BackOff, start: u64) -> bool {
-        back_off.note_change(at(start));
-        back_off.note_loss(at(start + 1000))
+    const NO_REST: Duration = Duration::ZERO;
+
+    fn lose_four(back_off: &mut BackOff) {
+        for _ in 0..4 {
+            back_off.note_change(at(0));
+            assert!(!back_off.note_loss(at(0)));
+            assert_eq!(back_off.remaining_rest(at(0)), NO_REST);
+        }
     }
 
     #[test]
-    fn quick_losses_make_the_rests_longer() {
+    fn rests_double_however_late_the_port_is_served() {
         let mut back_off = BackOff::default();
-        for loss in 0..4 {
-            assert!(!lose(&mut back_off, loss * 1499));
-            assert!(!back_off.is_resting(at(loss * 1499 + 1000)));
+        lose_four(&mut back_off);
+        let mut now = 0;
+        for rest in [250, 500, 1000, 2000, 4000, 8000, 8000] {
+            back_off.note_change(at(now));
+            assert_eq!(back_off.note_loss(at(now)), rest == 250);
+            assert_eq!(back_off.remaining_rest(at(now)), Duration::from_millis(rest));
+            assert_eq!(back_off.remaining_rest(at(now + rest)), NO_REST);
+            now += rest + 5000;
         }
-        assert!(lose(&mut back_off, 5500));
-        assert!(back_off.is_resting(at(6749)) && !back_off.is_resting(at(6750)));
-        assert!(!lose(&mut back_off, 7249));
-        assert!(back_off.is_resting(at(8748)) && !back_off.is_resting(at(8749)));
-        for _ in 0..100 {
-            lose(&mut back_off, 9000);
-        }
-        assert!(back_off.is_resting(at(17_999)) && !back_off.is_resting(at(18_000)));
     }
 
     #[test]
-    fn a_quiet_time_starts_the_count_anew() {
+    fn only_an_empty_port_or_a_device_that_stays_starts_the_count_anew() {
+        for note_quiet in [BackOff::note_empty, BackOff::note_attached] {
+            for (quiet, begins_to_rest) in [(299, true), (300, false)] {
+                let mut back_off = BackOff::default();
+                lose_four(&mut back_off);
+                note_quiet(&mut back_off, at(1000));
+                back_off.note_change(at(1000 + quiet));
+                assert_eq!(back_off.note_loss(at(1000 + quiet)), begins_to_rest);
+            }
+        }
+    }
+
+    #[test]
+    fn a_port_is_empty_since_it_was_first_found_so() {
         let mut back_off = BackOff::default();
-        for loss in 0..20 {
-            assert!(!lose(&mut back_off, loss * 1500));
-            assert!(!back_off.is_resting(at(loss * 1500 + 1000)));
-        }
-    }
-
-    #[test]
-    fn only_a_device_that_stays_starts_the_count_anew() {
-        for (stay, begins_to_rest) in [(499, true), (500, false)] {
-            let mut back_off = BackOff::default();
-            (0..4).for_each(|_| assert!(!back_off.note_loss(at(0))));
-            back_off.note_change(at(100));
-            back_off.note_attached(at(1000));
-            back_off.note_change(at(1000 + stay));
-            assert_eq!(back_off.note_loss(at(1000 + stay)), begins_to_rest);
-        }
+        lose_four(&mut back_off);
+        back_off.note_empty(at(1000));
+        back_off.note_empty(at(1299));
+        back_off.note_change(at(1300));
+        assert!(!back_off.note_loss(at(1300)));
     }
 }

@@ -162,7 +162,7 @@ All keyboards give one stream of `KeyEvent`s: a key code, whether it was pressed
 
 A waiting thread also takes in the answers for others, and the one that notices a fault recovers the device while the rest wait. A command without an answer in time makes the driver reset the device. Requests that the reset interrupts are repeated. One that is the reason for two resets fails, and a device that stays silent four times in a row is given up. A transfer that was disturbed on the cable is repeated once. What the disk itself refuses isn't repeated.
 
-`flush` returns once all earlier writes are safe. A reset may mean that the disk was without power or restarted by itself. The next `flush` then fails once with `WritesLost` if there were writes since the last one. A flush that failed has the same effect, so one owner must do all flushes of a disk. A SATA drive that was connected again gets no command until its identity has been compared with that of the drive before.
+`flush` returns once all earlier writes are safe. A reset may mean that the disk was without power or restarted by itself. The next `flush` then fails once with `WritesLost` if there were writes since the last one. A flush that failed has the same effect, so one owner must do all flushes of a disk, one after another. A SATA drive that was connected again gets no command until its identity has been compared with that of the drive before.
 
 #### Network cards
 

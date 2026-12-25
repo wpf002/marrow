@@ -81,9 +81,10 @@ pub trait BlockDevice: Send + Sync {
     fn write_sectors(&self, first_sector: u64, data: &[u8]) -> Result<(), BlockError>;
 
     /// Returns once everything written so far would survive a loss of power. After any error, all
-    /// writes since the last flush that succeeded may be missing and must be repeated. If the disk
-    /// was reset since then or a flush has failed, the next one gives [`BlockError::WritesLost`],
-    /// but only once. So one owner must do all flushes of a disk, or tell the others.
+    /// writes since the last flush that succeeded may be missing and must be repeated. If there
+    /// were any, and the disk was reset since then or a flush has failed, the next flush gives
+    /// [`BlockError::WritesLost`], but only once. So one owner must do all flushes of a disk, one
+    /// after another.
     fn flush(&self) -> Result<(), BlockError>;
 
     /// Fills `buffer`, which can have any address and any number of whole sectors. Its contents are

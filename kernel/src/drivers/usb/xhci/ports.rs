@@ -42,8 +42,13 @@ impl Port {
         }
     }
 
+    /// How long the port must be left alone before it needs service.
+    pub fn rest(&self, now: Instant) -> Option<Duration> {
+        self.has_changed.then(|| self.back_off.remaining_rest(now))
+    }
+
     pub fn needs_service(&self, now: Instant) -> bool {
-        self.has_changed && !self.back_off.is_resting(now)
+        self.has_changed && self.back_off.remaining_rest(now).is_zero()
     }
 }
 
@@ -104,6 +109,7 @@ impl Controller {
             return Ok(());
         }
         if !status.is_connected() {
+            self.port(port).back_off.note_empty(time::now());
             return self.revive_link(port, protocol, status);
         }
         self.port(port).has_reset_dead_link = false;
@@ -152,9 +158,12 @@ impl Controller {
                 Err(error) => last_error = Some(error),
             }
         }
-        if let Some(error) = last_error
-            && self.port_status(port).is_connected()
-        {
+        let status = self.port_status(port);
+        if !status.is_connected() || status.has_connection_changed() {
+            self.note_loss(port);
+            return Ok(());
+        }
+        if let Some(error) = last_error {
             warning!("USB port {port}: {error}");
         }
         self.port(port).is_given_up = true;

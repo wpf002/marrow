@@ -125,7 +125,7 @@ impl Controller {
             self.check_health()?;
             if !self.has_work() {
                 let events = &self.memory.events;
-                self.line.wait_until(self.idle_time, || events.has_event());
+                self.line.wait_until(self.time_to_wait(), || events.has_event());
                 continue;
             }
             for port in 1..=self.layout.port_count {
@@ -139,6 +139,12 @@ impl Controller {
                 }
             }
         }
+    }
+
+    /// Until the next look at the controller, or until a port has rested.
+    fn time_to_wait(&self) -> Duration {
+        let now = time::now();
+        self.ports.iter().filter_map(|port| port.rest(now)).fold(self.idle_time, Duration::min)
     }
 
     fn has_work(&self) -> bool {

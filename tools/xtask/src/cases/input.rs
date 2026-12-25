@@ -106,6 +106,8 @@ enum Step {
     Plug,
     /// Plugs a keyboard and removes it after so many milliseconds, while the guest sets it up.
     PlugBriefly(u64),
+    /// Plugs and removes a keyboard at one port in quick succession, and leaves it there at last.
+    Flap,
 }
 
 pub const ALL: &[TestCase] = &[
@@ -161,7 +163,23 @@ pub const ALL: &[TestCase] = &[
             check_memory(evidence)
         },
     ),
+    TestCase {
+        warnings: &[LOSSES_WARNING],
+        ..usb_case(
+            "usb-flapping",
+            "keys",
+            KEYS_PASSED,
+            |_| usb_typist(QEMU_CONTROLLER, flapping()),
+            |evidence| {
+                check_typed(evidence, &flapping())?;
+                check_one_rest(evidence)
+            },
+        )
+    },
 ];
+
+/// QEMU's first port is the guest's fifth, after those for USB 3.
+const LOSSES_WARNING: &str = "USB port 5: the connection doesn't last";
 
 const QEMU_CONTROLLER: &[&str] = &["-device", "qemu-xhci", "-device", "usb-kbd,id=keyboard"];
 const OTHER_DEVICES: usize = 4;
@@ -219,6 +237,12 @@ fn check_others(evidence: &Evidence) -> Result<(), String> {
     } else {
         Err(format!("the guest found {count} other USB devices, not {OTHER_DEVICES}"))
     }
+}
+
+/// The warning comes once if the pauses get longer, and again and again if they start anew.
+fn check_one_rest(evidence: &Evidence) -> Result<(), String> {
+    let count = evidence.serial.iter().filter(|line| line.contains(LOSSES_WARNING)).count();
+    if count == 1 { Ok(()) } else { Err(format!("the guest began to pause {count} times")) }
 }
 
 /// The guest must have the same memory free each time that the same devices are plugged in.
@@ -310,6 +334,14 @@ fn replugging() -> Vec<Step> {
     steps
 }
 
+fn flapping() -> Vec<Step> {
+    let mut steps = tap("a").to_vec();
+    steps.extend([Step::Unplug, Step::Flap]);
+    steps.extend(tap("h"));
+    steps.extend(tap(LAST_KEY));
+    steps
+}
+
 /// What the kernel must log for the steps.
 fn expected_lines(steps: &[Step]) -> Vec<String> {
     let mut lines = Vec::new();
@@ -332,7 +364,7 @@ fn expected_lines(steps: &[Step]) -> Vec<String> {
                     lines.push(expected_line(key, false, &held, has_caps_lock));
                 }
             }
-            Step::Plug | Step::PlugBriefly(_) => {}
+            Step::Plug | Step::PlugBriefly(_) | Step::Flap => {}
         }
     }
     lines
@@ -481,6 +513,17 @@ impl Rig for Typist {
                     // If it was there for long enough, the guest has said so.
                     keyboard_count = self.count_keyboards(guest)?;
                 }
+                Step::Flap => {
+                    for _ in 0..FLAPS {
+                        guest.qmp()?.plug(KEYBOARD_AT_FIRST_PORT)?;
+                        thread::sleep(FLAP_TIME);
+                        guest.qmp()?.unplug(KEYBOARD_ID)?;
+                        thread::sleep(FLAP_GAP);
+                    }
+                    keyboard_count = self.count_keyboards(guest)? + 1;
+                    guest.qmp()?.plug(KEYBOARD_AT_FIRST_PORT)?;
+                    self.wait_for_keyboards(guest, keyboard_count)?;
+                }
             }
             let event_count = expected_lines(&self.steps[..=index]).len();
             self.send(guest, &burst, event_count)?;
@@ -492,6 +535,13 @@ impl Rig for Typist {
 
 const KEYBOARD_ID: &str = "keyboard";
 const PLUGGED_KEYBOARD: &[(&str, &str)] = &[("driver", "usb-kbd"), ("id", KEYBOARD_ID)];
+const KEYBOARD_AT_FIRST_PORT: &[(&str, &str)] =
+    &[("driver", "usb-kbd"), ("id", KEYBOARD_ID), ("port", "1")];
+/// Enough for several pauses.
+const FLAPS: usize = 40;
+/// The guest has begun to set the keyboard up by then.
+const FLAP_TIME: Duration = Duration::from_millis(130);
+const FLAP_GAP: Duration = Duration::from_millis(70);
 
 #[cfg(test)]
 mod tests {

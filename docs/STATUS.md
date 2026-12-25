@@ -58,7 +58,7 @@ Unverified:
 - Every driver on real hardware. All of them have run in QEMU only.
 - What QEMU can't show about disks: taking the controllers over from the firmware, drives that take seconds to spin up, adapters with 32-bit addresses, SATA drives with 4096-byte sectors, a fatal status of an NVMe controller, and a drive that is replaced or loses power while the system runs. The decisions of the driver in the last case are unit tested, and the reset itself runs in `ahci-silence`.
 - The reset of a SATA link after silence. The `ahci-silence` case also passes without it, because stopping the port is enough in QEMU.
-- What QEMU can't show about USB: controllers with scratchpad pages, USB 3 links that fail, transactions that stall, a command that has to be aborted, and the port routing of Intel's 7 and 8 series.
+- What QEMU can't show about USB: controllers with scratchpad pages, USB 3 links that fail, transactions that stall, a command that has to be aborted, a port that loses its devices without sending an event each time, and the port routing of Intel's 7 and 8 series.
 - The 82574L negotiating a link, and frames with a wrong checksum. QEMU's card has neither.
 - PS/2 controllers in laptops that answer the self test in an unusual way.
 - Disks without message interrupts. The polling itself is covered by the network case `virtio-net-without-interrupts`.
