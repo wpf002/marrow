@@ -5,8 +5,9 @@
 //! takes a lock it holds already. That panics, because waiting would never end.
 //!
 //! Locks are nevertheless taken in one order: a wait queue, the scheduler, the kernel heap, the
-//! address space. The stack slots' lock and the log's are held with no other. A thread must not
-//! give up the CPU while it holds any lock, which the scheduler asserts.
+//! address space, the log's outputs. The stack slots' lock is held with no other. Logging under a
+//! [`SpinLock`] keeps interrupts masked for the whole line, so only the boot does it. A thread must
+//! not give up the CPU while it holds any lock, which the scheduler asserts.
 
 pub mod cpu;
 
