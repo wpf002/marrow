@@ -57,6 +57,8 @@ fn flags() -> u64 {
 
 /// Takes a page away between the check of a buffer and the copy, in both directions.
 pub fn user_copy_race() -> bool {
+    // The kernel keeps the page table that the first thread's stack may need.
+    in_user_space(|_| true);
     let free_frames = memory::free_frame_count();
     let is_harmless = in_user_space(copy_without_page);
     is_harmless && holds("frames come back", memory::free_frame_count() == free_frames)
