@@ -8,10 +8,11 @@ Last updated: 2026-12-24
 - M1: UEFI loader, kernel entry, serial log, framebuffer console, disk image builder, QEMU test runner
 - M2: GDT, TSS, IDT and exception reports, frame allocator, the kernel's own page tables, CPU protections, heap, guarded kernel stacks, guest tests with expected faults
 - M3: interrupt handling, local APIC timer, calibrated clock, locks safe against interrupts and preemption, kernel threads, preemptive scheduler, sleep and wait queues
+- M4: user mode, system calls, ELF loader shared with the boot loader, process isolation, checked access to user memory, FPU state per process, a minimal runtime and test programs in `user/`
 
 ## In progress
 
-- Nothing. M4 is next.
+- Nothing. M5 is next.
 
 ## Blocked
 
@@ -19,13 +20,16 @@ Last updated: 2026-12-24
 
 ## Not started
 
-- M4 to M10
+- M5 to M10
 
 ## Known issues
 
 | Issue | Fix by |
 |---|---|
-| Every exception stops the kernel | M4, which kills the user process that caused it instead |
+| CPUs with the Meltdown flaw let a program read kernel memory, because the kernel is mapped in every address space. There are no other mitigations for speculative execution either | Not planned. Later CPUs don't have this flaw |
+| On a CPU without UMIP a program can read the addresses of the kernel's descriptor tables with `sgdt` and `sidt` | Not planned. The addresses are fixed anyway |
+| A process with many children can fill the process table, so that others can't start any. The kernel goes on | M7, if `init` needs a reserve |
+| One process has one thread, and none can end another | M7 |
 | The loader's page tables stay marked as loader memory and are never reused | Not planned. They take well under 1 MiB |
 | Page tables that become empty when a stack is unmapped are kept for the next one | Not planned. Their number is bounded by the stack range |
 | Heap allocation time grows with the number of free blocks, and the heap never shrinks | M9, if the measured load needs it |
@@ -40,6 +44,8 @@ Unverified:
 
 - The time stamp counter keeping a constant rate on real CPUs. The kernel doesn't check for that feature, which emulated CPUs lack.
 - A boot on firmware without a MADT. OVMF needs ACPI itself, so the QEMU case hides the root pointer from the kernel, and unit tests cover missing and broken tables.
+- User mode on a real CPU. Two protections cover behaviour that QEMU doesn't have and have no test aimed at them: ending a program that is interrupted at a return address that isn't canonical, and clearing the x87 instruction pointers before a restore.
+- Delivery of a machine check. Only its stack is checked.
 - A wait queue woken directly by an interrupt handler.
 - A panic while the scheduler's lock is held has no automated case. It was run by hand once from a thread and once from a tick, and both reports were complete.
 - `bootstrap.sh` upgrading a real old QEMU. Only its version check was run.
@@ -72,8 +78,17 @@ Unverified:
 | 2026-12-24 | The clock uses the time stamp counter, calibrated against the ACPI power management timer | Counted ticks run late when interrupts are masked. The reference has a fixed frequency and is easy to read |
 | 2026-12-24 | xAPIC mode through mapped registers | Every x86_64 CPU so far has it, and firmware normally leaves it active |
 | 2026-12-24 | 100 ticks a second, one tick per slice | Short enough for interactive use, and rare enough for emulation. On an overloaded test host ticks still merge, so `timer-rate` looks for one 200 ms window without a pause |
-| 2026-12-24 | No FPU state in the kernel, enforced with `CR0.TS` | The kernel target compiles without floating point, so saving it would cost time for nothing |
+| 2026-12-24 | No FPU state in the kernel, enforced with `CR0.TS` in kernel threads | The kernel target compiles without floating point, so saving it would cost time for nothing |
 | 2026-12-24 | `SpinLock` masks interrupts, and the log only disables preemption | Masked sections stay short, while a log line can take milliseconds |
 | 2026-12-24 | A lock that is already held panics instead of waiting | On one CPU the wait would never end |
 | 2026-12-24 | Threads live in a fixed table, and the entry closure on the new stack | The scheduler never allocates, so it can run in an interrupt |
 | 2026-12-24 | `xtask test` runs up to four cases at once and timed ones alone | The suite stays fast without distorting time measurements |
+| 2026-12-24 | Entry by `SYSCALL`, return by `iretq` | `SYSRET` can fault in ring 0 on a return address that a program chose. One way back serves calls, interrupts and exceptions |
+| 2026-12-24 | No `swapgs` | With one CPU a static holds the kernel stack, so there is no balance to lose. SMP would need it |
+| 2026-12-24 | Programs may use x87 and SSE2, not AVX, and their state is switched eagerly | `FXSAVE` works on every x86_64 CPU. A lazy switch leaves the registers of another process in the CPU, where speculative execution can read them |
+| 2026-12-24 | Programs are embedded in the kernel image until M6, and the released kernel has only `hello` | It needs no format or loader change that a filesystem would replace. Running `hello` at boot shows that user mode works in the released image |
+| 2026-12-24 | The tables below the upper root entries are allocated at boot, for 512 KiB at most | Address spaces never need an update when the kernel maps something |
+| 2026-12-24 | The kernel chooses the addresses that `Map` returns, in a window of 64 MiB | It bounds the page tables that a process can use |
+| 2026-12-24 | The kernel allocates nothing on its heap for a process, and processes can't take the last 1024 frames | A failed heap allocation stops the kernel, so no program may cause one |
+| 2026-12-24 | `Log` takes one line of printable ASCII | A program can't forge kernel lines, which the tests judge |
+| 2026-12-24 | User access is checked in the page tables and faults in the copy are caught as well | The check gives errors without a fault, and the second step holds if the mapping changes after it |

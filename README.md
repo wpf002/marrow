@@ -74,7 +74,7 @@ Boot from the stick through the computer's UEFI boot menu with Secure Boot turne
 | `boot/` | UEFI loader |
 | `kernel/` | Kernel |
 | `crates/` | `no_std` libraries shared between components |
-| `user/` | Init, shell, utilities and the userland runtime |
+| `user/` | The runtime for user programs, `hello`, and the programs of the guest tests |
 | `tools/` | Host-side image builder and QEMU test runner |
 | `docs/` | Architecture, roadmap and status |
 

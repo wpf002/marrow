@@ -10,13 +10,13 @@ This describes the intended design. [STATUS.md](STATUS.md) says which parts exis
 4. It builds new page tables, exits boot services, collects the final memory map, loads CR3 and jumps to the kernel.
 5. The kernel receives a pointer to `BootInfo`, a `#[repr(C)]` struct defined in `crates/bootinfo`. A magic value and version are checked before any other field is read.
 6. The kernel loads its own GDT, TSS and IDT, then its own page tables. The loader's tables also cover holes and device memory, so they serve only until then.
-7. It finds the local APIC through ACPI, calibrates its timer and the clock, and starts the scheduler. The boot code goes on as the thread `main`. If any of this fails, the kernel logs the reason and stops.
+7. It finds the local APIC through ACPI, calibrates its timer and the clock, and starts the scheduler. The boot code goes on as the thread `main`. It runs the program `hello` in user mode and waits for it. If any of this fails, the kernel logs the reason and stops.
 
 ## Virtual memory
 
 | Range | Use | Flags |
 |---|---|---|
-| `0x0000_0000_0000_0000` to `0x0000_7fff_ffff_ffff` | User space, one address space per process | Per segment, never W+X |
+| `0x0000_0000_0000_0000` to `0x0000_7fff_ffff_ffff` | User space, one address space per process. See [Processes](#processes) | Per segment, never W+X |
 | `0xffff_8000_0000_0000` upward | Direct map of RAM. Holes, reserved and device memory are left out | RW, NX. Read-only for ACPI memory and for frames with kernel text or rodata |
 | `0xffff_c000_0000_0000` upward | Kernel heap, grown on demand | RW, NX |
 | `0xffff_d000_0000_0000` upward | Kernel stacks in slots of 64 pages. The lowest page of a slot is the unmapped guard page. The boot stack has slot 0 | RW, NX |
@@ -25,7 +25,8 @@ This describes the intended design. [STATUS.md](STATUS.md) says which parts exis
 
 - Page 0 is never mapped.
 - `EFER.NXE` and `CR0.WP` are always on. SMEP, SMAP and UMIP are enabled when CPUID reports them.
-- Kernel mappings live in the upper half of every address space without the user bit.
+- Kernel mappings live in the upper half of every address space without the user bit. At boot, every root entry from the heap's base up gets its table, and the direct map never changes afterwards. So a new address space copies the upper half of the root table once and sees every later kernel mapping.
+- `CR4`, `EFER`, `DR7`, the local descriptor table and the `SYSENTER` registers are set to known values at boot, so nothing that firmware left on, such as `FSGSBASE` or `OSXSAVE`, reaches user code.
 
 ## Kernel
 
@@ -36,20 +37,21 @@ A monolithic kernel. Drivers run in ring 0. It uses one CPU; other cores stay pa
 | `arch` | GDT, TSS, IDT, exception and interrupt entry, context switch, local APIC, port I/O, CPU features |
 | `interrupts` | What each interrupt vector does |
 | `sync` | Locks that are safe against interrupts and preemption |
-| `memory` | Physical frame allocator, page tables, heap |
+| `memory` | Physical frame allocator, page tables, heap, user address spaces, checked access to user memory |
 | `time` | Calibration, clock, timer ticks |
 | `task` | Threads, preemptive scheduler, wait queues |
-| `process` | Address spaces, ELF loading, handles |
+| `process` | Process table, starting, ending and waiting |
+| `programs` | The programs embedded in the kernel image |
 | `syscall` | Entry path, argument validation, dispatch |
 | `drivers` | PCI, storage, network, input, framebuffer |
 | `fs` | VFS and MarrowFS |
 | `net` | ARP, IPv4, ICMP, UDP, TCP, DHCP, DNS |
 
-Dependencies run downward: `syscall` uses `process`, `fs` and `net`; those use `task`, `memory` and `drivers`; `arch` depends on none of them. The exceptions are the two entry paths, which call `log` to report an exception and `interrupts` to handle an interrupt, and `arch::request_reschedule`, which raises a vector that `interrupts` defines.
+Dependencies run downward: `syscall` uses `process`, `fs` and `net`; those use `task`, `memory` and `drivers`; `arch` depends on none of them. The exceptions are the two entry paths, which call `log`, `interrupts`, `process` and `syscall` to handle what arrived, and `arch::request_reschedule`, which raises a vector that `interrupts` defines.
 
 ### Interrupts
 
-Double fault, NMI and page fault handlers run on separate IST stacks, so a kernel stack overflow hits its guard page and is reported. These stacks start in the kernel image, because exceptions are handled before memory can be allocated, and move to guarded stacks once it can.
+Double fault, NMI, page fault, debug exception and machine check handlers run on separate IST stacks, so a kernel stack overflow hits its guard page and is reported, and nothing depends on the user's stack pointer right after `SYSCALL`. These stacks start in the kernel image, because exceptions are handled before memory can be allocated, and move to guarded stacks once it can.
 
 An exception report gives the vector, error code, CR2, CR3 and all registers. Panics use the same path: serial first, then the screen, then the line `[panic] halted` on serial. It waits for no lock. If the interrupted code held the log lock, the report clears the screen and uses a console of its own. A fault during a report, such as a panic with no stack left for formatting, is reported on serial only and ends with `[panic] halted while reporting`.
 
@@ -59,13 +61,15 @@ The legacy PIC is remapped and masked. The local APIC is used through its regist
 
 | Vector | Use | End of interrupt |
 |---|---|---|
-| 0 to 31 | CPU exceptions and NMI. Fatal | None |
+| 0 to 31 | CPU exceptions and NMI. Fatal in the kernel. In user mode they end the process, except NMI, double fault and machine check, which are always fatal | None |
 | `0xe0` | Timer | Before the scheduler runs, which may switch threads |
 | `0xe1` | Raised by `int` to give up the CPU | None |
 | `0xff` | Spurious | None |
 | Others | Counted and ignored. The firmware may have left one pending | Only if the APIC has the vector in service |
 
-Handlers run on the stack of the interrupted thread with interrupts masked, and never log.
+Interrupt handlers run on the kernel stack of the interrupted thread with interrupts masked, and never log.
+
+A page fault or debug exception from user mode arrives on an IST stack, but handling it can block. The entry code therefore first moves the frame to the kernel stack of the thread. Every entry clears the direction and alignment check flags, because the second one suspends SMAP and may be set by a program or by an interrupted copy of user memory.
 
 ### Time
 
@@ -77,18 +81,54 @@ The time stamp counter and the APIC timer are both measured at boot against the 
 - A thread has a guarded stack of 8 pages and an entry in a fixed table of 1024, one for each stack slot. Starting one takes nothing from the heap. The next thread to run frees the stack of a finished one, before `join` returns.
 - `task::exit` runs no destructors, so memory owned by values on the stack is lost. Returning from the entry function drops everything.
 - A switch saves `rbx`, `rbp`, `r12` to `r15` and the stack pointer. The interrupt entry saves all general registers, which covers the rest when a thread is preempted.
-- The kernel is compiled without floating point, so neither saves FPU or SSE state. `CR0.TS` stays set, which turns any such instruction into exception 7. User programs will need their state saved from M4 on.
+- The kernel is compiled without floating point. `CR0.TS` is set while a kernel thread runs, which turns any such instruction into exception 7.
+- A switch from or to a process also saves or restores its FPU state, loads its page tables or the kernel's, sets the stack for entries from user mode, and clears `ds`, `es`, `fs` and `gs`.
 - `task::sleep` wakes at the first tick at or after its deadline. `WaitQueue::wait_until` checks its condition and queues the thread with interrupts masked, so no wakeup is lost.
 
 ### Locks
 
 `SpinLock` masks interrupts while it is held. The log's outputs use `ThreadLock`, which only disables preemption, because a line takes milliseconds on a real UART. A tick that arrives meanwhile takes effect when the lock is released. With one CPU nobody ever waits for a lock: taking one that is already held panics, and so does giving up the CPU while holding one. `kernel/src/sync/mod.rs` gives the lock order.
 
+### Processes
+
+A process is one thread with an address space of its own. `crates/abi` holds the layout, limits, call numbers and error codes that kernel and programs share.
+
+| Range | Use | Flags |
+|---|---|---|
+| `0x40_0000` to `0x4000_0000` | Segments of the program, at most 1024 pages | R, RX or RW. Never W+X |
+| `0x10_0000_0000`, 64 MiB | Pages from the `Map` call, at most 1024 at a time | RW, NX |
+| `0x7fff_ffef_0000` to `0x7fff_fff0_0000` | Stack, with an unmapped page below | RW, NX |
+
+- There are at most 64 processes, and 16 children for each. The kernel allocates nothing on its heap for a process, and processes can't take the last 1024 free frames.
+- Process ids are never reused. A parent waits for each child once. Children that have ended go with their parent. Running ones go on and free themselves.
+- Everything a process had is free again when the wait for it returns: frames, page tables, kernel stack and table entry.
+- User frames are cleared before a program can see them.
+- Programs may use x87, MMX, SSE and SSE2. The state is saved with `FXSAVE` and restored with `FXRSTOR` at every switch, never lazily. AVX is off.
+- `crates/elf` checks executables for the loader and the kernel. It bounds every offset and address, and rejects segments that overlap, are writable and executable, or lie outside the allowed range, and entry points outside code.
+- Until there is a filesystem, programs are embedded in the kernel image and found by name. The released kernel has only `hello`.
+
+An exception in user mode ends the process with a line such as `[info] process 3 (hello) killed: exception 14 (page fault), error code 0x5, address 0x…, rip 0x…`, and its parent gets the vector as the status.
+
 ### System calls
 
-User code enters through `SYSCALL`. The number is in `rax`, arguments in `rdi`, `rsi`, `rdx`, `r10`, `r8`, `r9`, and the result in `rax`. Negative results are error codes.
+User code enters through `SYSCALL`. The number is in `rax`, arguments in `rdi`, `rsi`, `rdx`, `r10`, `r8`, `r9`, and the result in `rax`. Negative results are error codes. `rcx` and `r11` are lost, and every other register is preserved.
 
-Every user pointer and length is checked for overflow, for lying in the user range, and for mapped pages with the needed permission. Data is copied through one pair of functions, `copy_from_user` and `copy_to_user`. No other code dereferences a user address.
+| Call | Arguments | Result |
+|---|---|---|
+| `Exit` | Code | None |
+| `Log` | Text, length up to 200 | 0. Bytes that aren't printable ASCII become `?` |
+| `Yield` | | 0 |
+| `Sleep` | Nanoseconds | 0 |
+| `ProcessId` | | The caller's id |
+| `Clock` | | Nanoseconds since the clock started |
+| `Map` | Bytes | Address of cleared pages |
+| `Unmap` | Address, bytes | 0 |
+| `Spawn` | Name, length, argument | Id of the child |
+| `Wait` | Id, address for the status | 0 |
+
+- `SYSCALL` leaves the user's stack pointer in place. With one CPU, the entry code finds the kernel stack through a static, so the kernel needs no `swapgs`. Interrupts are masked until the stack is switched.
+- The way back is always `iretq`. `SYSRET` can fault in ring 0 on a return address that isn't canonical, and runs in ring 0 on the user's stack. The last page of the lower half is never mapped, so the address after a `SYSCALL` is always canonical.
+- Every user pointer and length is checked for overflow, for lying in the user range, and for mapped pages with the needed permission. Data is copied through one pair of functions, `copy_from_user` and `copy_to_user`. No other code uses a user address. A page fault in the copy instruction makes the call fail, and a fault anywhere else in the kernel is fatal.
 
 ### Storage
 
@@ -96,7 +136,7 @@ MarrowFS is a block filesystem with 4 KiB blocks, a superblock, allocation bitma
 
 ## Userland
 
-Programs are static ELF files linked against a small runtime in `user/`. PID 1 is `init`, which starts the login screen, or a shell on the serial console in tests.
+Programs are static ELF files linked against a small runtime in `user/`. From M7 on, the first process is `init`, which starts the login screen, or a shell on the serial console in tests.
 
 The compositor is a user process that owns the framebuffer. Clients draw into shared-memory surfaces and exchange events with it over IPC channels.
 
@@ -104,7 +144,9 @@ The compositor is a user process that owns the framebuffer. Clients draw into sh
 
 A host tool, `tools/xtask`, boots a fresh copy of the disk image in headless QEMU with a time limit. It waits for a completion line on the serial log, captures the screen over QMP, and decodes the text by matching glyph cells. A test passes only if the expected serial and screen lines are present. A timeout, an early exit, or an error or panic line from the loader or kernel is a failure.
 
-Tests that run inside the kernel are compiled only with the `guest-tests` feature, into a second kernel and disk image. The host names the test to run through QEMU's fw_cfg item `opt/org.marrowos/test`. The released image has none of this code.
+Tests that run inside the kernel are compiled only with the `guest-tests` feature, into a second kernel and disk image. The host names the test to run through QEMU's fw_cfg item `opt/org.marrowos/test`. The released image has none of this code. Tests of user mode start programs from `user/`, which are embedded only in that second kernel, and compare how each one ended with what it should have run into.
+
+The cases that attack the boundary to the kernel run a second time on an emulated CPU without SMEP, SMAP and UMIP.
 
 A case can expect a fault. The guest first logs the address it is about to use. The case passes only if the first failure line is that exception with the expected error code and address, the report is complete, and the screen shows it too. No fault, another fault, a second one or any error line is a failure.
 
