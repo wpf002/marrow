@@ -17,6 +17,8 @@ mod registers;
 #[cfg(target_os = "none")]
 mod runner;
 #[cfg(target_os = "none")]
+mod storage;
+#[cfg(target_os = "none")]
 mod threads;
 #[cfg(target_os = "none")]
 mod threads_load;

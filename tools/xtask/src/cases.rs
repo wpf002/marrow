@@ -1,6 +1,7 @@
 //! The QEMU test cases. Each one boots a fresh copy of an image.
 
 mod devices;
+mod storage;
 mod user;
 
 use std::ops::Range;
@@ -48,7 +49,7 @@ const KERNEL_IMAGE: Range<u64> = layout::KERNEL_IMAGE_BASE..u64::MAX;
 
 /// Every case, in the order in which they start.
 pub fn all() -> impl Iterator<Item = &'static TestCase> {
-    KERNEL_CASES.iter().chain(user::ALL).chain(devices::ALL)
+    KERNEL_CASES.iter().chain(user::ALL).chain(devices::ALL).chain(storage::ALL)
 }
 
 const KERNEL_CASES: &[TestCase] = &[
