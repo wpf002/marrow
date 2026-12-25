@@ -6,7 +6,7 @@ mod violation;
 pub use violation::{Access, Fault, Kind, Violation};
 
 /// The programs that only a kernel with the guest tests holds, besides those of the released one.
-pub const TEST_PROGRAMS: [&str; 11] = [
+pub const TEST_PROGRAMS: [&str; 12] = [
     "entry",
     "exiter",
     "family",
@@ -17,6 +17,7 @@ pub const TEST_PROGRAMS: [&str; 11] = [
     "pointers",
     "registers",
     "spinner",
+    "storm",
     "violator",
 ];
 
@@ -96,6 +97,22 @@ pub mod spinner {
     /// In `r15` while it spins.
     pub const PATTERN: u64 = 0x5b17_7e57_0dd5_ba11;
     pub const EXIT_CODE: i32 = 77;
+}
+
+/// Arguments of `storm`, which starts copies of itself.
+pub mod storm {
+    /// As the number of generations: start families and wait for them, over and over.
+    pub const WAITING_PARENT: u32 = 0;
+
+    /// `generations` counts the process itself. The seed decides what it does.
+    pub const fn argument(generations: u32, seed: u32) -> u64 {
+        (generations as u64) << 32 | seed as u64
+    }
+
+    /// The generations and the seed.
+    pub const fn from_argument(argument: u64) -> (u32, u32) {
+        ((argument >> 32) as u32, argument as u32)
+    }
 }
 
 /// The text of `pointers` that lies across two pages.

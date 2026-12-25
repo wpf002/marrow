@@ -99,7 +99,7 @@ A process is one thread with an address space of its own. `crates/abi` holds the
 | `0x10_0000_0000`, 64 MiB | Pages from the `Map` call, at most 1024 at a time | RW, NX |
 | `0x7fff_ffef_0000` to `0x7fff_fff0_0000` | Stack, with an unmapped page below | RW, NX |
 
-- There are at most 64 processes, and 16 children for each. The kernel allocates nothing on its heap for a process, and processes can't take the last 1024 free frames.
+- There are at most 64 processes, and 16 children for each. The kernel allocates nothing on its heap for a process, and gives processes no memory from the last 1024 free frames. Only the kernel stacks of their threads, 8 pages each, may come from those.
 - Process ids are never reused. A parent waits for each child once. Children that have ended go with their parent. Running ones go on and free themselves.
 - Everything a process had is free again when the wait for it returns: frames, page tables, kernel stack and table entry.
 - User frames are cleared before a program can see them.
@@ -111,7 +111,7 @@ An exception in user mode ends the process with a line such as `[info] process 3
 
 ### System calls
 
-User code enters through `SYSCALL`. The number is in `rax`, arguments in `rdi`, `rsi`, `rdx`, `r10`, `r8`, `r9`, and the result in `rax`. Negative results are error codes. `rcx` and `r11` are lost, and every other register is preserved.
+User code enters through `SYSCALL`. The number is in `rax`, arguments in `rdi`, `rsi`, `rdx`, `r10`, `r8`, `r9`, and the result in `rax`. Negative results are error codes. `rcx` and `r11` are lost, and every other general register, the flags and the FPU state are preserved. `ds`, `es`, `fs` and `gs` can become zero at any time.
 
 | Call | Arguments | Result |
 |---|---|---|

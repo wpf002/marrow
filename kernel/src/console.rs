@@ -15,6 +15,10 @@ pub const MAX_ROWS: usize = 180;
 /// back video memory.
 pub type CellBuffer = [u8; MAX_COLUMNS * MAX_ROWS];
 
+/// The columns left blank where a long line goes on in the next row. No line of the kernel starts
+/// with a blank, so text from a program can't pass for one by filling the row before it.
+const CONTINUATION_INDENT: usize = 2;
+
 const BLANK: u8 = b' ';
 /// Stored for characters the font doesn't have. The font has no glyph for it either.
 const UNSUPPORTED: u8 = 0x7f;
@@ -58,6 +62,7 @@ impl<'a> Console<'a> {
         }
         if self.column == self.columns {
             self.start_new_line();
+            self.column = CONTINUATION_INDENT.min(self.columns - 1);
         }
         let cell = match character {
             ' '..='~' => character as u8,
@@ -165,8 +170,17 @@ mod tests {
     }
 
     #[test]
-    fn long_lines_wrap() {
-        assert_eq!(render((32, 48, 32), "abcdef"), ["abcd", "ef  ", "    "]);
+    fn long_lines_go_on_indented() {
+        assert_eq!(render((32, 48, 32), "abcdef"), ["abcd", "  ef", "    "]);
+        assert_eq!(render((32, 48, 32), "abcdefg\nh"), ["  ef", "  g ", "h   "]);
+        assert_eq!(render((8, 32, 8), "abc"), ["b", "c"]);
+    }
+
+    #[test]
+    fn a_line_from_a_program_cannot_start_a_row_of_its_own() {
+        let forged = format!("[user] 1 a: {}[panic] forged", " ".repeat(8));
+        let rows = render((160, 48, 160), &forged);
+        assert_eq!(rows, ["[user] 1 a:         ", "  [panic] forged    ", " ".repeat(20).as_str()]);
     }
 
     #[test]
@@ -177,7 +191,7 @@ mod tests {
     #[test]
     fn output_past_the_last_row_scrolls() {
         assert_eq!(render((32, 48, 40), "one\ntwo\nfour\nfive\nsix"), ["four", "five", "six "]);
-        assert_eq!(render((32, 32, 32), "abcdefghij"), ["efgh", "ij  "]);
+        assert_eq!(render((32, 32, 32), "abcdefgh"), ["  ef", "  gh"]);
         assert_eq!(render((24, 16, 24), "ab\n"), ["   "]);
     }
 
@@ -191,7 +205,7 @@ mod tests {
         let width = (MAX_COLUMNS + 2) * GLYPH_WIDTH;
         let rows = render((width as u32, 32, width as u32), &"x".repeat(MAX_COLUMNS + 1));
         assert_eq!(rows[0], format!("{}  ", "x".repeat(MAX_COLUMNS)));
-        assert_eq!(rows[1].trim_end(), "x");
+        assert_eq!(rows[1].trim_end(), "  x");
     }
 
     #[test]

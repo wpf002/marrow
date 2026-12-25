@@ -31,7 +31,7 @@ impl fmt::Display for Killed<'_> {
 }
 
 /// Displays text from a program with every byte replaced that isn't printable ASCII, so that a
-/// program can't end its line or control the terminal.
+/// program can't end its line or control the terminal. The console indents what doesn't fit in a row.
 pub struct ProgramText<'a>(pub &'a [u8]);
 
 impl fmt::Display for ProgramText<'_> {

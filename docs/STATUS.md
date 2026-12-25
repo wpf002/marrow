@@ -29,6 +29,7 @@ Last updated: 2026-12-24
 | CPUs with the Meltdown flaw let a program read kernel memory, because the kernel is mapped in every address space. There are no other mitigations for speculative execution either | Not planned. Later CPUs don't have this flaw |
 | On a CPU without UMIP a program can read the addresses of the kernel's descriptor tables with `sgdt` and `sidt` | Not planned. The addresses are fixed anyway |
 | A process with many children can fill the process table, so that others can't start any. The kernel goes on | M7, if `init` needs a reserve |
+| A program that logs gets more than its share of the CPU, because the kernel can't be preempted while it writes a line. Beside one, a computing program got 28% instead of 50% in QEMU, with gaps of up to 18 ms | M7, when programs write to a terminal |
 | One process has one thread, and none can end another | M7 |
 | The loader's page tables stay marked as loader memory and are never reused | Not planned. They take well under 1 MiB |
 | Page tables that become empty when a stack is unmapped are kept for the next one | Not planned. Their number is bounded by the stack range |
@@ -45,6 +46,7 @@ Unverified:
 - The time stamp counter keeping a constant rate on real CPUs. The kernel doesn't check for that feature, which emulated CPUs lack.
 - A boot on firmware without a MADT. OVMF needs ACPI itself, so the QEMU case hides the root pointer from the kernel, and unit tests cover missing and broken tables.
 - User mode on a real CPU. Two protections cover behaviour that QEMU doesn't have and have no test aimed at them: ending a program that is interrupted at a return address that isn't canonical, and clearing the x87 instruction pointers before a restore.
+- Three details that no test covers. Without them, the cases for user mode that were tried still pass: clearing the direction flag at an exception or interrupt, joining the threads of ended children when their parent ends, and keeping interrupts on while a program is loaded.
 - Delivery of a machine check. Only its stack is checked.
 - A wait queue woken directly by an interrupt handler.
 - A panic while the scheduler's lock is held has no automated case. It was run by hand once from a thread and once from a tick, and both reports were complete.
@@ -89,6 +91,6 @@ Unverified:
 | 2026-12-24 | Programs are embedded in the kernel image until M6, and the released kernel has only `hello` | It needs no format or loader change that a filesystem would replace. Running `hello` at boot shows that user mode works in the released image |
 | 2026-12-24 | The tables below the upper root entries are allocated at boot, for 512 KiB at most | Address spaces never need an update when the kernel maps something |
 | 2026-12-24 | The kernel chooses the addresses that `Map` returns, in a window of 64 MiB | It bounds the page tables that a process can use |
-| 2026-12-24 | The kernel allocates nothing on its heap for a process, and processes can't take the last 1024 frames | A failed heap allocation stops the kernel, so no program may cause one |
-| 2026-12-24 | `Log` takes one line of printable ASCII | A program can't forge kernel lines, which the tests judge |
+| 2026-12-24 | The kernel allocates nothing on its heap for a process, and gives them no memory from the last 1024 free frames. Their kernel stacks may use up to 512 of those | A failed heap allocation stops the kernel, so no program may cause one |
+| 2026-12-24 | `Log` takes one line of printable ASCII, and the console indents what doesn't fit in a row | A program can't forge kernel lines, on serial, where the tests judge them, or on the screen |
 | 2026-12-24 | User access is checked in the page tables and faults in the copy are caught as well | The check gives errors without a fault, and the second step holds if the mapping changes after it |

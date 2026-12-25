@@ -26,6 +26,7 @@ mod program {
         refuse_addresses_without_memory();
         refuse_buffers_that_leave_memory();
         refuse_status_in_read_only_memory();
+        refuse_status_before_the_end();
         refuse_lengths();
         refuse_names();
         accept_buffers_across_pages();
@@ -161,6 +162,13 @@ mod program {
             call(Call::Spawn, [&raw const CONSTANT as u64, 16, 0]),
             Err(Error::NoSuchProgram)
         );
+    }
+
+    /// A program learns of its mistake at once, even if the child never ends.
+    fn refuse_status_before_the_end() {
+        let argument = exiter::argument(exiter::FOREVER, 0);
+        let child = system::spawn("exiter", argument).expect("exiter starts");
+        assert_eq!(call(Call::Wait, [child, 0, 0]), Err(Error::BadAddress));
     }
 
     /// Too long comes before a bad address.

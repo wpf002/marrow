@@ -3,8 +3,9 @@
 //!
 //! A program calls the kernel with `syscall`. The number is in `rax` and the arguments are in
 //! `rdi`, `rsi`, `rdx`, `r10`, `r8` and `r9`. The result is in `rax`, where a negative value is an
-//! [`Error`]. The CPU overwrites `rcx` and `r11`. The kernel preserves every other register, the
-//! flags and the FPU state.
+//! [`Error`]. The CPU overwrites `rcx` and `r11`. The kernel preserves every other general
+//! register, the flags and the FPU state. The segment registers `ds`, `es`, `fs` and `gs` can become
+//! zero at any time.
 //!
 //! A program starts at its ELF entry point with the argument of [`Call::Spawn`] in `rdi`, the stack
 //! pointer at [`layout::STACK_TOP`], and every other general register zero.

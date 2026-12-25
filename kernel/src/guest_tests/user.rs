@@ -10,7 +10,7 @@ use crate::{error, info};
 use abi::ExitStatus;
 use alloc::vec::Vec;
 use core::time::Duration;
-use usertests::{entry, exiter, family, fuzz, limits, registers, spinner};
+use usertests::{entry, exiter, family, fuzz, limits, registers, spinner, storm};
 
 const SUCCESS: ExitStatus = ExitStatus::Exited(0);
 pub const INVALID_OPCODE: ExitStatus = ExitStatus::Killed { vector: 6 };
@@ -130,16 +130,15 @@ pub fn calls() -> bool {
         && run("entry", entry::SINGLE_STEP, DEBUG)
 }
 
-/// Without preemption, the first endless program would keep the CPU.
+/// Without preemption, the first program would keep the CPU until it is done.
 pub fn preemption() -> bool {
+    /// Those of the programs that start first and must end last.
+    const MOST_ROUNDS: [u64; 2] = [240_000_000; 2];
     const ROUNDS: [u64; 3] = [40_000_000, 80_000_000, 80_000_000];
     const FEWEST_TICKS: u64 = 20;
     const NAPS: usize = 10;
     const LONGEST_NAPS: Duration = Duration::from_secs(5);
-    let endless = [(); 2].map(|()| start("spinner", spinner::FOREVER));
-    if endless.contains(&None) {
-        return false;
-    }
+    let longest = MOST_ROUNDS.map(|rounds| start("spinner", rounds));
     let first_tick = time::ticks();
     let children = ROUNDS.map(|rounds| start("spinner", rounds));
 
@@ -149,16 +148,21 @@ pub fn preemption() -> bool {
         task::sleep(Duration::from_millis(10));
     }
     let naps = time::now().duration_since(start);
-    let all_end = children.into_iter().flatten().fold(true, |all_end, child| {
-        all_end & ends_with(child, ExitStatus::Exited(spinner::EXIT_CODE))
-    });
+    let all_end = |children: &[Option<ProcessId>]| {
+        children.iter().fold(true, |all_end, child| {
+            all_end
+                & child
+                    .is_some_and(|child| ends_with(child, ExitStatus::Exited(spinner::EXIT_CODE)))
+        })
+    };
+    let shorter_ones_end = all_end(&children);
     let ticks = time::ticks() - first_tick;
-    let is_running = process::count() == endless.len();
-    if naps > LONGEST_NAPS || ticks < FEWEST_TICKS || !is_running {
+    let are_longest_running = process::count() == longest.len();
+    if naps > LONGEST_NAPS || ticks < FEWEST_TICKS || !are_longest_running {
         error!("user-preemption: {naps:?} of naps, {ticks} ticks, {} left", process::count());
         return false;
     }
-    all_end && !children.contains(&None)
+    shorter_ones_end && all_end(&longest)
 }
 
 pub fn registers() -> bool {
@@ -196,6 +200,16 @@ pub fn fuzz() -> bool {
     };
     let Some(before) = Resources::after_peak() else { return false };
     run_all(FUZZERS) && before.come_back("random calls") && run("fresh", 3, ExitStatus::Exited(3))
+}
+
+/// Parents and children end in every order, by themselves and by exceptions, while others start.
+pub fn storm() -> bool {
+    const PARENTS: usize = 8;
+    let Some(before) = Resources::after_peak() else { return false };
+    let parents: [_; PARENTS] = core::array::from_fn(|index| {
+        ("storm", storm::argument(storm::WAITING_PARENT, index as u32 + 1), SUCCESS)
+    });
+    run_together(&parents) && before.come_back("the storm")
 }
 
 pub fn limits() -> bool {
@@ -267,10 +281,18 @@ impl Drop for AllFrames {
 fn map_without_frames() -> bool {
     /// Enough for a larger program, but not for all that it may map.
     const MORE: usize = 300;
+    /// Mirrors what the kernel keeps from processes.
+    const RESERVED_FRAMES: u64 = 1024;
     let mut frames = AllFrames::take();
-    frames.release_until_start()
-        && frames.release(MORE)
-        && run("limits", limits::SCARCE_MEMORY, SUCCESS)
+    if !frames.release_until_start() {
+        return false;
+    }
+    let left = memory::free_frame_count();
+    if left < RESERVED_FRAMES {
+        error!("user-limits: a program started and left only {left} frames free");
+        return false;
+    }
+    frames.release(MORE) && run("limits", limits::SCARCE_MEMORY, SUCCESS)
 }
 
 /// Leaves the table full of processes that sleep until the clock ends.

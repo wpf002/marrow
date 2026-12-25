@@ -60,6 +60,7 @@ const TESTS: &[GuestTest] = &[
     GuestTest { name: "user-registers", body: Body::Check(user::registers) },
     GuestTest { name: "user-elf", body: Body::Check(user_images::hostile_images) },
     GuestTest { name: "user-leaks", body: Body::Check(user_images::leaks) },
+    GuestTest { name: "user-storm", body: Body::Check(user::storm) },
     GuestTest { name: "user-limits", body: Body::Check(user::limits) },
     GuestTest { name: "user-fuzz", body: Body::Check(user::fuzz) },
     GuestTest { name: "user-nmi", body: Body::Fault(user::wait_for_nmi) },
