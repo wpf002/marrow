@@ -48,6 +48,7 @@ Last updated: 2026-12-25
 | SATA drives locked with a password are refused | Not planned |
 | Data is copied through DMA buffers byte by byte | M6, if the filesystem's speed needs it |
 | An xHCI controller that fails for good isn't started again, so its keyboards stay dead until the next boot | M11, if it happens |
+| The count of a USB port that keeps losing its devices can start anew too early, if the driver was busy with another port for 300 ms or after a set-up was given up. The pauses then begin at 250 ms again | M9, with the USB mouse |
 | No keyboard LEDs and no key repeat. The keypad always gives digits | M9 |
 | All SATA drives spin up at the same time | Not planned |
 | PCI devices whose BARs the firmware left without an address are skipped | M11 |
@@ -60,6 +61,7 @@ Unverified:
 - The reset of a SATA link after silence. The `ahci-silence` case also passes without it, because stopping the port is enough in QEMU.
 - What QEMU can't show about USB: controllers with scratchpad pages, USB 3 links that fail, transactions that stall, a command that has to be aborted, a port that loses its devices without sending an event each time, and the port routing of Intel's 7 and 8 series.
 - The 82574L negotiating a link, and frames with a wrong checksum. QEMU's card has neither.
+- In QEMU, that the pauses of a USB port grow even if the driver wakes up late. The `usb-flapping` case also passes with the code that got this wrong, because QEMU sends an event for every plug change. Only a unit test in `back_off.rs` covers it.
 - PS/2 controllers in laptops that answer the self test in an unusual way.
 - Disks without message interrupts. The polling itself is covered by the network case `virtio-net-without-interrupts`.
 - The time stamp counter keeping a constant rate on real CPUs. The kernel doesn't check for that feature, which emulated CPUs lack.
