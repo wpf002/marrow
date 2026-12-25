@@ -125,7 +125,7 @@ pub fn flush_page(virtual_address: u64) {
     }
 }
 
-fn read_cr0() -> u64 {
+pub(super) fn read_cr0() -> u64 {
     let value;
     // SAFETY: reading CR0 has no side effects, and the kernel runs in ring 0.
     unsafe { asm!("mov {}, cr0", out(reg) value, options(nomem, nostack, preserves_flags)) };
@@ -134,12 +134,12 @@ fn read_cr0() -> u64 {
 
 /// # Safety
 /// The new value must keep everything working that the kernel relies on.
-unsafe fn write_cr0(value: u64) {
+pub(super) unsafe fn write_cr0(value: u64) {
     // SAFETY: the caller vouches for the value.
     unsafe { asm!("mov cr0, {}", in(reg) value, options(nostack, preserves_flags)) };
 }
 
-fn read_cr4() -> u64 {
+pub(super) fn read_cr4() -> u64 {
     let value;
     // SAFETY: reading CR4 has no side effects, and the kernel runs in ring 0.
     unsafe { asm!("mov {}, cr4", out(reg) value, options(nomem, nostack, preserves_flags)) };
@@ -149,16 +149,23 @@ fn read_cr4() -> u64 {
 /// # Safety
 /// The CPU must support every bit set in `value`, and the new value must keep everything working
 /// that the kernel relies on.
-unsafe fn write_cr4(value: u64) {
+pub(super) unsafe fn write_cr4(value: u64) {
     // SAFETY: the caller vouches for the value.
     unsafe { asm!("mov cr4, {}", in(reg) value, options(nostack, preserves_flags)) };
 }
 
 fn read_efer() -> u64 {
+    // SAFETY: every x86_64 CPU has EFER.
+    unsafe { read_model_specific_register(EFER) }
+}
+
+/// # Safety
+/// The CPU must have the register, and reading it must have no side effect.
+pub(super) unsafe fn read_model_specific_register(register: u32) -> u64 {
     let (high, low): (u32, u32);
-    // SAFETY: every x86_64 CPU has EFER, and reading it has no side effects.
+    // SAFETY: the caller vouches for the register, and the kernel runs in ring 0.
     unsafe {
-        asm!("rdmsr", in("ecx") EFER, out("edx") high, out("eax") low,
+        asm!("rdmsr", in("ecx") register, out("edx") high, out("eax") low,
             options(nomem, nostack, preserves_flags));
     }
     u64::from(high) << u32::BITS | u64::from(low)

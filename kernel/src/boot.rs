@@ -6,7 +6,7 @@ use crate::log;
 use crate::log::Level;
 use crate::memory::stack::KernelStack;
 use crate::memory::{self, MemoryError};
-use crate::{arch, error, info, memory_summary};
+use crate::{arch, error, info, memory_summary, time};
 use bootinfo::layout::PAGE_SIZE;
 use bootinfo::{BootInfo, FramebufferInfo, MemoryRegion};
 
@@ -42,16 +42,19 @@ pub unsafe fn run(boot_info: *const BootInfo) -> ! {
 
     report_framebuffer(&info.framebuffer);
     report_memory(regions);
-    match info.rsdp_address {
-        0 => error!("firmware reported no ACPI root pointer"),
-        address => info!("ACPI root pointer at {address:#x}"),
-    }
 
     // SAFETY: `arch::init` loaded the kernel's descriptor tables, and the loader made `handoff`
     // for this boot.
     let memory = unsafe { memory::init(&handoff) };
     if let Err(error) = memory.and_then(|()| guard_exception_stacks()) {
         error!("can't set up memory: {error}");
+        arch::halt_forever();
+    }
+
+    // SAFETY: `memory::init` has checked `regions` and loaded the kernel's direct map, and this is
+    // the only call.
+    if let Err(error) = unsafe { time::init(info.rsdp_address, regions) } {
+        error!("can't start the timer: {error}");
         arch::halt_forever();
     }
 

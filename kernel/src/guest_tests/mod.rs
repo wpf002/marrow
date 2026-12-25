@@ -8,6 +8,8 @@ mod checks;
 mod faults;
 #[cfg(target_os = "none")]
 mod runner;
+#[cfg(target_os = "none")]
+mod time;
 
 #[cfg(target_os = "none")]
 pub use runner::run;

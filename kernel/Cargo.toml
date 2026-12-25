@@ -8,6 +8,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+acpi = { version = "=5.2.0", default-features = false }
 bootinfo = { path = "../crates/bootinfo" }
 font = { path = "../crates/font" }
 paging = { path = "../crates/paging" }

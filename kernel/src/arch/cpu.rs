@@ -1,5 +1,7 @@
 //! x86_64 instructions that have no Rust equivalent.
 
+use super::exception::VECTOR_COUNT;
+use crate::interrupts::RESCHEDULE_VECTOR;
 use core::arch::asm;
 
 /// Reads a byte from an I/O port.
@@ -11,6 +13,20 @@ pub unsafe fn read_port(port: u16) -> u8 {
     // SAFETY: `in` touches no memory, and the caller vouches for the device's reaction.
     unsafe {
         asm!("in al, dx", in("dx") port, out("al") value,
+            options(nomem, nostack, preserves_flags));
+    }
+    value
+}
+
+/// Reads four bytes from an I/O port.
+///
+/// # Safety
+/// As for [`read_port`].
+pub unsafe fn read_port_u32(port: u16) -> u32 {
+    let value: u32;
+    // SAFETY: as for `read_port`.
+    unsafe {
+        asm!("in eax, dx", in("dx") port, out("eax") value,
             options(nomem, nostack, preserves_flags));
     }
     value
@@ -39,6 +55,31 @@ pub unsafe fn write_port_u16(port: u16, value: u16) {
         asm!("out dx, ax", in("dx") port, in("ax") value,
             options(nomem, nostack, preserves_flags));
     }
+}
+
+/// Reads the time stamp counter, after all instructions before this one have finished.
+pub fn read_time_stamp_counter() -> u64 {
+    let (high, low): (u32, u32);
+    // SAFETY: every x86_64 CPU has the counter, and reading it has no side effect. `nomem` is left
+    // out so that the compiler keeps the order of the reads and the memory accesses around them.
+    unsafe {
+        asm!("lfence", "rdtsc", out("edx") high, out("eax") low,
+            options(nostack, preserves_flags));
+    }
+    u64::from(high) << u32::BITS | u64::from(low)
+}
+
+/// Runs the handler of an interrupt vector from 32 up, even if interrupts are disabled.
+pub fn raise_interrupt<const VECTOR: u8>() {
+    const { assert!(VECTOR as usize >= VECTOR_COUNT, "exceptions don't return") };
+    // SAFETY: the vector has a gate, and its handler puts back every register. Handlers may change
+    // memory, so `nomem` is left out.
+    unsafe { asm!("int {}", const VECTOR) }
+}
+
+/// Lets the scheduler pick another thread. Returns when it has picked this one again.
+pub fn request_reschedule() {
+    raise_interrupt::<RESCHEDULE_VECTOR>();
 }
 
 /// Enters the NMI handler through a software interrupt.

@@ -1,7 +1,8 @@
-//! The code that the CPU jumps to on an exception.
+//! The code that the CPU jumps to on an exception or interrupt.
 
 use super::exception::{Exception, ExceptionFrame, VECTOR_COUNT, has_error_code};
-use crate::log;
+use super::tables::GATE_COUNT;
+use crate::{interrupts, log};
 use core::arch::{asm, naked_asm};
 
 /// Only the CPU may enter these, through a gate.
@@ -72,4 +73,82 @@ extern "sysv64" fn handle(frame: &ExceptionFrame) -> ! {
             options(nomem, nostack, preserves_flags));
     }
     log::report_exception(&Exception { frame, cr2, cr3 })
+}
+
+/// Every stub in [`interrupt_stubs`] starts at a multiple of this.
+const STUB_SIZE: usize = 16;
+
+/// The address that the gate of an interrupt vector, from [`VECTOR_COUNT`] up, leads to.
+pub fn interrupt_entry_point(vector: usize) -> u64 {
+    assert!((VECTOR_COUNT..GATE_COUNT).contains(&vector), "{vector} is no interrupt vector");
+    let first = interrupt_stubs as *const () as usize;
+    (first + (vector - VECTOR_COUNT) * STUB_SIZE) as u64
+}
+
+/// One stub for each interrupt vector. It pushes the vector, with the opcode spelled out because
+/// the assembler would take the symbol for a memory operand.
+#[unsafe(naked)]
+unsafe extern "sysv64" fn interrupt_stubs() -> ! {
+    naked_asm!(
+        ".set interrupt_vector, {first}",
+        ".rept {count}",
+        ".balign {stub_size}",
+        ".byte 0x68",
+        ".long interrupt_vector",
+        "jmp {handle_interrupt}",
+        ".set interrupt_vector, interrupt_vector + 1",
+        ".endr",
+        first = const VECTOR_COUNT,
+        count = const GATE_COUNT - VECTOR_COUNT,
+        stub_size = const STUB_SIZE,
+        handle_interrupt = sym handle_interrupt,
+    )
+}
+
+/// Saves the general registers on the interrupted stack, calls the dispatcher and returns to the
+/// interrupted code. The CPU aligns the stack before it pushes 5 values. With the vector and 15
+/// registers that makes 21, so one more slot keeps the stack aligned for the call.
+#[unsafe(naked)]
+unsafe extern "sysv64" fn handle_interrupt() -> ! {
+    naked_asm!(
+        "cld",
+        "push rax",
+        "push rbx",
+        "push rcx",
+        "push rdx",
+        "push rsi",
+        "push rdi",
+        "push rbp",
+        "push r8",
+        "push r9",
+        "push r10",
+        "push r11",
+        "push r12",
+        "push r13",
+        "push r14",
+        "push r15",
+        "mov rdi, [rsp + 15 * 8]",
+        "sub rsp, 8",
+        "xor ebp, ebp",
+        "call {dispatch}",
+        "add rsp, 8",
+        "pop r15",
+        "pop r14",
+        "pop r13",
+        "pop r12",
+        "pop r11",
+        "pop r10",
+        "pop r9",
+        "pop r8",
+        "pop rbp",
+        "pop rdi",
+        "pop rsi",
+        "pop rdx",
+        "pop rcx",
+        "pop rbx",
+        "pop rax",
+        "add rsp, 8",
+        "iretq",
+        dispatch = sym interrupts::dispatch,
+    )
 }

@@ -5,6 +5,7 @@
 #[cfg(all(target_os = "none", feature = "guest-tests"))]
 extern crate alloc;
 
+pub mod acpi_tables;
 pub mod arch;
 pub mod console;
 pub mod framebuffer;
@@ -16,8 +17,11 @@ pub mod memory_summary;
 pub mod serial;
 pub mod sync;
 pub mod task;
+pub mod time;
 
 #[cfg(target_os = "none")]
 pub mod boot;
+#[cfg(target_os = "none")]
+pub mod interrupts;
 #[cfg(target_os = "none")]
 pub mod log;

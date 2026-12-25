@@ -66,6 +66,10 @@ pub const ALL: &[TestCase] = &[
     check_case("lower-half", "lower-half", "[info] test passed: lower-half", DEFAULT_MEMORY),
     check_case("memory-stress", "memory-stress", MEMORY_STRESS_PASSED, DEFAULT_MEMORY),
     check_case("memory-stress-6g", "memory-stress", MEMORY_STRESS_PASSED, LARGE_MEMORY),
+    TestCase {
+        is_timed: true,
+        ..check_case("timer-rate", "timer-rate", "[info] test passed: timer-rate", DEFAULT_MEMORY)
+    },
     fault_case(
         "page-fault",
         ExpectedFault::Exception {

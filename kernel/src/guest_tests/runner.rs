@@ -1,6 +1,6 @@
 //! Selects and runs one test.
 
-use super::{checks, faults, fw_cfg};
+use super::{checks, faults, fw_cfg, time};
 use crate::log::{self, Level};
 use crate::{arch, error, info};
 
@@ -25,6 +25,7 @@ const TESTS: &[GuestTest] = &[
     GuestTest { name: "exception-stacks", body: Body::Check(checks::exception_stacks) },
     GuestTest { name: "lower-half", body: Body::Check(checks::lower_half) },
     GuestTest { name: "memory-stress", body: Body::Check(checks::memory_stress) },
+    GuestTest { name: "timer-rate", body: Body::Check(time::timer_rate) },
     GuestTest { name: "page-fault", body: Body::Fault(faults::read_unmapped_page) },
     GuestTest { name: "text-write", body: Body::Fault(faults::write_to_text) },
     GuestTest { name: "text-alias-write", body: Body::Fault(faults::write_to_text_alias) },

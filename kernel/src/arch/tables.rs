@@ -5,8 +5,8 @@
 //! busy in the GDT, behind the compiler's back.
 
 use super::descriptors::{self, KERNEL_CODE, KERNEL_DATA};
-use super::entry::ENTRY_POINTS;
-use super::exception::{DOUBLE_FAULT, NMI, PAGE_FAULT, VECTOR_COUNT};
+use super::entry::{ENTRY_POINTS, interrupt_entry_point};
+use super::exception::{DOUBLE_FAULT, NMI, PAGE_FAULT};
 use core::arch::asm;
 use core::cell::UnsafeCell;
 use core::mem::offset_of;
@@ -19,6 +19,9 @@ const TASK_STATE_SELECTOR: u16 = 3 << 3;
 /// Null, code, data, and two slots for the task state segment.
 const GDT_SLOTS: usize = 5;
 
+/// Exceptions and interrupts.
+pub const GATE_COUNT: usize = 256;
+
 /// Numbers in the interrupt stack table, which starts at 1.
 const DOUBLE_FAULT_STACK: u8 = 1;
 const NMI_STACK: u8 = 2;
@@ -28,8 +31,7 @@ const PAGE_FAULT_STACK: u8 = 3;
 pub const EXCEPTION_STACK_SIZE: usize = 16 * 1024;
 
 static GDT: [AtomicU64; GDT_SLOTS] = [const { AtomicU64::new(0) }; GDT_SLOTS];
-static IDT: [[AtomicU64; 2]; VECTOR_COUNT] =
-    [const { [const { AtomicU64::new(0) }; 2] }; VECTOR_COUNT];
+static IDT: [[AtomicU64; 2]; GATE_COUNT] = [const { [const { AtomicU64::new(0) }; 2] }; GATE_COUNT];
 static TASK_STATE: TaskState = TaskState::new();
 static DOUBLE_FAULT_MEMORY: ExceptionStack = ExceptionStack::new();
 static NMI_MEMORY: ExceptionStack = ExceptionStack::new();
@@ -170,14 +172,17 @@ fn fill_gdt() {
 }
 
 fn fill_idt() {
-    for (vector, (gate, entry_point)) in IDT.iter().zip(ENTRY_POINTS).enumerate() {
+    for (vector, gate) in IDT.iter().enumerate() {
         let stack = match vector {
             DOUBLE_FAULT => DOUBLE_FAULT_STACK,
             NMI => NMI_STACK,
             PAGE_FAULT => PAGE_FAULT_STACK,
             _ => 0,
         };
-        let handler = entry_point as usize as u64;
+        let handler = match ENTRY_POINTS.get(vector) {
+            Some(&exception) => exception as usize as u64,
+            None => interrupt_entry_point(vector),
+        };
         store_all(gate, &descriptors::interrupt_gate(handler, CODE_SELECTOR, stack));
     }
 }
