@@ -25,3 +25,5 @@ pub mod boot;
 pub mod interrupts;
 #[cfg(target_os = "none")]
 pub mod log;
+#[cfg(target_os = "none")]
+pub mod programs;

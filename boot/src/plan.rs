@@ -1,17 +1,21 @@
 //! Lists the mappings that make up the address space the kernel starts in.
 
-use crate::elf::KernelImage;
 use alloc::vec::Vec;
 use bootinfo::layout::{
     BOOT_STACK_BOTTOM, BOOT_STACK_SIZE, DIRECT_MAP_BASE, DIRECT_MAP_CAPACITY, FRAMEBUFFER_BASE,
-    PAGE_SIZE,
+    KERNEL_IMAGE_BASE, PAGE_SIZE,
 };
 use core::ops::Range;
+use elf::Segment;
 use paging::{Caching, LARGE_PAGE_SIZE, Mapping, PageSize, Permissions};
+
+/// Where the kernel's segments may lie. The last page of the address space stays unused so that a
+/// segment's end never wraps to 0.
+pub const KERNEL_IMAGE_RANGE: Range<u64> = KERNEL_IMAGE_BASE..u64::MAX - PAGE_SIZE + 1;
 
 /// Physical locations of everything the kernel needs mapped.
 pub struct PhysicalLayout {
-    /// Where the first page of [`KernelImage::address_range`] was loaded.
+    /// Where the first page of [`elf::Image::address_range`] was loaded.
     pub kernel_image: u64,
     pub boot_stack: u64,
     pub framebuffer: Range<u64>,
@@ -30,14 +34,14 @@ pub const fn framebuffer_address(physical_address: u64) -> u64 {
     FRAMEBUFFER_BASE + physical_address % PAGE_SIZE
 }
 
+/// `segments` are those of the kernel, sorted by address.
 pub fn kernel_mappings(
-    image: &KernelImage,
+    segments: &[Segment],
     layout: &PhysicalLayout,
     direct_map_size: u64,
 ) -> Vec<Mapping> {
-    let image_start = image.address_range().start;
-    let mut mappings: Vec<Mapping> = image
-        .segments
+    let image_start = segments.first().map_or(KERNEL_IMAGE_BASE, |first| first.virtual_address);
+    let mut mappings: Vec<Mapping> = segments
         .iter()
         .map(|segment| Mapping {
             virtual_address: segment.virtual_address,
@@ -100,9 +104,7 @@ const fn whole_pages(bytes: &Range<u64>) -> Range<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::elf::Segment;
-    use alloc::vec;
-    use bootinfo::layout::{KERNEL_IMAGE_BASE, KERNEL_STACKS_BASE};
+    use bootinfo::layout::KERNEL_STACKS_BASE;
 
     #[test]
     fn direct_map_covers_memory_in_large_pages() {
@@ -122,20 +124,17 @@ mod tests {
             memory_size,
             permissions,
         };
-        let image = KernelImage {
-            entry: KERNEL_IMAGE_BASE,
-            segments: vec![
-                segment(0x1000, 0x10, Permissions::ReadExecute),
-                segment(0x4000, 0x1001, Permissions::ReadWrite),
-            ],
-        };
+        let segments = [
+            segment(0x1000, 0x10, Permissions::ReadExecute),
+            segment(0x4000, 0x1001, Permissions::ReadWrite),
+        ];
         let layout = PhysicalLayout {
             kernel_image: 0x50_0000,
             boot_stack: 0x60_0000,
             framebuffer: 0x8000_0800..0x8000_1800,
             handoff_code: 0x70_0ff0..0x70_1010,
         };
-        let mappings = kernel_mappings(&image, &layout, 0x1000_0000);
+        let mappings = kernel_mappings(&segments, &layout, 0x1000_0000);
 
         let summary: Vec<_> = mappings
             .iter()

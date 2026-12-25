@@ -34,6 +34,7 @@ name = "boot"
 version = "0.1.0"
 dependencies = [
  "bootinfo",
+ "elf",
  "paging",
  "uefi",
 ]
@@ -47,6 +48,14 @@ name = "diskimage"
 version = "0.1.0"
 
 [[package]]
+name = "elf"
+version = "0.1.0"
+dependencies = [
+ "bootinfo",
+ "paging",
+]
+
+[[package]]
 name = "font"
 version = "0.1.0"
 
@@ -54,10 +63,13 @@ version = "0.1.0"
 name = "kernel"
 version = "0.1.0"
 dependencies = [
+ "abi",
  "acpi",
  "bootinfo",
+ "elf",
  "font",
  "paging",
+ "usertests",
 ]
 
 [[package]]
@@ -180,10 +192,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 
 [[package]]
+name = "user"
+version = "0.1.0"
+dependencies = [
+ "abi",
+]
+
+[[package]]
+name = "usertests"
+version = "0.1.0"
+
+[[package]]
 name = "xtask"
 version = "0.1.0"
 dependencies = [
  "bootinfo",
  "diskimage",
  "font",
+ "usertests",
 ]

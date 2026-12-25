@@ -1,7 +1,7 @@
 //! Everything that can stop the loader while the firmware is still in charge.
 
-use boot::elf::ElfError;
 use core::fmt;
+use elf::ElfError;
 use paging::PagingError;
 use uefi::Status;
 

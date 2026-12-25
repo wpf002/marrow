@@ -4,7 +4,7 @@ use super::error::LoaderError;
 use super::memory::allocate_array;
 use alloc::vec;
 use alloc::vec::Vec;
-use boot::elf::KernelImage;
+use elf::Image;
 use uefi::proto::media::file::{File, FileAttribute, FileMode, RegularFile};
 use uefi::{CStr16, boot as firmware, cstr16};
 
@@ -41,10 +41,10 @@ fn file_size(file: &mut RegularFile) -> uefi::Result<usize> {
 }
 
 /// Copies the segments to one block of zeroed pages, laid out as in virtual memory.
-pub fn load(image: &KernelImage) -> Result<&'static mut [u8], LoaderError> {
+pub fn load(image: &Image) -> Result<&'static mut [u8], LoaderError> {
     let addresses = image.address_range();
     let memory = allocate_array((addresses.end - addresses.start) as usize, 0)?;
-    for segment in &image.segments {
+    for segment in image.segments() {
         let offset = (segment.virtual_address - addresses.start) as usize;
         memory[offset..offset + segment.data.len()].copy_from_slice(segment.data);
     }

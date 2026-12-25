@@ -1,0 +1,54 @@
+//! The runtime of user programs: entry point, panic handler and kernel calls.
+//!
+//! A program is a file in `src/bin`. On the host only a `main` that refuses to run is left of it.
+#![cfg_attr(not(test), no_std)]
+
+pub mod text;
+
+#[cfg(target_os = "none")]
+mod runtime;
+#[cfg(target_os = "none")]
+pub mod system;
+
+#[cfg(target_os = "none")]
+pub use runtime::{PANIC_EXIT_CODE, run};
+
+/// Makes `$main`, a `fn(u64) -> i32`, the start of the program. It gets the argument of the spawn,
+/// and its result is the exit code.
+#[macro_export]
+macro_rules! entry_point {
+    ($main:path) => {
+        // SAFETY: no other symbol in the program is called `_start`; the linker script names it as
+        // the entry point.
+        #[unsafe(no_mangle)]
+        #[unsafe(naked)]
+        extern "sysv64" fn _start(argument: u64) -> ! {
+            extern "sysv64" fn start(argument: u64) -> ! {
+                $crate::run($main, argument)
+            }
+            // The kernel leaves the stack aligned to 16 bytes and `argument` in the register of the
+            // first parameter. A null frame pointer ends the chain that a stack walk follows.
+            core::arch::naked_asm!("xor ebp, ebp", "call {start}", "ud2", start = sym start)
+        }
+    };
+}
+
+/// Logs one formatted line. The part past the kernel's limit is cut off.
+#[macro_export]
+macro_rules! log {
+    ($($argument:tt)*) => {
+        $crate::system::log($crate::text::Line::format(format_args!($($argument)*)).as_bytes())
+    };
+}
+
+/// Gives a program a `main` on the host, where it is only built to be checked.
+#[macro_export]
+macro_rules! host_main {
+    () => {
+        #[cfg(not(target_os = "none"))]
+        fn main() -> std::process::ExitCode {
+            eprintln!("build with --target x86_64-unknown-none and start it from MarrowOS");
+            std::process::ExitCode::FAILURE
+        }
+    };
+}

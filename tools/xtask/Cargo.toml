@@ -12,3 +12,4 @@ workspace = true
 bootinfo = { path = "../../crates/bootinfo" }
 diskimage = { path = "../../crates/diskimage" }
 font = { path = "../../crates/font" }
+usertests = { path = "../../crates/usertests" }

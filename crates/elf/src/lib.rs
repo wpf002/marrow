@@ -1,13 +1,14 @@
-//! Validates the kernel ELF file and describes the segments to load.
+//! Validates static x86_64 ELF executables, of the kernel and of user programs, and describes the
+//! segments to load. The files are untrusted.
+#![cfg_attr(not(test), no_std)]
 
-use alloc::vec::Vec;
-use bootinfo::layout::{KERNEL_IMAGE_BASE, PAGE_SIZE};
+use bootinfo::layout::PAGE_SIZE;
 use core::fmt;
 use core::ops::Range;
 use paging::Permissions;
 
-/// The last page of the address space stays unused so that a segment's end never wraps to 0.
-const KERNEL_IMAGE_END: u64 = u64::MAX - PAGE_SIZE + 1;
+/// Loadable segments in one file. A program needs one for each kind of permission.
+pub const MAX_SEGMENTS: usize = 16;
 
 const FILE_HEADER_SIZE: usize = 64;
 const PROGRAM_HEADER_SIZE: usize = 56;
@@ -34,10 +35,11 @@ pub enum ElfError {
     ProgramHeaderSize(u16),
     ProgramHeadersOutOfBounds,
     NoLoadSegments,
+    TooManySegments,
     SegmentDataOutOfBounds { virtual_address: u64 },
     FileSizeExceedsMemorySize { virtual_address: u64 },
     MisalignedSegment { virtual_address: u64 },
-    SegmentOutsideImageRange { virtual_address: u64 },
+    SegmentOutsideAllowedRange { virtual_address: u64 },
     WritableAndExecutable { virtual_address: u64 },
     OverlappingSegments { virtual_address: u64 },
     EntryNotExecutable(u64),
@@ -56,6 +58,7 @@ impl fmt::Display for ElfError {
             Self::ProgramHeaderSize(size) => write!(formatter, "program header size {size}"),
             Self::ProgramHeadersOutOfBounds => write!(formatter, "program headers exceed the file"),
             Self::NoLoadSegments => write!(formatter, "no loadable segments"),
+            Self::TooManySegments => write!(formatter, "more than {MAX_SEGMENTS} segments"),
             Self::SegmentDataOutOfBounds { virtual_address } => {
                 write!(formatter, "data of segment {virtual_address:#x} exceeds the file")
             }
@@ -65,8 +68,8 @@ impl fmt::Display for ElfError {
             Self::MisalignedSegment { virtual_address } => {
                 write!(formatter, "segment {virtual_address:#x} is not page-aligned")
             }
-            Self::SegmentOutsideImageRange { virtual_address } => {
-                write!(formatter, "segment {virtual_address:#x} is outside the kernel image range")
+            Self::SegmentOutsideAllowedRange { virtual_address } => {
+                write!(formatter, "segment {virtual_address:#x} is outside the allowed addresses")
             }
             Self::WritableAndExecutable { virtual_address } => {
                 write!(formatter, "segment {virtual_address:#x} is writable and executable")
@@ -93,6 +96,9 @@ pub struct Segment<'a> {
 }
 
 impl Segment<'_> {
+    const EMPTY: Self =
+        Self { virtual_address: 0, data: &[], memory_size: 0, permissions: Permissions::ReadOnly };
+
     /// Size in memory, rounded up to whole pages.
     pub const fn mapped_size(&self) -> u64 {
         self.memory_size.next_multiple_of(PAGE_SIZE)
@@ -104,50 +110,67 @@ impl Segment<'_> {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct KernelImage<'a> {
+pub struct Image<'a> {
+    /// Lies in the file-backed part of an executable segment.
     pub entry: u64,
-    /// Sorted by address, on disjoint pages, never empty.
-    pub segments: Vec<Segment<'a>>,
+    /// The first `segment_count` are in use.
+    segments: [Segment<'a>; MAX_SEGMENTS],
+    segment_count: usize,
 }
 
-impl<'a> KernelImage<'a> {
-    pub fn parse(file: &'a [u8]) -> Result<Self, ElfError> {
+impl<'a> Image<'a> {
+    /// Accepts only files whose segments, rounded to whole pages, lie in `allowed`.
+    pub fn parse(file: &'a [u8], allowed: Range<u64>) -> Result<Self, ElfError> {
         let header = file.first_chunk::<FILE_HEADER_SIZE>().ok_or(ElfError::TooShort)?;
         check_file_header(header)?;
 
-        let mut segments = Vec::new();
+        let entry = read_u64(header, 24);
+        let mut image = Self { entry, segments: [Segment::EMPTY; MAX_SEGMENTS], segment_count: 0 };
         for program_header in program_headers(file, header)? {
             if read_u32(program_header, 0) != SEGMENT_LOAD {
                 continue;
             }
-            if let Some(segment) = parse_segment(file, program_header)? {
-                segments.push(segment);
+            if let Some(segment) = parse_segment(file, program_header, &allowed)? {
+                let free = image.segments.get_mut(image.segment_count);
+                *free.ok_or(ElfError::TooManySegments)? = segment;
+                image.segment_count += 1;
             }
         }
+        let segments = &mut image.segments[..image.segment_count];
         segments.sort_unstable_by_key(|segment| segment.virtual_address);
-        if segments.is_empty() {
-            return Err(ElfError::NoLoadSegments);
-        }
-        if let Some(pair) =
-            segments.windows(2).find(|pair| pair[0].mapped_end() > pair[1].virtual_address)
-        {
-            return Err(ElfError::OverlappingSegments { virtual_address: pair[1].virtual_address });
-        }
+        check_segments(segments, entry)?;
+        Ok(image)
+    }
 
-        let entry = read_u64(header, 24);
-        if !segments.iter().any(|segment| holds_code_at(segment, entry)) {
-            return Err(ElfError::EntryNotExecutable(entry));
-        }
-        Ok(Self { entry, segments })
+    /// Sorted by address, on disjoint pages, never empty.
+    pub fn segments(&self) -> &[Segment<'a>] {
+        &self.segments[..self.segment_count]
     }
 
     /// The pages from the start of the first segment to the end of the last.
     pub fn address_range(&self) -> Range<u64> {
-        match (self.segments.first(), self.segments.last()) {
-            (Some(first), Some(last)) => first.virtual_address..last.mapped_end(),
-            _ => 0..0,
+        match self.segments() {
+            [first, .., last] => first.virtual_address..last.mapped_end(),
+            [only] => only.virtual_address..only.mapped_end(),
+            [] => 0..0,
         }
     }
+}
+
+/// Checks what concerns all segments together. They are sorted by address.
+fn check_segments(segments: &[Segment], entry: u64) -> Result<(), ElfError> {
+    if segments.is_empty() {
+        return Err(ElfError::NoLoadSegments);
+    }
+    if let Some(pair) =
+        segments.windows(2).find(|pair| pair[0].mapped_end() > pair[1].virtual_address)
+    {
+        return Err(ElfError::OverlappingSegments { virtual_address: pair[1].virtual_address });
+    }
+    if !segments.iter().any(|segment| holds_code_at(segment, entry)) {
+        return Err(ElfError::EntryNotExecutable(entry));
+    }
+    Ok(())
 }
 
 /// Only bytes that come from the file count as code, since zero-filled memory holds none.
@@ -199,6 +222,7 @@ fn program_headers<'a>(
 fn parse_segment<'a>(
     file: &'a [u8],
     program_header: &[u8],
+    allowed: &Range<u64>,
 ) -> Result<Option<Segment<'a>>, ElfError> {
     let flags = read_u32(program_header, 4);
     let file_offset = read_u64(program_header, 8);
@@ -215,10 +239,13 @@ fn parse_segment<'a>(
     if !virtual_address.is_multiple_of(PAGE_SIZE) {
         return Err(ElfError::MisalignedSegment { virtual_address });
     }
-    let fits_image_range = virtual_address >= KERNEL_IMAGE_BASE
-        && virtual_address.checked_add(memory_size).is_some_and(|end| end <= KERNEL_IMAGE_END);
-    if !fits_image_range {
-        return Err(ElfError::SegmentOutsideImageRange { virtual_address });
+    let mapped_end = virtual_address
+        .checked_add(memory_size)
+        .and_then(|end| end.checked_next_multiple_of(PAGE_SIZE));
+    let is_allowed =
+        virtual_address >= allowed.start && mapped_end.is_some_and(|end| end <= allowed.end);
+    if !is_allowed {
+        return Err(ElfError::SegmentOutsideAllowedRange { virtual_address });
     }
     let permissions = match (flags & FLAG_WRITE != 0, flags & FLAG_EXECUTE != 0) {
         (true, true) => return Err(ElfError::WritableAndExecutable { virtual_address }),
@@ -257,8 +284,9 @@ fn read_u64(header: &[u8], offset: usize) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alloc::vec;
+    use bootinfo::layout::KERNEL_IMAGE_BASE;
 
+    const ALLOWED: Range<u64> = KERNEL_IMAGE_BASE..u64::MAX - PAGE_SIZE + 1;
     const READ: u32 = 4;
     const TEXT: u64 = KERNEL_IMAGE_BASE;
     const DATA: u64 = KERNEL_IMAGE_BASE + 0x2000;
@@ -292,7 +320,13 @@ mod tests {
     };
 
     fn build(entry: u64, headers: &[Header]) -> Vec<u8> {
-        let mut file = vec![0; FILE_SIZE];
+        build_sized(entry, headers, FILE_SIZE)
+    }
+
+    fn build_sized(entry: u64, headers: &[Header], byte_length: usize) -> Vec<u8> {
+        let mut file = vec![0; byte_length];
+        file[0x200..0x300].fill(0xcc);
+        file[0x300..0x310].fill(0xdd);
         file[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
         file[16..18].copy_from_slice(&TYPE_EXECUTABLE.to_le_bytes());
         file[18..20].copy_from_slice(&MACHINE_X86_64.to_le_bytes());
@@ -309,25 +343,23 @@ mod tests {
             file[at + 32..at + 40].copy_from_slice(&header.file_size.to_le_bytes());
             file[at + 40..at + 48].copy_from_slice(&header.memory_size.to_le_bytes());
         }
-        file[0x200..0x300].fill(0xcc);
-        file[0x300..0x310].fill(0xdd);
         file
     }
 
     fn parse_error(entry: u64, headers: &[Header]) -> ElfError {
-        KernelImage::parse(&build(entry, headers)).unwrap_err()
+        Image::parse(&build(entry, headers), ALLOWED).unwrap_err()
     }
 
     #[test]
-    fn describes_the_segments_of_a_valid_kernel_in_address_order() {
+    fn describes_the_segments_of_a_valid_file_in_address_order() {
         let note = Header { kind: 4, address: 3, ..TEXT_HEADER };
         let empty = Header { file_size: 0, memory_size: 0, address: 1, ..TEXT_HEADER };
         let file = build(TEXT + 0x20, &[DATA_HEADER, note, TEXT_HEADER, empty]);
-        let image = KernelImage::parse(&file).unwrap();
+        let image = Image::parse(&file, ALLOWED).unwrap();
         assert_eq!(image.entry, TEXT + 0x20);
         assert_eq!(image.address_range(), TEXT..DATA + 0x2000);
         assert_eq!(
-            image.segments,
+            image.segments(),
             [
                 Segment {
                     virtual_address: TEXT,
@@ -360,7 +392,7 @@ mod tests {
         for (offset, value, expected) in patches {
             let mut file = build(TEXT, &[TEXT_HEADER]);
             file[offset] = value;
-            assert_eq!(KernelImage::parse(&file), Err(expected));
+            assert_eq!(Image::parse(&file, ALLOWED), Err(expected));
         }
     }
 
@@ -368,18 +400,18 @@ mod tests {
     fn every_truncation_is_an_error() {
         let file = build(TEXT, &[TEXT_HEADER, DATA_HEADER]);
         for length in 0..0x310 {
-            assert!(KernelImage::parse(&file[..length]).is_err(), "length {length}");
+            assert!(Image::parse(&file[..length], ALLOWED).is_err(), "length {length}");
         }
-        assert_eq!(KernelImage::parse(&file[..63]), Err(ElfError::TooShort));
-        assert_eq!(KernelImage::parse(&file[..100]), Err(ElfError::ProgramHeadersOutOfBounds));
-        assert!(KernelImage::parse(&file[..0x310]).is_ok());
+        assert_eq!(Image::parse(&file[..63], ALLOWED), Err(ElfError::TooShort));
+        assert_eq!(Image::parse(&file[..100], ALLOWED), Err(ElfError::ProgramHeadersOutOfBounds));
+        assert!(Image::parse(&file[..0x310], ALLOWED).is_ok());
     }
 
     #[test]
     fn rejects_a_program_header_offset_that_overflows() {
         let mut file = build(TEXT, &[TEXT_HEADER]);
         file[32..40].copy_from_slice(&u64::MAX.to_le_bytes());
-        assert_eq!(KernelImage::parse(&file), Err(ElfError::ProgramHeadersOutOfBounds));
+        assert_eq!(Image::parse(&file, ALLOWED), Err(ElfError::ProgramHeadersOutOfBounds));
     }
 
     #[test]
@@ -405,11 +437,11 @@ mod tests {
             ElfError::MisalignedSegment { virtual_address: misaligned }
         );
         for (address, memory_size) in
-            [(TEXT - PAGE_SIZE, 0x100), (0x40_0000, 0x100), (KERNEL_IMAGE_END, 1), (TEXT, u64::MAX)]
+            [(TEXT - PAGE_SIZE, 0x100), (0x40_0000, 0x100), (ALLOWED.end, 1), (TEXT, u64::MAX)]
         {
             assert_eq!(
                 parse_error(TEXT, &[Header { address, memory_size, file_size: 0, ..TEXT_HEADER }]),
-                ElfError::SegmentOutsideImageRange { virtual_address: address }
+                ElfError::SegmentOutsideAllowedRange { virtual_address: address }
             );
         }
     }
@@ -426,6 +458,35 @@ mod tests {
             parse_error(TEXT, &[DATA_HEADER, long_text]),
             ElfError::OverlappingSegments { virtual_address: DATA }
         );
+    }
+
+    #[test]
+    fn the_last_page_of_a_segment_must_be_allowed_as_a_whole() {
+        let file = build(TEXT, &[TEXT_HEADER]);
+        assert!(Image::parse(&file, TEXT..TEXT + PAGE_SIZE).is_ok());
+        assert_eq!(
+            Image::parse(&file, TEXT..TEXT + PAGE_SIZE - 1),
+            Err(ElfError::SegmentOutsideAllowedRange { virtual_address: TEXT })
+        );
+    }
+
+    #[test]
+    fn limits_the_segments_that_need_memory() {
+        let headers = |count: u64| -> Vec<Header> {
+            let empty = Header { file_size: 0, memory_size: 0, ..TEXT_HEADER };
+            let used = (0..count).map(|index| Header {
+                offset: 0x700,
+                address: TEXT + index * PAGE_SIZE,
+                ..TEXT_HEADER
+            });
+            [empty; 3].into_iter().chain(used).collect()
+        };
+        // This many program headers run past 0x200, where the usual file has its code.
+        let build_long = |count| build_sized(TEXT, &headers(count), 0x800);
+        let file = build_long(MAX_SEGMENTS as u64);
+        assert_eq!(Image::parse(&file, ALLOWED).unwrap().segments().len(), MAX_SEGMENTS);
+        let file = build_long(MAX_SEGMENTS as u64 + 1);
+        assert_eq!(Image::parse(&file, ALLOWED), Err(ElfError::TooManySegments));
     }
 
     #[test]
