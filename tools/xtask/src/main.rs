@@ -16,7 +16,6 @@ mod qmp;
 mod rig;
 mod root_volume;
 mod run;
-mod run_disk;
 mod screen;
 mod serial;
 mod supervisor;
@@ -43,10 +42,7 @@ fn run() -> Result<ExitCode, String> {
         Command::Image { loader, kernel, programs, out } => {
             image::build(&loader, &kernel, &programs, &out)?;
         }
-        Command::Run { image, disk } => {
-            run_disk::prepare(&image, &disk)?;
-            run::run_interactive(&disk)?;
-        }
+        Command::Run { image, disk } => run::run_interactive(&image, &disk)?,
         Command::Test(options) => harness::run_all(cases::all(), &options)?,
         Command::CheckPrograms { released_kernel, guest_test_kernel, programs } => {
             programs::check(&released_kernel, &guest_test_kernel, &programs)?;

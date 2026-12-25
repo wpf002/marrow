@@ -1,8 +1,10 @@
 //! Loss of power after every request of several workloads.
 
-use marrowfs::{BLOCK_SIZE, Kind, Options, Volume};
+use std::collections::BTreeMap;
 
-use crate::disk::{Disk, Event, SECTOR_SIZE, Write};
+use marrowfs::{BLOCK_SIZE, Error, Kind, Options, Volume};
+
+use crate::disk::{Disk, Event, Fault, SECTOR_SIZE, Write};
 use crate::image::number;
 use crate::model::{Model, Operation, Pair, compare, mount};
 use crate::random::Random;
@@ -11,40 +13,75 @@ use crate::stress;
 const BLOCKS: usize = 1024;
 const SUPERBLOCKS: [u64; 2] = [0, 256];
 const SMALL_CACHE: usize = 128;
-/// If there are more pending writes, only some of them are tried alone.
-const MOST_SINGLE_WRITES: usize = 6;
-const RANDOM_SUBSETS: usize = 3;
+const RANDOM_SUBSETS: usize = 5;
 
-/// A workload that ran without failures: what the disk saw, and what each commit contained.
+/// What the disk saw while a workload ran, and what each commit contained.
 struct Recording {
     /// The disk before the first event.
     before: Vec<u8>,
     events: Vec<Event>,
     first_generation: u64,
-    /// By generation, from the first on.
-    states: Vec<Model>,
+    /// By generation. Those whose superblock was never written are missing.
+    states: BTreeMap<u64, Model>,
+    /// Numbers of events after which a `sync` returned, with the generation it confirmed.
+    synced: Vec<(usize, u64)>,
 }
 
-fn record(disk: Disk, model: Model, cache_blocks: usize, operations: &[Operation]) -> Recording {
+/// Runs operations until each one succeeds. The faults, if there are any, end at some point. Only a
+/// failed `sync` isn't repeated, unless it is the last operation, so changes meet a commit in doubt.
+fn record(
+    mut disk: Disk,
+    mut model: Model,
+    cache_blocks: usize,
+    operations: &[Operation],
+) -> Recording {
     let options = Options { cache_blocks, is_read_only: false };
     let before = disk.bytes.clone();
-    let mut disk = disk;
     disk.start_recording();
     let mut volume = Volume::mount(disk, options).unwrap();
     let first_generation = volume.generation();
-    let mut states = vec![model.clone()];
-    let mut model = model;
-    for operation in operations {
-        let state_before = model.clone();
-        operation.apply_to_volume(&mut volume).unwrap();
+    let mut recording = Recording {
+        before,
+        events: Vec::new(),
+        first_generation,
+        states: BTreeMap::from([(first_generation, model.clone())]),
+        synced: Vec::new(),
+    };
+    for (number, operation) in operations.iter().enumerate() {
+        let is_sync = matches!(operation, Operation::Sync);
+        let is_repeated = !is_sync || number + 1 == operations.len();
+        let mut result = operation.apply_to_volume(&mut volume);
+        while let Err(error) = result {
+            assert!(matches!(error, Error::Device(_)), "{operation:.80?}: {error}");
+            if !is_repeated {
+                break;
+            }
+            result = operation.apply_to_volume(&mut volume);
+        }
+        // An operation commits only what came before it, however often it is repeated.
+        let events = volume.device_mut().events.as_mut().unwrap();
+        for event in events.iter() {
+            if let Event::Write(write) = event
+                && let Some(generation) = superblock_generation(write)
+            {
+                let state = recording.states.entry(generation).or_insert_with(|| model.clone());
+                assert!(*state == model, "generation {generation} has two states");
+            }
+        }
+        recording.events.append(events);
         operation.apply_to_model(&mut model).unwrap();
-        let commits = (volume.generation() - first_generation) as usize + 1;
-        // An operation commits only what came before it.
-        states.resize(commits, state_before);
-        assert!(!matches!(operation, Operation::Sync) || states.last() == Some(&model));
+        if is_sync && result.is_ok() {
+            recording.synced.push((recording.events.len(), volume.generation()));
+            assert!(recording.states[&volume.generation()] == model);
+        }
     }
-    let events = volume.into_device().events.unwrap();
-    Recording { before, events, first_generation, states }
+    recording
+}
+
+/// The generation of a write that is a whole superblock, or a part of one with the number.
+fn superblock_generation(write: &Write) -> Option<u64> {
+    let is_superblock = SUPERBLOCKS.contains(&write.first_block);
+    is_superblock.then(|| number(&write.data[24..]))
 }
 
 impl Recording {
@@ -56,8 +93,8 @@ impl Recording {
         let generation = volume.generation();
         assert!(allowed.contains(&generation), "{what}: generation {generation} of {allowed:?}");
         volume.check().unwrap_or_else(|error| panic!("{what}: {error}"));
-        let state = &self.states[(generation - self.first_generation) as usize];
-        compare(&mut volume, state).unwrap_or_else(|error| panic!("{what}: {error}"));
+        compare(&mut volume, &self.states[&generation])
+            .unwrap_or_else(|error| panic!("{what}: {error}"));
         volume
     }
 
@@ -66,19 +103,31 @@ impl Recording {
     fn cut_everywhere(&self, mut visit: impl FnMut(usize, &[u8], &[Write], &[u64])) {
         let mut durable = self.before.clone();
         let mut pending: Vec<Write> = Vec::new();
-        let mut confirmed = self.first_generation;
+        // More than one if the disk failed and nobody knows which superblock it has.
+        let mut possible = vec![self.first_generation];
         for position in 0..=self.events.len() {
-            let in_progress = pending
-                .iter()
-                .filter(|write| SUPERBLOCKS.contains(&write.first_block))
-                .map(|write| number(&write.data[24..]));
-            let allowed: Vec<u64> = [confirmed].into_iter().chain(in_progress).collect();
+            if let Some(&(_, generation)) = self.synced.iter().find(|sync| sync.0 == position) {
+                assert_eq!(possible, [generation], "a sync has returned too early");
+                assert!(!pending.iter().any(|write| superblock_generation(write).is_some()));
+            }
+            let mut allowed = possible.clone();
+            allowed.extend(pending.iter().filter_map(superblock_generation));
             visit(position, &durable, &pending, &allowed);
             match self.events.get(position) {
                 Some(Event::Write(write)) => pending.push(write.clone()),
                 Some(Event::Flush) => {
+                    let whole = |write: &&Write| write.data.len() == BLOCK_SIZE;
+                    let mut superblocks =
+                        pending.iter().filter(whole).filter_map(superblock_generation);
+                    if let Some(generation) = superblocks.next_back() {
+                        possible = vec![generation];
+                    }
                     pending.drain(..).for_each(|write| write.apply(&mut durable));
-                    confirmed = *allowed.last().unwrap();
+                }
+                Some(Event::Lost(survivors)) => {
+                    possible = allowed;
+                    pending.clear();
+                    survivors.iter().for_each(|write| write.apply(&mut durable));
                 }
                 None => {}
             }
@@ -86,8 +135,15 @@ impl Recording {
     }
 
     fn try_all(&self) {
+        self.try_from(0);
+    }
+
+    fn try_from(&self, first_position: usize) {
         let mut random = Random::new(self.events.len() as u64);
         self.cut_everywhere(|position, durable, pending, allowed| {
+            if position < first_position {
+                return;
+            }
             for (variant, bytes) in outcomes(durable, pending, &mut random) {
                 self.expect(bytes, allowed, &format!("after event {position}, {variant}"));
             }
@@ -107,9 +163,7 @@ fn outcomes(durable: &[u8], pending: &[Write], random: &mut Random) -> Vec<(Stri
     let Some(last) = pending.last() else { return outcomes };
     outcomes.push(("all pending writes".to_owned(), with(durable, pending.iter().cloned())));
     if pending.len() > 1 {
-        let mut single: Vec<usize> = (0..pending.len()).collect();
-        random.shuffle(&mut single);
-        for &number in single.iter().take(MOST_SINGLE_WRITES) {
+        for number in 0..pending.len() {
             outcomes.push((
                 format!("only {number}"),
                 with(durable, [pending[number].clone()].into_iter()),
@@ -246,10 +300,54 @@ fn random_operations(model: &mut Model, random: &mut Random, count: usize) -> Ve
 
 #[test]
 fn random_workloads_survive() {
-    for seed in 0..3 {
+    for seed in 0..8 {
         let mut random = Random::new(100 + seed);
         let operations = random_operations(&mut Model::empty(), &mut random, 120);
         record(Disk::formatted(BLOCKS), Model::empty(), SMALL_CACHE, &operations).try_all();
+    }
+}
+
+/// First the disk fails, and then the power, at any moment after that.
+#[test]
+fn a_crash_after_a_failed_commit_survives() {
+    let mut pair = Pair::new(BLOCKS);
+    pair.run(Operation::file("/old"));
+    pair.run(Operation::write("/old", 0, data(1, 30_000)));
+    pair.run(Operation::Sync);
+    let model = pair.model;
+    let disk = pair.volume.into_device();
+    let operations = [
+        Operation::write("/old", 9000, data(2, 5000)),
+        Operation::Sync,
+        Operation::file("/new"),
+        Operation::write("/new", 0, data(3, 65_536)),
+        Operation::Sync,
+        Operation::rename("/new", "/old"),
+        Operation::write("/old", 4096, data(4, 8192)),
+        Operation::Sync,
+        Operation::remove("/old"),
+        Operation::Sync,
+    ];
+    let requests = {
+        let mut volume = mount(disk.clone());
+        for operation in &operations {
+            operation.apply_to_volume(&mut volume).unwrap();
+        }
+        volume.device_mut().requests - disk.requests
+    };
+    for fault in [Fault::Refused, Fault::Torn, Fault::Done, Fault::WritesLost] {
+        for first in 0..requests {
+            for count in [1, 2, 6] {
+                let mut disk = disk.clone();
+                disk.set_faults(first, count, fault);
+                // The mount itself needs some requests to succeed.
+                let Ok(volume) = Volume::mount(disk.clone(), Options::default()) else { continue };
+                if volume.damage().is_none() {
+                    let recording = record(disk, model.clone(), SMALL_CACHE, &operations);
+                    recording.try_from(first.saturating_sub(6) as usize);
+                }
+            }
+        }
     }
 }
 
@@ -280,7 +378,7 @@ fn a_second_crash_after_a_warm_restart_survives() {
         }
         disk.pending = pending.clone();
         let found = first.expect(disk.bytes.clone(), &allowed, "warm restart").generation();
-        let state = first.states[(found - first.first_generation) as usize].clone();
+        let state = first.states[&found].clone();
         let mut more = random_operations(&mut state.clone(), &mut random, 8);
         more.push(Operation::Sync);
         let mut second = record(disk, state, SMALL_CACHE, &more);
@@ -288,6 +386,7 @@ fn a_second_crash_after_a_warm_restart_survives() {
         let old_pending = pending.len();
         second.before = durable;
         second.events.splice(0..0, pending.into_iter().map(Event::Write));
+        second.synced.iter_mut().for_each(|sync| sync.0 += old_pending);
         assert!(matches!(second.events[old_pending], Event::Flush), "no flush at the mount");
         let mut random = Random::new(found);
         second.cut_everywhere(|position, durable, pending, allowed| {
@@ -311,16 +410,21 @@ fn a_crash_during_the_format_leaves_no_part_of_the_old_volume() {
     pair.run(Operation::Sync);
     pair.run(Operation::write("/old", 0, data(2, 60_000)));
     pair.run(Operation::Sync);
-    let mut disk = Disk::from_bytes(pair.volume.into_device().bytes);
-    let old_generation = 2;
+    crash_during_format(pair.volume.into_device().bytes, 2);
+    // Here no block can look right because it was right before.
+    crash_during_format(vec![0xa5; BLOCKS * BLOCK_SIZE], 0);
+}
+
+fn crash_during_format(before: Vec<u8>, old_generation: u64) {
+    let mut disk = Disk::from_bytes(before.clone());
     disk.start_recording();
-    let before = disk.bytes.clone();
     marrowfs::format(&mut disk, crate::disk::ID).unwrap();
     let recording = Recording {
         before,
         events: disk.events.take().unwrap(),
         first_generation: 0,
-        states: vec![Model::empty()],
+        states: BTreeMap::from([(0, Model::empty())]),
+        synced: Vec::new(),
     };
     let mut random = Random::new(9);
     let last = recording.events.len();
