@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use super::{DEFAULT_MEMORY, Expectation, TestCase, check_case};
+use super::{DEFAULT_MEMORY, Expectation, LARGE_MEMORY, TestCase, check_case};
 use crate::evidence::Evidence;
 use crate::guest::Guest;
 use crate::network_peer::NetworkPeer;
@@ -49,7 +49,7 @@ pub const ALL: &[TestCase] = &[
         "e1000e",
         "network",
         PASSED,
-        |_| cable("e1000e", run_all),
+        |_| cable("e1000e", |peer, guest| run_all(peer, guest, 0)),
         |evidence| {
             // The card itself drops what is longer than a frame with a VLAN tag.
             check(evidence, "Intel 82574L", Some(3))
@@ -66,7 +66,8 @@ pub const ALL: &[TestCase] = &[
         "virtio-net",
         "network",
         PASSED,
-        |_| cable("virtio-net-pci", run_all),
+        // QEMU's virtio card never takes another frame after an empty one, so there is none.
+        |_| cable("virtio-net-pci", |peer, guest| run_all(peer, guest, 1)),
         // The runts, and what is too long but fits into a buffer.
         |evidence| check(evidence, "virtio", Some(19)),
     ),
@@ -86,7 +87,27 @@ pub const ALL: &[TestCase] = &[
         |_| cable("virtio-net-pci,vectors=0", run_under_load),
         |evidence| check(evidence, "virtio", None),
     ),
+    high_buffers_case(
+        "e1000e-6g",
+        |_| cable("e1000e", run_under_load),
+        |evidence| check(evidence, "Intel 82574L", None),
+    ),
+    high_buffers_case(
+        "virtio-net-6g",
+        |_| cable("virtio-net-pci", run_under_load),
+        |evidence| check(evidence, "virtio", None),
+    ),
 ];
+
+/// The guest leaves no memory below 4 GiB to the driver.
+const fn high_buffers_case(
+    name: &'static str,
+    rig: BuildRig,
+    check: fn(&Evidence) -> Result<(), String>,
+) -> TestCase {
+    const PASSED: &str = "[info] test passed: network-under-load-high";
+    TestCase { memory: LARGE_MEMORY, ..case(name, "network-under-load-high", PASSED, rig, check) }
+}
 
 const fn case(
     name: &'static str,
@@ -128,7 +149,7 @@ impl Rig for Cable {
     }
 }
 
-fn run_all(peer: &mut NetworkPeer, guest: &mut Guest) -> Result<(), String> {
+fn run_all(peer: &mut NetworkPeer, guest: &mut Guest, shortest_frame: usize) -> Result<(), String> {
     let start = Instant::now();
     exchange_echoes(peer, ECHO, ECHO_COUNT)?;
     let elapsed = start.elapsed();
@@ -138,7 +159,7 @@ fn run_all(peer: &mut NetworkPeer, guest: &mut Guest) -> Result<(), String> {
     expect_frames(peer, BURST, 0..BURST_COUNT)?;
 
     guest.wait_for_line(READY_FOR_MALFORMED)?;
-    peer.send(&malformed_frames())?;
+    peer.send(&malformed_frames(shortest_frame))?;
     peer.send(&[build_frame(GUEST, AFTER_MALFORMED, 0)])?;
     expect_frames(peer, AFTER_MALFORMED, 0..1)?;
 
@@ -179,10 +200,9 @@ fn build_frame(receiver: [u8; 6], part: u8, number: u32) -> Vec<u8> {
 }
 
 /// Too short for a header or too long for Ethernet, and all for the guest's address.
-/// QEMU's virtio card never takes another frame after an empty one, so there is none.
-fn malformed_frames() -> Vec<Vec<u8>> {
+fn malformed_frames(shortest: usize) -> Vec<Vec<u8>> {
     const LONG: [usize; 10] = [1515, 1516, 1518, 1519, 1522, 1523, 2048, 2049, 9000, 65535];
-    let short = (1..14).map(|length| GUEST.into_iter().chain([0; 8]).take(length).collect());
+    let short = (shortest..14).map(|length| GUEST.into_iter().chain([0; 8]).take(length).collect());
     let long = LONG.map(|length| {
         let mut frame = GUEST.to_vec();
         frame.resize(length, 0xee);

@@ -197,8 +197,8 @@ impl Controller {
         let boot_protocol = to_interface(SET_PROTOCOL, BOOT_PROTOCOL);
         self.request("selecting the boot protocol", slot, boot_protocol)?;
         match self.request("turning off repeats", slot, to_interface(SET_IDLE, NO_REPEATS)) {
-            // Not every keyboard has this request. Repeated reports change nothing.
-            Ok(()) | Err(UsbError::Refused(_, CompletionCode::STALL)) => {}
+            // Not every keyboard knows this request or answers it. Repeated reports change nothing.
+            Ok(()) | Err(UsbError::Refused(..) | UsbError::Device(_)) => {}
             Err(error) => return Err(error),
         }
         self.ring_doorbell(slot, number);

@@ -15,6 +15,8 @@ const RESET_TIME: Duration = Duration::from_millis(500);
 const RESET_RECOVERY_TIME: Duration = Duration::from_millis(20);
 const LINK_TRAINING_TIME: Duration = Duration::from_millis(500);
 const ATTACH_TRIES: usize = 3;
+/// After so many devices in a row that were gone at once, the port waits for its next change.
+const MOST_LOST_DEVICES: usize = 5;
 
 pub struct Port {
     protocol: Option<PortProtocol>,
@@ -24,6 +26,7 @@ pub struct Port {
     /// Nothing more is tried until the device is unplugged.
     is_given_up: bool,
     has_reset_dead_link: bool,
+    lost_devices: usize,
 }
 
 impl Port {
@@ -35,6 +38,7 @@ impl Port {
             slot: None,
             is_given_up: false,
             has_reset_dead_link: false,
+            lost_devices: 0,
         }
     }
 }
@@ -126,11 +130,12 @@ impl Controller {
                 match speed.and_then(|speed| self.add_device(port, speed, protocol.slot_type)) {
                     Ok(slot) => {
                         self.port(port).slot = Some(slot);
+                        self.port(port).lost_devices = 0;
                         return Ok(());
                     }
                     Err(error @ UsbError::Controller(_)) => return Err(error),
                     Err(UsbError::Unplugged) => {
-                        self.port(port).has_changed = true;
+                        self.note_lost_device(port);
                         return Ok(());
                     }
                     Err(error) => last_error = error,
@@ -142,6 +147,18 @@ impl Controller {
         }
         self.port(port).is_given_up = true;
         Ok(())
+    }
+
+    /// Looks at the port again, unless its connection never lasts.
+    fn note_lost_device(&mut self, port: u8) {
+        let state = self.port(port);
+        state.lost_devices += 1;
+        state.has_changed |= state.lost_devices < MOST_LOST_DEVICES;
+        if state.lost_devices == MOST_LOST_DEVICES {
+            state.lost_devices = 0;
+            state.is_given_up = true;
+            warning!("USB port {port}: the connection doesn't last");
+        }
     }
 
     /// Waits until the plug has settled. Returns false if it doesn't, or is out again.

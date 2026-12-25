@@ -47,6 +47,8 @@ pub enum BlockError {
     Device(u32),
     /// The device didn't answer in time, also after it was reset.
     TimedOut,
+    /// The disk was without power, so writes from before may be missing although they succeeded.
+    WritesLost,
     /// The device has failed for good.
     Unavailable,
 }
@@ -58,6 +60,7 @@ impl fmt::Display for BlockError {
             Self::OutOfRange => formatter.write_str("the request goes past the end of the device"),
             Self::Device(status) => write!(formatter, "the device reported status {status:#x}"),
             Self::TimedOut => formatter.write_str("the device did not answer in time"),
+            Self::WritesLost => formatter.write_str("writes were lost before they were flushed"),
             Self::Unavailable => formatter.write_str("the device has failed"),
         }
     }
@@ -74,7 +77,8 @@ pub trait BlockDevice: Send + Sync {
     /// Only [`Self::write`] calls this, with the same guarantees.
     fn write_sectors(&self, first_sector: u64, data: &[u8]) -> Result<(), BlockError>;
 
-    /// Returns once everything written so far would survive a loss of power.
+    /// Returns once everything written so far would survive a loss of power. If there was such a
+    /// loss since the last call, that is an error once, and the writes in between must be repeated.
     fn flush(&self) -> Result<(), BlockError>;
 
     /// Fills `buffer`, which can have any address and any number of whole sectors. Its contents are

@@ -25,6 +25,8 @@ pub const STATUS_FATAL: u32 = 1 << 1;
 pub const GONE: u32 = u32::MAX;
 
 const TIMEOUT_UNIT: Duration = Duration::from_millis(500);
+/// A controller can ask for up to nine hours. The boot waits for this long at most.
+const MOST_READY_TIME: Duration = Duration::from_secs(60);
 const SMALLEST_PAGE_SHIFT: u32 = 12;
 
 /// The capabilities register.
@@ -45,7 +47,7 @@ impl Capabilities {
     /// register of their own for it, `ready_timeouts`, which counts in the same unit.
     pub fn ready_time_limit(self, ready_timeouts: u32) -> Duration {
         let units = self.field(24, 8).max(ready_timeouts & 0xffff);
-        TIMEOUT_UNIT * units.max(1)
+        (TIMEOUT_UNIT * units.max(1)).min(MOST_READY_TIME)
     }
 
     /// True if the controller has the register with the longer timeouts.
@@ -84,7 +86,7 @@ mod tests {
         let capabilities = Capabilities(0x0800_0020_0f01_07ff);
         assert_eq!(capabilities.most_queue_entries(), 2048);
         assert_eq!(capabilities.ready_time_limit(0), Duration::from_millis(7500));
-        assert_eq!(capabilities.ready_time_limit(0x0001_0100), Duration::from_secs(128));
+        assert_eq!(capabilities.ready_time_limit(0x0001_0020), Duration::from_secs(16));
         assert!(capabilities.has_nvm_command_set() && capabilities.has_ready_timeouts());
         assert_eq!(capabilities.smallest_page_size(), 4096);
         assert_eq!(capabilities.submission_doorbell(1), 0x1008);
@@ -101,5 +103,11 @@ mod tests {
         assert_eq!(all.most_queue_entries(), 65536);
         assert_eq!(all.smallest_page_size(), 1 << 27);
         assert_eq!(all.completion_doorbell(1), 0x1000 + 3 * (4 << 15));
+    }
+
+    #[test]
+    fn no_controller_can_hold_up_the_boot_for_hours() {
+        let limit = Capabilities(u64::MAX).ready_time_limit(u32::MAX);
+        assert_eq!(limit, Duration::from_secs(60));
     }
 }

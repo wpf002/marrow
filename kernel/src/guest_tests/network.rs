@@ -1,5 +1,6 @@
 //! Exchanges frames with the host, which runs the same script from the other side.
 
+use super::drivers::is_low_memory_used_up;
 use super::load::Load;
 use crate::drivers::frame_queue;
 use crate::drivers::network::{LARGEST_FRAME, LinkState, NetworkDevice, SendError};
@@ -92,6 +93,10 @@ pub fn network_under_load() -> bool {
         exchange.check_counters(0)
     });
     load.stop() && is_right
+}
+
+pub fn network_under_load_high() -> bool {
+    is_low_memory_used_up() && network_under_load()
 }
 
 fn run(script: impl FnOnce(&mut Exchange) -> Result<(), String>) -> bool {

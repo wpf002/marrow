@@ -78,9 +78,14 @@ const TESTS: &[GuestTest] = &[
     GuestTest { name: "storage-errors", body: Body::Check(storage::errors) },
     GuestTest { name: "storage-silence", body: Body::Check(storage::silence) },
     GuestTest { name: "keys", body: Body::Check(input::keys) },
+    GuestTest { name: "keys-high", body: Body::Check(input::keys_high) },
     GuestTest { name: "keys-under-load", body: Body::Check(input::keys_under_load) },
     GuestTest { name: "network", body: Body::Check(network::network) },
     GuestTest { name: "network-under-load", body: Body::Check(network::network_under_load) },
+    GuestTest {
+        name: "network-under-load-high",
+        body: Body::Check(network::network_under_load_high),
+    },
 ];
 
 /// True if the boot must act as if the firmware had no ACPI tables.
@@ -93,8 +98,8 @@ pub fn hides_acpi() -> bool {
 pub fn prepare_memory() {
     let mut buffer = [0; LONGEST_TEST_NAME];
     let name = fw_cfg::read_text(&FwCfgPorts, TEST_NAME_ITEM, &mut buffer);
-    if name.is_ok_and(|name| storage::TESTS_WITH_HIGH_BUFFERS.contains(&name)) {
-        storage::use_up_low_memory();
+    if name.is_ok_and(|name| drivers::TESTS_WITH_HIGH_BUFFERS.contains(&name)) {
+        drivers::use_up_low_memory();
     }
 }
 

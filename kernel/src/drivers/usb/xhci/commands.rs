@@ -6,7 +6,6 @@ use super::device::Device;
 use super::registers;
 use super::trb::{CompletionCode, Setup, Trb};
 use crate::drivers::dma::after_taking_back;
-use crate::drivers::registers::Registers;
 use core::time::Duration;
 
 /// Longer than a device may take to answer, which some commands wait for.
@@ -21,26 +20,28 @@ impl Controller {
         self.command = Some(PendingCommand { block, result: None });
         let has_result = |it: &mut Self| it.command.as_ref().is_some_and(|it| it.result.is_some());
         if !self.process_until(COMMAND_TIME, has_result)? {
-            self.abort_command();
-            if !self.process_until(ABORT_TIME, has_result)? {
-                return Err(UsbError::Controller("it doesn't answer a command"));
-            }
+            self.abort_command()?;
         }
         match self.command.take().and_then(|command| command.result) {
             Some((CompletionCode::SUCCESS, slot)) => Ok(slot),
             Some((code, _)) => Err(UsbError::Refused(what, code)),
-            None => Err(UsbError::Controller("it lost a command")),
+            // Not every controller reports the end of a command that it was made to give up.
+            None => Err(UsbError::Refused(what, CompletionCode::COMMAND_ABORTED)),
         }
     }
 
-    /// Makes the controller give up the command, which then ends with an error. The next doorbell
-    /// starts the ring again.
-    fn abort_command(&self) {
-        let ring = self.layout.operational(registers::COMMAND_RING);
-        // While the ring runs, the controller ignores the address in this register.
-        if self.registers.read_u32(ring) & registers::COMMAND_RING_RUNNING != 0 {
-            self.registers.write_u32(ring, registers::COMMAND_RING_ABORT);
+    /// Makes the controller give up the command and stop the ring, which the next doorbell starts
+    /// again. The command can still have succeeded.
+    fn abort_command(&mut self) -> Result<(), UsbError> {
+        registers::abort_command(&self.registers, &self.layout, self.memory.commands.position());
+        let has_stopped = self.process_until(ABORT_TIME, |it| {
+            !registers::is_command_ring_running(&it.registers, &it.layout)
+        })?;
+        if !has_stopped {
+            return Err(UsbError::Controller("it doesn't give up a command"));
         }
+        // What the controller reported before the ring stopped is in the event ring by now.
+        self.process_until(Duration::ZERO, |_| true).map(drop)
     }
 
     /// Panics if there is no device, which only the code that removes devices can cause.

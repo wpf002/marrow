@@ -22,8 +22,11 @@ pub const FLUSH_TIME_LIMIT: Duration = Duration::from_secs(60);
 
 /// What a lost interrupt costs at most, and how often a device without interrupts is asked.
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
-/// A request that a reset interrupts is repeated, which does no harm to reads and writes.
-const MOST_ATTEMPTS: usize = 2;
+/// A request that a reset interrupts is repeated, which does no harm to reads and writes. This is
+/// how often it may be the reason for the reset itself.
+const MOST_FAILURES: usize = 2;
+/// Limits the resets that others are the reason for.
+const MOST_ATTEMPTS: usize = 8;
 const INTERRUPT_TIME_LIMIT: Duration = Duration::from_millis(200);
 
 /// Replaces the time limits, which are too long for a test, unless it is zero.
@@ -64,6 +67,11 @@ impl<Hardware: DiskHardware> RequestQueue<Hardware> {
         }
     }
 
+    /// See [`RequestTable::power_losses`].
+    pub fn power_losses(&self) -> u32 {
+        self.table.lock().power_losses()
+    }
+
     /// Lends a slot to `action`, once one is free.
     pub fn with_slot(
         &self,
@@ -94,10 +102,18 @@ impl<Hardware: DiskHardware> RequestQueue<Hardware> {
         command: Hardware::Command,
         time_limit: Duration,
     ) -> Result<(), BlockError> {
+        let mut failure_count = 0;
         for _ in 0..MOST_ATTEMPTS {
             self.submit(slot.index, command, effective_limit(time_limit))?;
-            if let Outcome::Answered(result) = self.wait_for_outcome(slot.index) {
-                return result;
+            match self.wait_for_outcome(slot.index) {
+                Outcome::Answered(result) => return result,
+                Outcome::Interrupted(None) => {}
+                Outcome::Interrupted(Some(error)) => {
+                    failure_count += 1;
+                    if failure_count == MOST_FAILURES {
+                        return Err(error);
+                    }
+                }
             }
         }
         Err(BlockError::TimedOut)
@@ -168,6 +184,10 @@ impl<Hardware: DiskHardware> RequestQueue<Hardware> {
                 Level::Info,
                 format_args!("{}: recovering from status {status:#x}", self.name),
             ),
+            Fault::Disturbed { status, .. } => {
+                warning!("{}: a transfer was disturbed, status {status:#x}", self.name);
+            }
+            Fault::Reconnected => warning!("{}: it was connected again, resetting it", self.name),
             Fault::Silent => warning!("{}: no answer, resetting the device", self.name),
             Fault::Dead => warning!("{}: the device has stopped, resetting it", self.name),
         }

@@ -45,6 +45,8 @@ pub struct CompletionCode(pub u8);
 impl CompletionCode {
     pub const SUCCESS: Self = Self(1);
     pub const STALL: Self = Self(6);
+    pub const COMMAND_RING_STOPPED: Self = Self(24);
+    pub const COMMAND_ABORTED: Self = Self(25);
     pub const SHORT_PACKET: Self = Self(13);
 
     pub fn has_moved_data(self) -> bool {

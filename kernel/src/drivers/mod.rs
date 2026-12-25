@@ -61,7 +61,7 @@ mod kernel_drivers {
     struct PciDriver {
         name: &'static str,
         matches: fn(&FunctionInfo) -> bool,
-        /// Sets the device up and registers what it offers. If it fails, the device must be stopped.
+        /// Sets the device up and registers what it offers. If it fails, the caller stops the device.
         attach: fn(PciDevice) -> Result<(), DriverError>,
     }
 
@@ -213,13 +213,16 @@ mod kernel_drivers {
             for function in find_functions(&*space, segment.number, &segment.buses) {
                 log::write_to_serial(Level::Info, format_args!("pci {function}"));
                 // SAFETY: the search finds every function once, and this runs once.
-                attach_pci_device(unsafe { PciDevice::new(function, space.clone()) });
+                unsafe { attach_pci_device(function, &space) };
             }
         }
     }
 
-    fn attach_pci_device(device: PciDevice) {
-        let function = *device.info();
+    /// # Safety
+    /// Must be called once for each function.
+    unsafe fn attach_pci_device(function: FunctionInfo, space: &Arc<MappedConfigSpace>) {
+        // SAFETY: the caller vouches that this is the only value for the function.
+        let device = unsafe { PciDevice::new(function, space.clone()) };
         let Some(driver) = PCI_DRIVERS.iter().find(|driver| (driver.matches)(&function)) else {
             #[cfg(feature = "guest-tests")]
             DEVICES_WITHOUT_DRIVER.lock().push(device);
@@ -227,6 +230,10 @@ mod kernel_drivers {
         };
         if let Err(error) = (driver.attach)(device) {
             warning!("{} at {}: {error}", driver.name, function.address);
+            // SAFETY: a driver that fails drops its value.
+            let device = unsafe { PciDevice::new(function, space.clone()) };
+            // It may still do what the firmware or the driver has told it.
+            device.stop_dma();
         }
     }
 

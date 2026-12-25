@@ -1,5 +1,6 @@
 //! Logs what is typed. The host types and compares.
 
+use super::drivers::is_low_memory_used_up;
 use super::load::Load;
 use crate::drivers::input::{self, KeyCode, KeyEvent, Modifiers};
 use crate::error;
@@ -38,6 +39,10 @@ pub fn keys() -> bool {
         error!("keys: {dropped} events were dropped");
     }
     dropped == 0
+}
+
+pub fn keys_high() -> bool {
+    is_low_memory_used_up() && keys()
 }
 
 pub fn keys_under_load() -> bool {

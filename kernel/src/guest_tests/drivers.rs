@@ -135,3 +135,26 @@ fn all_frames_are_back(expected: u64) -> bool {
     }
     free_frames == expected
 }
+
+pub const TESTS_WITH_HIGH_BUFFERS: [&str; 4] =
+    ["storage-write-high", "storage-check-high", "keys-high", "network-under-load-high"];
+const LOW_MEMORY_END: u64 = 1 << 32;
+
+/// Takes all frames below 4 GiB for good, so that the drivers get their buffers above.
+pub fn use_up_low_memory() {
+    while let Some(frame) = memory::allocate_frame() {
+        if frame >= LOW_MEMORY_END {
+            // SAFETY: the frame was just allocated and never used.
+            unsafe { memory::free_frame(frame) };
+            return;
+        }
+    }
+}
+
+pub fn is_low_memory_used_up() -> bool {
+    let is_used_up = DmaBuffer::allocate(1, AddressWidth::Bits32).is_err();
+    if !is_used_up {
+        error!("there is free memory below 4 GiB");
+    }
+    is_used_up
+}

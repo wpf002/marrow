@@ -4,13 +4,12 @@
 //! What a sector holds depends on its number and on a seed. The pattern, the seeds and all sector
 //! numbers are mirrored in `tools/xtask/src/cases/storage.rs`.
 
+use super::drivers::is_low_memory_used_up;
 use super::threads::run_all;
 use super::user;
 use crate::drivers::block::{BlockDevice, BlockError, SectorSize};
 use crate::drivers::block_devices;
 use crate::drivers::disk::queue::TEST_TIME_LIMIT_MILLISECONDS;
-use crate::drivers::dma::{AddressWidth, DmaBuffer};
-use crate::memory;
 use crate::memory::random::Random;
 use crate::task;
 use crate::{error, info};
@@ -198,28 +197,6 @@ pub fn check_disks() -> bool {
         })
 }
 
-pub const TESTS_WITH_HIGH_BUFFERS: [&str; 2] = ["storage-write-high", "storage-check-high"];
-const LOW_MEMORY_END: u64 = 1 << 32;
-
-/// Takes all frames below 4 GiB for good, so that the drivers get their buffers above.
-pub fn use_up_low_memory() {
-    while let Some(frame) = memory::allocate_frame() {
-        if frame >= LOW_MEMORY_END {
-            // SAFETY: the frame was just allocated and never used.
-            unsafe { memory::free_frame(frame) };
-            return;
-        }
-    }
-}
-
-fn is_low_memory_used_up() -> bool {
-    let is_used_up = DmaBuffer::allocate(1, AddressWidth::Bits32).is_err();
-    if !is_used_up {
-        error!("storage: there is free memory below 4 GiB");
-    }
-    is_used_up
-}
-
 pub fn write_disks_high() -> bool {
     is_low_memory_used_up() && write_disks()
 }
@@ -394,6 +371,10 @@ pub fn silence() -> bool {
     if !read_until(disk, |result| result == Err(BlockError::TimedOut)) {
         return false;
     }
+    // No limit holds back a flush. Its success shows that the disk isn't given up yet.
+    if !succeeds(disk, "flushing", 0, disk.flush()) || !write_times_out(disk) {
+        return false;
+    }
     info!("{ANSWERS_WANTED}");
     if !read_until(disk, |result| result == Ok(()))
         || !write(disk, 5, 2, ERRORS_SEED)
@@ -416,6 +397,17 @@ pub fn silence() -> bool {
         return false;
     }
     have_started && FAILURES.load(Ordering::Relaxed) == 0
+}
+
+/// Writes what the sector holds anyway, because the disk may still do it.
+fn write_times_out(disk: &Disk) -> bool {
+    const SECTOR: u64 = 40;
+    let mut data = Sectors::with_pattern(disk, SECTOR, 1, BACKGROUND_SEED);
+    let result = disk.write(SECTOR, data.bytes());
+    if result != Err(BlockError::TimedOut) {
+        error!("storage: a write to a silent disk gave {result:?}");
+    }
+    result == Err(BlockError::TimedOut)
 }
 
 /// Repeats a read until its result is as wanted. Before that, it may succeed or time out, but never

@@ -224,6 +224,8 @@ impl Controller {
     /// What fits nothing that is under way is dropped.
     fn handle(&mut self, event: Event) {
         match event {
+            // Names the place of the next command, which it says nothing about.
+            Event::Command { code: CompletionCode::COMMAND_RING_STOPPED, .. } => {}
             Event::Command { block, code, slot } => {
                 if let Some(command) = self.command.as_mut().filter(|it| it.block == block) {
                     command.result = Some((code, slot));

@@ -6,7 +6,7 @@ use std::path::Path;
 use std::thread;
 use std::time::Duration;
 
-use super::{DEFAULT_MEMORY, check_case};
+use super::{DEFAULT_MEMORY, LARGE_MEMORY, check_case};
 use crate::evidence::Evidence;
 use crate::guest::{Guest, Progress};
 use crate::harness::{Expectation, TestCase};
@@ -128,6 +128,17 @@ pub const ALL: &[TestCase] = &[
         |_| usb_typist(QEMU_CONTROLLER, all_keys()),
         |evidence| check_typed(evidence, &all_keys()),
     ),
+    // The guest leaves no memory below 4 GiB to the driver.
+    TestCase {
+        memory: LARGE_MEMORY,
+        ..usb_case(
+            "usb-6g",
+            "keys-high",
+            "[info] test passed: keys-high",
+            |_| usb_typist(QEMU_CONTROLLER, all_keys()),
+            |evidence| check_typed(evidence, &all_keys()),
+        )
+    },
     // Full speed, another controller, and devices that the driver must leave alone.
     usb_case("usb-among-others", "keys", KEYS_PASSED, among_others, |evidence| {
         check_typed(evidence, &fast_typing())?;

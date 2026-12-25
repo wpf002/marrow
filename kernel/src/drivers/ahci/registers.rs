@@ -49,9 +49,12 @@ pub const COMMAND_AGGRESSIVE_POWER: u32 = 1 << 26;
 pub const COMMAND_LINK_MASK: u32 = 0xf << 28;
 pub const COMMAND_LINK_ACTIVE: u32 = 1 << 28;
 
-pub const TASK_ERROR: u32 = 1 << 0;
 pub const TASK_DATA_REQUEST: u32 = 1 << 3;
 pub const TASK_BUSY: u32 = 1 << 7;
+/// The drive received data with a wrong checksum.
+pub const TASK_DAMAGED_TRANSFER: u32 = 1 << 15;
+/// The drive's status and error, without reserved bits.
+pub const TASK_STATUS_MASK: u32 = 0xffff;
 
 /// The low half byte says what is on the link, and the third one whether it is awake.
 const LINK_DETECTION_MASK: u32 = 0xf;
@@ -67,7 +70,7 @@ const INTERRUPT_OVERFLOW: u32 = 1 << 24;
 const INTERRUPT_INTERFACE: u32 = 1 << 27;
 const INTERRUPT_HOST_DATA: u32 = 1 << 28;
 const INTERRUPT_HOST_FATAL: u32 = 1 << 29;
-const INTERRUPT_TASK_FILE: u32 = 1 << 30;
+pub const INTERRUPT_TASK_FILE: u32 = 1 << 30;
 const INTERRUPT_LINK_CHANGE: u32 = 1 << 22;
 const INTERRUPT_CONNECTION_CHANGE: u32 = 1 << 6;
 /// They follow the two bits of the link's errors.
@@ -82,7 +85,7 @@ pub const INTERRUPT_ERRORS: u32 = INTERRUPT_OVERFLOW
     | INTERRUPT_HOST_DATA
     | INTERRUPT_HOST_FATAL
     | INTERRUPT_TASK_FILE;
-pub const INTERRUPTS_IN_USE: u32 = INTERRUPT_ENDS | INTERRUPT_LINK_CHANGE | INTERRUPT_ERRORS;
+pub const INTERRUPTS_IN_USE: u32 = INTERRUPT_ENDS | INTERRUPT_LINK_CHANGES | INTERRUPT_ERRORS;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Link {

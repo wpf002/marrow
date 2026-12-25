@@ -31,13 +31,16 @@ pub struct Port<R> {
     number: u32,
     memory: DmaBuffer,
     active: Option<Active>,
+    /// The link was down since the drive was identified, so it can be another one, or the same
+    /// after a loss of power.
+    was_link_down: bool,
 }
 
 impl<R: Registers> Port<R> {
     /// The port must exist. Its registers belong to this value from now on.
     pub fn new(registers: Arc<R>, number: u32, memory: DmaBuffer) -> Self {
         assert!(registers.contains(port_offset(number), PORT_SIZE));
-        Self { registers, number, memory, active: None }
+        Self { registers, number, memory, active: None, was_link_down: false }
     }
 
     pub fn number(&self) -> u32 {
@@ -85,17 +88,38 @@ impl<R: Registers> Port<R> {
 
     /// Takes back what the port has reported, first here and then in the register for all ports. In
     /// this order, a later event raises an interrupt again.
-    pub fn acknowledge(&self) -> u32 {
+    pub fn acknowledge(&mut self) -> u32 {
         let events = self.read(INTERRUPT_STATUS);
         if events != 0 && events != GONE {
             if events & INTERRUPT_LINK_CHANGES != 0 {
                 // These events last until what caused them is cleared.
                 self.write(LINK_ERROR, LINK_ERROR_CHANGES);
+                self.was_link_down = true;
             }
             self.write(INTERRUPT_STATUS, events);
             self.registers.write_u32(PENDING_PORTS, 1 << self.number);
         }
         events
+    }
+
+    /// Forgets what has happened on the link. The drive must be identified afterwards.
+    pub fn clear_events(&mut self) {
+        self.write(LINK_ERROR, u32::MAX);
+        self.acknowledge();
+        self.was_link_down = false;
+    }
+
+    pub fn is_drive_busy(&self) -> bool {
+        self.read(TASK_FILE) & (TASK_BUSY | TASK_DATA_REQUEST) != 0
+    }
+
+    /// True if the same drive waits for the next command, so that it needs no reset.
+    pub fn is_ready_for_command(&mut self) -> bool {
+        self.acknowledge();
+        !self.was_link_down
+            && self.active.is_none()
+            && self.link() == Link::Active
+            && !self.is_drive_busy()
     }
 
     /// Asks the drive for its identity, which will be in the port's memory.
@@ -113,9 +137,17 @@ impl<R: Registers> Port<R> {
         self.start(NO_SLOT, &command);
     }
 
-    fn failure_status(&self, events: u32) -> u32 {
+    /// What an error means for the command in `slot`.
+    fn failure(&self, slot: usize, events: u32) -> Event {
         let task_file = self.read(TASK_FILE);
-        if task_file & TASK_ERROR != 0 { task_file & 0xffff } else { events & INTERRUPT_ERRORS }
+        // The error in the task file can be that of an earlier command unless there is this event.
+        if events & INTERRUPT_TASK_FILE == 0 {
+            Event::Disturbed { slot, status: events & INTERRUPT_ERRORS }
+        } else if task_file & TASK_DAMAGED_TRANSFER != 0 {
+            Event::Disturbed { slot, status: task_file & TASK_STATUS_MASK }
+        } else {
+            Event::Stopped { slot, status: task_file & TASK_STATUS_MASK }
+        }
     }
 }
 
@@ -129,32 +161,40 @@ impl<R: Registers> RequestTarget for Port<R> {
     }
 
     fn start(&mut self, slot: usize, command: &Command) {
-        command.write_header(&mut self.memory, LIST_OFFSET);
         self.active = Some(Active { slot, command: *command });
+        self.acknowledge();
+        if self.was_link_down {
+            // Data for one drive must not go to another. The next poll reports it.
+            return;
+        }
+        command.write_header(&mut self.memory, LIST_OFFSET);
         dma::before_handing_over();
         self.write(COMMAND_ISSUE, FIRST_PLACE);
     }
 
     fn poll(&mut self) -> Option<Event> {
-        let events = self.acknowledge();
+        let mut events = self.acknowledge();
         if events == GONE {
             return None;
         }
-        let issued = self.read(COMMAND_ISSUE);
-        let Active { slot, command } = self.active.as_ref()?;
-        let slot = *slot;
-        // The error bit in the task file can still be that of the last command, but an event is new.
-        if events & INTERRUPT_ERRORS != 0 {
-            let status = self.failure_status(events);
-            self.active = None;
-            return Some(Event::Stopped { slot, status });
+        let has_ended = self.read(COMMAND_ISSUE) & FIRST_PLACE == 0;
+        if has_ended {
+            // What went wrong before the command ended is reported by now.
+            events |= self.acknowledge();
         }
-        if issued & FIRST_PLACE != 0 {
+        if self.was_link_down {
+            return Some(Event::Reconnected);
+        }
+        let has_failed = events & INTERRUPT_ERRORS != 0;
+        if !has_ended && !has_failed {
             return None;
+        }
+        let Active { slot, command } = self.active.take()?;
+        if has_failed {
+            return Some(self.failure(slot, events));
         }
         dma::after_taking_back();
         let is_complete = command.is_complete(&self.memory, LIST_OFFSET);
-        self.active = None;
         let result = if is_complete { Ok(()) } else { Err(STATUS_SHORT_TRANSFER) };
         Some(Event::Finished { slot, result })
     }
@@ -202,20 +242,48 @@ mod tests {
 
     #[test]
     fn errors_stop_the_port() {
-        let interface_error = 1 << 27;
-        for (events, task_file, status) in [
-            (1 << 30, 0x4051, 0x4051),
-            (interface_error, 0x50, interface_error),
-            (interface_error, 0x80, interface_error),
+        let (drive_error, interface_error) = (1 << 30, 1 << 27);
+        let stopped = |status| Event::Stopped { slot: SLOT, status };
+        let disturbed = |status| Event::Disturbed { slot: SLOT, status };
+        for (events, task_file, expected) in [
+            (drive_error, 0x4051, stopped(0x4051)),
+            (drive_error, 0x8451, disturbed(0x8451)),
+            (interface_error, 0x50, disturbed(interface_error)),
+            (interface_error, 0x80, disturbed(interface_error)),
+            (interface_error, 0x4051, disturbed(interface_error)),
         ] {
             let mut port = busy_port();
             port.write(INTERRUPT_STATUS, events);
             port.write(TASK_FILE, task_file);
             // Also if the adapter has cleared the bit.
             port.write(COMMAND_ISSUE, 0);
-            assert_eq!(port.poll(), Some(Event::Stopped { slot: SLOT, status }));
+            assert_eq!(port.poll(), Some(expected));
             assert!(!port.abandon_command());
         }
+    }
+
+    #[test]
+    fn a_port_goes_on_without_a_reset_only_with_the_same_idle_drive() {
+        let idle_port = || {
+            let mut port = busy_port();
+            port.abandon_command();
+            port.write(LINK_STATUS, 0x123);
+            port
+        };
+        assert!(idle_port().is_ready_for_command());
+        for (register, value) in [
+            (INTERRUPT_STATUS, 1 << 6),
+            (INTERRUPT_STATUS, 1 << 22),
+            (LINK_STATUS, 0),
+            (TASK_FILE, 0x80),
+        ] {
+            let mut port = idle_port();
+            port.write(register, value);
+            assert!(!port.is_ready_for_command(), "{value:#x} in {register:#x}");
+        }
+        let mut port = busy_port();
+        port.write(LINK_STATUS, 0x123);
+        assert!(!port.is_ready_for_command());
     }
 
     #[test]
@@ -223,6 +291,40 @@ mod tests {
         let mut port = busy_port();
         port.write(TASK_FILE, 0x0441);
         assert_eq!(port.poll(), None);
+    }
+
+    #[test]
+    fn a_drive_that_was_connected_meanwhile_does_not_confirm_a_write() {
+        let connected_and_ready_changed = 1 << 6 | 1 << 22;
+        let mut port = busy_port();
+        port.write(INTERRUPT_STATUS, connected_and_ready_changed);
+        port.memory.write(LIST_OFFSET + 4, 1024_u32);
+        port.write(COMMAND_ISSUE, 0);
+        let event = port.poll();
+        assert!(!matches!(event, Some(Event::Finished { result: Ok(()), .. })), "{event:?}");
+    }
+
+    #[test]
+    fn a_drive_that_was_connected_while_the_port_was_idle_gets_no_write() {
+        let mut port = busy_port();
+        port.memory.write(LIST_OFFSET + 4, 1024_u32);
+        port.write(COMMAND_ISSUE, 0);
+        assert_eq!(port.poll(), Some(Event::Finished { slot: SLOT, result: Ok(()) }));
+
+        port.write(INTERRUPT_STATUS, 1 << 6 | 1 << 22);
+        let while_idle = port.poll();
+        // The registers of the fake keep what is written, where the adapter would clear it.
+        port.write(INTERRUPT_STATUS, 0);
+        let mut table = DmaBuffer::allocate(PAGE_SIZE, AddressWidth::Bits64).unwrap();
+        let command = Command::build(&mut table, 0, &AtaCommand::transfer(true, 0, 2), 0, 1024);
+        port.start(SLOT, &command);
+        port.memory.write(LIST_OFFSET + 4, 1024_u32);
+        port.write(COMMAND_ISSUE, 0);
+        let event = port.poll();
+        assert!(
+            while_idle.is_some() || !matches!(event, Some(Event::Finished { result: Ok(()), .. })),
+            "the change gave {while_idle:?} and the write {event:?}"
+        );
     }
 
     #[test]
@@ -235,7 +337,7 @@ mod tests {
 
     #[test]
     fn events_are_acknowledged_for_the_port_alone() {
-        let port = busy_port();
+        let mut port = busy_port();
         port.write(INTERRUPT_STATUS, 0b101);
         assert_eq!(port.acknowledge(), 0b101);
         assert_eq!(port.registers.read_u32(PENDING_PORTS), 1 << PORT);

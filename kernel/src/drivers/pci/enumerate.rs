@@ -44,8 +44,8 @@ impl fmt::Display for FunctionInfo {
     }
 }
 
-/// Follows the bridges from the first bus of a segment. The firmware has numbered the buses. A bridge
-/// that leads to a bus that was visited already, or outside the segment, is a dead end.
+/// Searches all buses of a segment, because a machine can have several that no bridge leads to. The
+/// firmware has numbered the buses. The devices behind a bridge come right after those beside it.
 pub fn find_functions(
     space: &dyn ConfigSpace,
     segment: u16,
@@ -53,8 +53,26 @@ pub fn find_functions(
 ) -> Vec<FunctionInfo> {
     let mut functions = Vec::new();
     let mut is_found = [false; BUS_COUNT];
-    let mut pending = vec![*buses.start()];
-    is_found[usize::from(*buses.start())] = true;
+    for root in buses.clone() {
+        if !is_found[usize::from(root)] {
+            is_found[usize::from(root)] = true;
+            follow_bridges(space, segment, buses, root, &mut is_found, &mut functions);
+        }
+    }
+    functions
+}
+
+/// Adds the functions on a bus and behind its bridges. A bridge that leads to a bus that was visited
+/// already, or outside the segment, is a dead end.
+fn follow_bridges(
+    space: &dyn ConfigSpace,
+    segment: u16,
+    buses: &RangeInclusive<u8>,
+    root: u8,
+    is_found: &mut [bool; BUS_COUNT],
+    functions: &mut Vec<FunctionInfo>,
+) {
+    let mut pending = vec![root];
     while let Some(bus) = pending.pop() {
         if !space.open_bus(segment, bus) {
             continue;
@@ -73,7 +91,6 @@ pub fn find_functions(
             }
         }
     }
-    functions
 }
 
 fn find_device_functions(
@@ -144,6 +161,16 @@ mod tests {
         assert_eq!((disk.vendor, disk.device), (3, 4));
         assert_eq!(disk.class, Class { base: 1, sub: 8, interface: 2 });
         assert_eq!(disk.to_string(), "0000:04:00.0 0003:0004 class 010802");
+    }
+
+    #[test]
+    fn buses_that_no_bridge_leads_to_are_searched_once() {
+        let space = FakeConfigSpace::default();
+        space.add(at(0, 0, 0), FakeFunction::new(1, 2, [6, 0, 0], 0));
+        space.add(at(0x80, 1, 0), bridge(0x81));
+        space.add(at(0x81, 0, 0), FakeFunction::new(3, 4, DISK, 0));
+        let expected = [at(0, 0, 0), at(0x80, 1, 0), at(0x81, 0, 0)];
+        assert_eq!(addresses(&space, 0..=255), expected);
     }
 
     #[test]

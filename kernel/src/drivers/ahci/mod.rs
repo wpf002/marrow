@@ -21,7 +21,9 @@ pub fn matches(function: &FunctionInfo) -> bool {
 
 #[cfg(target_os = "none")]
 mod kernel_driver {
-    use super::bring_up::{DETECTION_TIME_LIMIT, DrivePort, reset_adapter};
+    use super::bring_up::{
+        DETECTION_TIME_LIMIT, DRIVE_TIME_LIMIT, DrivePort, IDENTIFY_TIME_LIMIT, reset_adapter,
+    };
     use super::command::{AtaCommand, Command};
     use super::identify::DriveIdentity;
     use super::port::{MEMORY_SIZE, Port};
@@ -37,32 +39,40 @@ mod kernel_driver {
     use crate::drivers::wait::wait_for;
     use crate::interrupts::InterruptLine;
     use crate::log::{self, Level};
+    use crate::time::{self, Instant};
     use crate::warning;
     use alloc::format;
     use alloc::string::String;
     use alloc::sync::Arc;
     use alloc::vec::Vec;
     use core::sync::atomic::{AtomicU32, Ordering};
+    use core::time::Duration;
 
     const REGISTERS_BAR: u8 = 5;
     /// The drive works on one command at a time. The others are prepared meanwhile.
     const SLOT_COUNT: usize = 4;
     static DISK_COUNT: AtomicU32 = AtomicU32::new(0);
 
-    struct Interrupts {
+    /// For a drive whose turn comes after the common time has passed.
+    const LEAST_IDENTIFY_TIME: Duration = Duration::from_secs(2);
+
+    /// What all ports of an adapter share.
+    struct Adapter {
         line: &'static InterruptLine,
-        kind: InterruptKind,
+        interrupts: InterruptKind,
+        width: AddressWidth,
+        /// When the drives began to start up.
+        start: Instant,
+    }
+
+    impl Adapter {
+        /// All drives start up at the same time, so they share one time limit.
+        fn remaining(&self, time_limit: Duration) -> Duration {
+            time_limit.saturating_sub(time::now().duration_since(self.start))
+        }
     }
 
     pub fn attach(device: PciDevice) -> Result<(), DriverError> {
-        let result = attach_adapter(&device);
-        if result.is_err() {
-            device.stop_dma();
-        }
-        result
-    }
-
-    fn attach_adapter(device: &PciDevice) -> Result<(), DriverError> {
         let line = InterruptLine::allocate().ok_or(DriverError::NoInterruptLine)?;
         device.enable_registers();
         // SAFETY: this module gives the adapter only addresses in buffers that are released, if at
@@ -74,15 +84,16 @@ mod kernel_driver {
         reset_adapter(&registers)?;
         // SAFETY: the adapter has just been reset.
         unsafe { device.enable_dma() };
-        let kind = device.enable_interrupts(line)?;
+        let interrupts = device.enable_interrupts(line)?;
         let has_64_bits = registers.read_u32(CAPABILITIES) & CAPABILITY_64_BIT_ADDRESSES != 0;
         let width = if has_64_bits { AddressWidth::Bits64 } else { AddressWidth::Bits32 };
         let ports = prepare_ports(&registers, width)?;
         registers.write_u32(GLOBAL_CONTROL, CONTROL_AHCI | CONTROL_INTERRUPTS);
+        let adapter = Adapter { line, interrupts, width, start: time::now() };
         detect_drives(&ports);
         for port in ports {
             let name = format!("SATA port {}", port.number());
-            if let Err(error) = attach_drive(port, &name, width, &Interrupts { line, kind }) {
+            if let Err(error) = attach_drive(port, &name, &adapter) {
                 warning!("{name}: {error}");
             }
         }
@@ -118,16 +129,15 @@ mod kernel_driver {
     }
 
     fn attach_drive(
-        port: Port<MappedRegisters>,
+        mut port: Port<MappedRegisters>,
         name: &str,
-        width: AddressWidth,
-        interrupts: &Interrupts,
+        adapter: &Adapter,
     ) -> Result<(), DriverError> {
         if port.link() == Link::Empty {
             release(port);
             return Ok(());
         }
-        let kind = match port.wait_for_drive() {
+        let kind = match port.wait_for_drive(adapter.remaining(DRIVE_TIME_LIMIT)) {
             Ok(kind) => kind,
             Err(error) => {
                 release(port);
@@ -143,20 +153,21 @@ mod kernel_driver {
             release(port);
             return Ok(());
         }
-        attach_disk(port, name, width, interrupts)
+        attach_disk(port, name, adapter)
     }
 
     fn attach_disk(
         mut port: Port<MappedRegisters>,
         name: &str,
-        width: AddressWidth,
-        interrupts: &Interrupts,
+        adapter: &Adapter,
     ) -> Result<(), DriverError> {
-        let Interrupts { line, kind } = *interrupts;
+        let Adapter { line, interrupts, width, .. } = *adapter;
+        let time_limit =
+            adapter.remaining(DRIVE_TIME_LIMIT + IDENTIFY_TIME_LIMIT).max(LEAST_IDENTIFY_TIME);
         let count_before = line.count();
         port.start_commands();
-        let prepared = port.identify().and_then(|identity| {
-            check_interrupts(name, kind, line, count_before);
+        let prepared = port.identify(time_limit).and_then(|identity| {
+            check_interrupts(name, interrupts, line, count_before);
             Ok((identity, allocate_slots(SLOT_COUNT, width)?))
         });
         let (identity, slots) = match prepared {

@@ -89,7 +89,14 @@ mod kernel_driver {
         }
         let mut namespaces = Vec::new();
         for id in controller.namespaces(identity.namespace_count, MOST_NAMESPACES)? {
-            match controller.namespace(id)? {
+            let namespace = match controller.namespace(id) {
+                Err(DriverError::Failed(reason)) => {
+                    warning!("{name}n{id} is not used: failed: {reason}");
+                    continue;
+                }
+                answer => answer?,
+            };
+            match namespace {
                 Ok(namespace) => namespaces.push((id, namespace)),
                 Err(NamespaceError::Inactive) => {}
                 Err(NamespaceError::Unusable(reason)) => {

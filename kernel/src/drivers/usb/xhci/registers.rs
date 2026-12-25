@@ -32,8 +32,8 @@ pub const STATUS_INTERNAL_ERROR: u32 = 1 << 12;
 pub const PAGE_SIZES: u64 = 0x08;
 pub const PAGE_SIZE_4K: u32 = 1 << 0;
 pub const COMMAND_RING: u64 = 0x18;
-pub const COMMAND_RING_ABORT: u32 = 1 << 2;
-pub const COMMAND_RING_RUNNING: u32 = 1 << 3;
+const COMMAND_RING_ABORT: u64 = 1 << 2;
+const COMMAND_RING_RUNNING: u32 = 1 << 3;
 pub const DEVICE_CONTEXTS: u64 = 0x30;
 pub const CONFIGURE: u64 = 0x38;
 
@@ -55,6 +55,19 @@ const INTERRUPTER_SIZE: u64 = 0x20;
 const DOORBELL_SIZE: u64 = 4;
 /// More devices than ports on any laptop. Limits the memory for a controller that claims more.
 const MOST_SLOTS: u8 = 64;
+
+/// Makes the controller give up the command under way, and then stop the ring. `next` is the position
+/// of the next command. The controller ignores it while the ring runs, but takes it if the ring stops
+/// between the two halves of this write.
+pub fn abort_command(registers: &dyn Registers, layout: &Layout, next: u64) {
+    if is_command_ring_running(registers, layout) {
+        registers.write_u64(layout.operational(COMMAND_RING), next | COMMAND_RING_ABORT);
+    }
+}
+
+pub fn is_command_ring_running(registers: &dyn Registers, layout: &Layout) -> bool {
+    registers.read_u32(layout.operational(COMMAND_RING)) & COMMAND_RING_RUNNING != 0
+}
 
 /// What the capability registers say. All offsets are inside the registers.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -359,6 +372,20 @@ mod tests {
         assert_eq!((layout.context_size, layout.address_width), (64, AddressWidth::Bits32));
         assert_eq!((layout.operational(4), layout.port(8)), (0x44, 0x4b0));
         assert_eq!((layout.interrupter(8), layout.doorbell(1)), (0x1028, 0x2004));
+    }
+
+    #[test]
+    fn only_a_running_command_ring_is_aborted_and_never_loses_its_place() {
+        const NEXT: u64 = 0x12_3456_7041;
+        let registers = controller();
+        let layout = Layout::read(&registers).unwrap();
+        let ring = layout.operational(COMMAND_RING);
+        abort_command(&registers, &layout, NEXT);
+        assert_eq!(registers.read_u64(ring), 0);
+        registers.write_u32(ring, COMMAND_RING_RUNNING);
+        assert!(is_command_ring_running(&registers, &layout));
+        abort_command(&registers, &layout, NEXT);
+        assert_eq!(registers.read_u64(ring), 0x12_3456_7045);
     }
 
     #[test]

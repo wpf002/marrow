@@ -3,9 +3,11 @@
 use super::queue::{DiskHardware, FLUSH_TIME_LIMIT, RequestQueue, TRANSFER_TIME_LIMIT};
 use super::requests::RequestTarget;
 use super::slot::{DATA_SIZE, Slot};
+use super::write_cache::{WriteCache, WritesLost};
 use crate::drivers::block::{BlockDevice, BlockDeviceInfo, BlockError};
 use crate::drivers::register_block_device;
 use crate::info;
+use crate::sync::SpinLock;
 use alloc::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,6 +35,7 @@ pub struct Disk<Hardware: DiskHardware, Commands> {
     info: BlockDeviceInfo,
     queue: Arc<RequestQueue<Hardware>>,
     commands: Commands,
+    cache: SpinLock<WriteCache>,
     /// In bytes, whole sectors.
     largest_transfer: usize,
 }
@@ -57,7 +60,8 @@ where
             info.model,
             (u128::from(info.sector_count) * sector_size as u128) >> 20
         );
-        register_block_device(Arc::new(Self { info, queue, commands, largest_transfer }));
+        let cache = SpinLock::new(WriteCache::default());
+        register_block_device(Arc::new(Self { info, queue, commands, cache, largest_transfer }));
     }
 
     /// The sectors at which the pieces of a request start.
@@ -96,6 +100,8 @@ where
             let pieces = data.chunks(self.largest_transfer);
             for (piece, start) in pieces.zip(self.piece_starts(first_sector)) {
                 slot.fill(piece);
+                let power_losses = self.queue.power_losses();
+                self.cache.lock().note_write(power_losses);
                 let command = self.commands.transfer(slot, Direction::Write, start, piece.len());
                 self.queue.run(slot, command, TRANSFER_TIME_LIMIT)?;
             }
@@ -104,9 +110,14 @@ where
     }
 
     fn flush(&self) -> Result<(), BlockError> {
-        self.queue.with_slot(|slot| match self.commands.flush(slot) {
-            Some(command) => self.queue.run(slot, command, FLUSH_TIME_LIMIT),
-            None => Ok(()),
+        self.queue.with_slot(|slot| {
+            let Some(command) = self.commands.flush(slot) else { return Ok(()) };
+            let power_losses = self.queue.power_losses();
+            let start = self.cache.lock().start_flush(power_losses);
+            self.queue.run(slot, command, FLUSH_TIME_LIMIT)?;
+            let power_losses = self.queue.power_losses();
+            let result = self.cache.lock().end_flush(start, power_losses);
+            result.map_err(|WritesLost| BlockError::WritesLost)
         })
     }
 }

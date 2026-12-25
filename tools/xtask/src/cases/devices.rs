@@ -8,8 +8,11 @@ pub const ALL: &[TestCase] = &[
     TestCase {
         rig: Some(|_| {
             Ok(Box::new(Devices(&[
+                // No bridge leads to the buses of this one.
                 "-device",
-                "pcie-root-port,id=bridge,bus=pcie.0,chassis=1",
+                "pxb-pcie,id=second,bus=pcie.0,bus_nr=128",
+                "-device",
+                "pcie-root-port,id=bridge,bus=second,chassis=1",
                 "-device",
                 "edu,bus=bridge",
             ])))

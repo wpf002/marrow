@@ -3,6 +3,7 @@
 
 pub mod requests;
 pub mod slot;
+pub mod write_cache;
 
 #[cfg(target_os = "none")]
 pub mod device;
