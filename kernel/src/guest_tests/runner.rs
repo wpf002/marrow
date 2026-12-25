@@ -1,7 +1,7 @@
 //! Selects and runs one test.
 
 use super::{
-    checks, drivers, faults, fw_cfg, input, interrupts, network, process, storage, threads,
+    checks, drivers, faults, files, fw_cfg, input, interrupts, network, process, storage, threads,
     threads_load, threads_waiting, time, user, user_access, user_images,
 };
 use crate::log::{self, Level};
@@ -69,6 +69,19 @@ const TESTS: &[GuestTest] = &[
     GuestTest { name: "overlapping-faults", body: Body::Check(process::overlapping_faults) },
     GuestTest { name: "shared-kernel-half", body: Body::Check(process::shared_kernel_half) },
     GuestTest { name: "kernel-entry", body: Body::Check(process::kernel_entry) },
+    GuestTest { name: "files-write", body: Body::Check(files::write) },
+    GuestTest { name: "files-check", body: Body::Check(files::check) },
+    GuestTest { name: "files-rounds", body: Body::Check(files::write_rounds) },
+    GuestTest { name: "files-rounds-check", body: Body::Check(files::check_rounds) },
+    GuestTest { name: "files-calls", body: Body::Check(files::calls) },
+    GuestTest { name: "files-full", body: Body::Check(files::fill) },
+    GuestTest { name: "files-errors", body: Body::Check(files::errors) },
+    GuestTest { name: "files-read-only", body: Body::Check(files::read_only) },
+    GuestTest { name: "files-silence", body: Body::Check(files::silence) },
+    GuestTest { name: "files-damage", body: Body::Check(files::damage) },
+    GuestTest { name: "files-load", body: Body::Check(files::load) },
+    GuestTest { name: "files-fuzz", body: Body::Check(files::random_calls) },
+    GuestTest { name: "files-leaks", body: Body::Check(files::leaks) },
     GuestTest { name: "pci", body: Body::Check(drivers::pci) },
     GuestTest { name: "storage-write", body: Body::Check(storage::write_disks) },
     GuestTest { name: "storage-check", body: Body::Check(storage::check_disks) },

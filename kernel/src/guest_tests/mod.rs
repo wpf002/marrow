@@ -9,6 +9,8 @@ mod drivers;
 #[cfg(target_os = "none")]
 mod faults;
 #[cfg(target_os = "none")]
+mod files;
+#[cfg(target_os = "none")]
 mod input;
 #[cfg(target_os = "none")]
 mod interrupts;
