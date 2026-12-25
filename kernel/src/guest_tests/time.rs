@@ -18,9 +18,9 @@ fn measure_rate() -> Result<(), &'static str> {
     const CLOCK_TOLERANCE_PER_MILLE: u64 = 3;
     /// Merged ticks may be made up for, but a timer at twice the speed must fail.
     const MOST_TICK_PERCENT: u64 = 150;
-    const SHORT_WINDOWS: u32 = 40;
-    /// Of the 25 ticks in a short window, one can fall outside and two may merge.
-    const LEAST_TICK_PERCENT: u64 = 85;
+    const SHORT_WINDOWS: u32 = 30;
+    /// Of the 50 ticks in a short window, 5 may be missing.
+    const LEAST_TICK_PERCENT: u64 = 90;
 
     let has_right_speed = |window: &Window| {
         let tolerance = window.expected_clock * CLOCK_TOLERANCE_PER_MILLE / 1000;
@@ -35,7 +35,7 @@ fn measure_rate() -> Result<(), &'static str> {
     }
     let has_most_ticks =
         |window: &Window| window.ticks * 100 >= window.expected_ticks * LEAST_TICK_PERCENT;
-    find_window(SHORT_WINDOWS, SECOND / 4, has_most_ticks)?.ok_or("too few ticks")?;
+    find_window(SHORT_WINDOWS, SECOND / 2, has_most_ticks)?.ok_or("too few ticks")?;
     Ok(())
 }
 
