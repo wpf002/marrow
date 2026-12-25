@@ -4,7 +4,7 @@ use super::drivers::is_low_memory_used_up;
 use super::load::Load;
 use crate::drivers::frame_queue;
 use crate::drivers::network::{LARGEST_FRAME, LinkState, NetworkDevice, SendError};
-use crate::drivers::network_devices;
+use crate::drivers::registry::network_devices;
 use crate::error;
 use crate::log::{self, Level};
 use crate::task;

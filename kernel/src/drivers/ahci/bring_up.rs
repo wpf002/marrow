@@ -3,9 +3,9 @@
 use super::identify::{DriveIdentity, IdentityError};
 use super::port::{IDENTITY_OFFSET, Port, STATUS_SHORT_TRANSFER};
 use super::registers::*;
-use crate::drivers::DriverError;
 use crate::drivers::disk::queue::DiskHardware;
 use crate::drivers::disk::requests::{Event, Recovery, RequestTarget};
+use crate::drivers::error::DriverError;
 use crate::drivers::registers::{MappedRegisters, Registers};
 use crate::drivers::wait::{delay, wait_for};
 use crate::time;

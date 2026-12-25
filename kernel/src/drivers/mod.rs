@@ -23,6 +23,12 @@ pub mod usb;
 pub mod virtio_net;
 
 #[cfg(target_os = "none")]
+pub mod error;
+#[cfg(target_os = "none")]
+pub mod legacy_interrupts;
+#[cfg(target_os = "none")]
+pub mod registry;
+#[cfg(target_os = "none")]
 pub mod wait;
 
 #[cfg(target_os = "none")]
@@ -30,32 +36,26 @@ pub use kernel_drivers::*;
 
 #[cfg(target_os = "none")]
 mod kernel_drivers {
-    use super::block::BlockDevice;
-    use super::dma::OutOfDmaMemory;
     use super::e1000e;
-    use super::network::NetworkDevice;
+    use super::error::DriverError;
+    use super::legacy_interrupts::attach_io_apics;
     use super::pci::config::MappedConfigSpace;
     use super::pci::enumerate::find_functions;
-    use super::pci::{FunctionInfo, PciDevice, PciError};
+    use super::pci::{FunctionInfo, PciDevice};
     use super::ps2;
     use super::usb::xhci;
     use super::virtio_net;
     use super::{ahci, nvme};
-    use crate::acpi_tables::{DeviceHardware, IoApicLocation, TableReader, find_device_hardware};
-    use crate::arch::apic;
-    use crate::arch::io_apic::{self, IoApic, NoSuchInput, Polarity};
-    use crate::interrupts::InterruptLine;
+    use crate::acpi_tables::{DeviceHardware, TableReader, find_device_hardware};
     use crate::log::{self, Level};
-    use crate::memory::{self, MemoryError};
+    #[cfg(feature = "guest-tests")]
     use crate::sync::SpinLock;
-    use crate::task::SpawnError;
     use crate::{info, warning};
     use alloc::sync::Arc;
+    #[cfg(feature = "guest-tests")]
     use alloc::vec::Vec;
     use bootinfo::MemoryRegion;
     use bootinfo::layout::DIRECT_MAP_BASE;
-    use core::fmt;
-    use core::ptr::with_exposed_provenance_mut;
 
     /// A driver for PCI functions of one kind.
     struct PciDriver {
@@ -77,61 +77,8 @@ mod kernel_drivers {
         },
     ];
 
-    static BLOCK_DEVICES: SpinLock<Vec<Arc<dyn BlockDevice>>> = SpinLock::new(Vec::new());
-    static NETWORK_DEVICES: SpinLock<Vec<Arc<dyn NetworkDevice>>> = SpinLock::new(Vec::new());
-    static IO_APICS: SpinLock<Vec<IoApic<MappedIoApic>>> = SpinLock::new(Vec::new());
     #[cfg(feature = "guest-tests")]
     static DEVICES_WITHOUT_DRIVER: SpinLock<Vec<PciDevice>> = SpinLock::new(Vec::new());
-
-    /// Why a device can't be used.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub enum DriverError {
-        Pci(PciError),
-        /// The device didn't get to what the text names in time.
-        TimedOut(&'static str),
-        /// The device lacks something, or has something that the driver can't handle.
-        Unsupported(&'static str),
-        /// The device said something that can't be right.
-        Invalid(&'static str),
-        /// The device refused or failed a command.
-        Failed(&'static str),
-        DmaMemory(OutOfDmaMemory),
-        Thread(SpawnError),
-        NoInterruptLine,
-    }
-
-    impl fmt::Display for DriverError {
-        fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-            match self {
-                Self::Pci(error) => write!(formatter, "{error}"),
-                Self::TimedOut(what) => write!(formatter, "timed out: {what}"),
-                Self::Unsupported(what) => write!(formatter, "not supported: {what}"),
-                Self::Invalid(what) => write!(formatter, "invalid: {what}"),
-                Self::Failed(what) => write!(formatter, "failed: {what}"),
-                Self::DmaMemory(error) => write!(formatter, "{error}"),
-                Self::Thread(error) => write!(formatter, "{error}"),
-                Self::NoInterruptLine => formatter.write_str("no interrupt vector is left"),
-            }
-        }
-    }
-
-    impl From<PciError> for DriverError {
-        fn from(error: PciError) -> Self {
-            Self::Pci(error)
-        }
-    }
-
-    impl From<OutOfDmaMemory> for DriverError {
-        fn from(error: OutOfDmaMemory) -> Self {
-            Self::DmaMemory(error)
-        }
-    }
-
-    impl From<SpawnError> for DriverError {
-        fn from(error: SpawnError) -> Self {
-            Self::Thread(error)
-        }
-    }
 
     /// Starts a driver for every device that has one. Must be called by a thread that holds no lock.
     ///
@@ -153,52 +100,6 @@ mod kernel_drivers {
         attach_pci_devices(hardware);
         // Comes after the USB controllers, whose firmware may have played a PS/2 keyboard until then.
         ps2::init(keyboard_interrupt);
-    }
-
-    fn attach_io_apics(locations: &[IoApicLocation]) {
-        for location in locations {
-            match map_io_apic(location) {
-                Ok(io_apic) => IO_APICS.lock().push(io_apic),
-                Err(error) => warning!("I/O APIC at {:#x}: {error}", location.address),
-            }
-        }
-    }
-
-    fn map_io_apic(location: &IoApicLocation) -> Result<IoApic<MappedIoApic>, MemoryError> {
-        let registers = memory::map_device(location.address, io_apic::REGISTERS_SIZE)?;
-        Ok(IoApic::new(MappedIoApic(registers), location.first_input))
-    }
-
-    struct MappedIoApic(u64);
-
-    impl io_apic::Registers for MappedIoApic {
-        fn read(&self, offset: usize) -> u32 {
-            let register = with_exposed_provenance_mut::<u32>(self.0 as usize + offset);
-            // SAFETY: `map_io_apic` mapped the registers, and `IoApic` uses only the two offsets that
-            // exist.
-            unsafe { register.read_volatile() }
-        }
-
-        fn write(&self, offset: usize, value: u32) {
-            let register = with_exposed_provenance_mut::<u32>(self.0 as usize + offset);
-            // SAFETY: as for `read`. An I/O APIC doesn't access memory.
-            unsafe { register.write_volatile(value) }
-        }
-    }
-
-    /// Makes the edges of a legacy interrupt arrive at `line`.
-    pub fn route_legacy_interrupt(
-        input: u32,
-        polarity: Polarity,
-        line: &InterruptLine,
-    ) -> Result<(), NoSuchInput> {
-        let destination = apic::current().ok_or(NoSuchInput(input))?.id();
-        let io_apics = IO_APICS.lock();
-        io_apics
-            .iter()
-            .any(|io_apic| io_apic.route_edge(input, polarity, line.vector(), destination))
-            .then_some(())
-            .ok_or(NoSuchInput(input))
     }
 
     fn attach_pci_devices(hardware: DeviceHardware) {
@@ -245,23 +146,5 @@ mod kernel_drivers {
             |entry: &PciDevice| (entry.info().vendor, entry.info().device) == (vendor, device);
         let index = devices.iter().position(is_wanted)?;
         Some(devices.swap_remove(index))
-    }
-
-    pub fn register_block_device(device: Arc<dyn BlockDevice>) {
-        BLOCK_DEVICES.lock().push(device);
-    }
-
-    /// All disks, in the order in which they were found.
-    pub fn block_devices() -> Vec<Arc<dyn BlockDevice>> {
-        BLOCK_DEVICES.lock().clone()
-    }
-
-    pub fn register_network_device(device: Arc<dyn NetworkDevice>) {
-        NETWORK_DEVICES.lock().push(device);
-    }
-
-    /// All network cards, in the order in which they were found.
-    pub fn network_devices() -> Vec<Arc<dyn NetworkDevice>> {
-        NETWORK_DEVICES.lock().clone()
     }
 }

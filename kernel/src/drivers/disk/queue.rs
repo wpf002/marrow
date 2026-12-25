@@ -4,8 +4,8 @@ use super::requests::{
     Fault, MOST_SLOTS, Outcome, Recovery, RequestTable, RequestTarget, Submission,
 };
 use super::slot::Slot;
-use crate::drivers::DriverError;
 use crate::drivers::block::BlockError;
+use crate::drivers::error::DriverError;
 use crate::drivers::pci::InterruptKind;
 use crate::drivers::wait::wait_for;
 use crate::interrupts::InterruptLine;

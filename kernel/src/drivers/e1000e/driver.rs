@@ -1,4 +1,5 @@
 use super::rings::{Arrival, RING_SIZE, ReceiveRing, TransmitRing};
+use crate::drivers::error::DriverError;
 use crate::drivers::frame_queue::ReceivedFrames;
 use crate::drivers::network::{
     LARGEST_FRAME, LinkState, MacAddress, NetworkCounters, NetworkDevice, SendError,
@@ -7,8 +8,8 @@ use crate::drivers::network::{
 use crate::drivers::pci::capability::PCI_EXPRESS;
 use crate::drivers::pci::{InterruptKind, PciDevice};
 use crate::drivers::registers::{MappedRegisters, Registers};
+use crate::drivers::registry::register_network_device;
 use crate::drivers::wait::wait_for;
-use crate::drivers::{DriverError, register_network_device};
 use crate::interrupts::InterruptLine;
 use crate::log::{self, Level};
 use crate::sync::ThreadLock;

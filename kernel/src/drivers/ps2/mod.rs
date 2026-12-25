@@ -11,9 +11,10 @@ mod driver {
     use super::controller::{Controller, Ports};
     use super::scan_codes::{Decoder, Input};
     use crate::acpi_tables::LegacyInterrupt;
+    use crate::drivers::error::DriverError;
     use crate::drivers::input::Keyboard;
+    use crate::drivers::legacy_interrupts::route_legacy_interrupt;
     use crate::drivers::wait::wait_for;
-    use crate::drivers::{DriverError, route_legacy_interrupt};
     use crate::interrupts::InterruptLine;
     use crate::log::{self, Level};
     use crate::{arch, info, task, warning};

@@ -3,8 +3,8 @@
 use super::controller::Controller;
 use super::registers::{self, Layout};
 use super::rings::{EventRing, ProducerRing};
-use crate::drivers::DriverError;
 use crate::drivers::dma::{DmaBuffer, OutOfDmaMemory, PAGE_SIZE};
+use crate::drivers::error::DriverError;
 use crate::drivers::pci::{FunctionInfo, PciDevice};
 use crate::drivers::registers::{MappedRegisters, Registers};
 use crate::drivers::wait::wait_for;

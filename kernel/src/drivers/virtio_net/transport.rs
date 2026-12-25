@@ -2,7 +2,7 @@
 
 use super::layout::{CAPABILITY_WORDS, Location, Structure};
 use super::queue::Queue;
-use crate::drivers::DriverError;
+use crate::drivers::error::DriverError;
 use crate::drivers::pci::PciDevice;
 use crate::drivers::pci::capability::VENDOR_SPECIFIC;
 use crate::drivers::registers::{MappedRegisters, Registers};

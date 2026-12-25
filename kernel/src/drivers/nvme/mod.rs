@@ -23,12 +23,12 @@ mod kernel_driver {
     use super::command::Command;
     use super::controller::Controller;
     use super::identify::{ControllerIdentity, Namespace, NamespaceError};
-    use crate::drivers::DriverError;
     use crate::drivers::block::BlockDeviceInfo;
     use crate::drivers::disk::device::{CommandSet, Direction, Disk};
     use crate::drivers::disk::queue::{RequestQueue, check_interrupts};
     use crate::drivers::disk::slot::{Slot, allocate_slots};
     use crate::drivers::dma::AddressWidth;
+    use crate::drivers::error::DriverError;
     use crate::drivers::pci::PciDevice;
     use crate::interrupts::InterruptLine;
     use crate::warning;

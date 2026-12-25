@@ -5,7 +5,7 @@ use super::requests::RequestTarget;
 use super::slot::{DATA_SIZE, Slot};
 use super::write_cache::{WriteCache, WritesLost};
 use crate::drivers::block::{BlockDevice, BlockDeviceInfo, BlockError};
-use crate::drivers::register_block_device;
+use crate::drivers::registry::register_block_device;
 use crate::info;
 use crate::sync::SpinLock;
 use alloc::sync::Arc;

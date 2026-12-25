@@ -29,12 +29,12 @@ mod kernel_driver {
     use super::identify::DriveIdentity;
     use super::port::{MEMORY_SIZE, Port};
     use super::registers::*;
-    use crate::drivers::DriverError;
     use crate::drivers::block::BlockDeviceInfo;
     use crate::drivers::disk::device::{CommandSet, Direction, Disk};
     use crate::drivers::disk::queue::{RequestQueue, check_interrupts};
     use crate::drivers::disk::slot::{DATA_SIZE, Slot, allocate_slots};
     use crate::drivers::dma::{AddressWidth, DmaBuffer};
+    use crate::drivers::error::DriverError;
     use crate::drivers::pci::{InterruptKind, PciDevice};
     use crate::drivers::registers::{MappedRegisters, Registers};
     use crate::drivers::wait::wait_for;

@@ -1,13 +1,14 @@
 use super::layout::{FEATURE_LINK_STATUS, choose_features};
 use super::queue::{BUFFER_SIZE, BrokenQueue, Queue};
 use super::transport::{Doorbell, Transport};
+use crate::drivers::error::DriverError;
 use crate::drivers::frame_queue::ReceivedFrames;
 use crate::drivers::network::{
     LARGEST_FRAME, LinkState, MacAddress, NetworkCounters, NetworkDevice, SMALLEST_FRAME_ON_WIRE,
     SendError, check_frame_length, next_name,
 };
 use crate::drivers::pci::{InterruptKind, PciDevice};
-use crate::drivers::{DriverError, register_network_device};
+use crate::drivers::registry::register_network_device;
 use crate::interrupts::InterruptLine;
 use crate::log::{self, Level};
 use crate::sync::ThreadLock;
