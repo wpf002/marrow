@@ -9,7 +9,13 @@ mod drivers;
 #[cfg(target_os = "none")]
 mod faults;
 #[cfg(target_os = "none")]
+mod input;
+#[cfg(target_os = "none")]
 mod interrupts;
+#[cfg(target_os = "none")]
+mod load;
+#[cfg(target_os = "none")]
+mod network;
 #[cfg(target_os = "none")]
 mod process;
 #[cfg(target_os = "none")]

@@ -16,7 +16,7 @@ use usertests::{entry, exiter, family, fuzz, limits, registers, spinner, storm};
 
 const SUCCESS: ExitStatus = ExitStatus::Exited(0);
 pub const INVALID_OPCODE: ExitStatus = ExitStatus::Killed { vector: 6 };
-const DEBUG: ExitStatus = ExitStatus::Killed { vector: 1 };
+pub const DEBUG: ExitStatus = ExitStatus::Killed { vector: 1 };
 
 /// What programs use up while they run.
 #[derive(Debug, PartialEq, Eq)]

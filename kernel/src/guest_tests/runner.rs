@@ -1,8 +1,8 @@
 //! Selects and runs one test.
 
 use super::{
-    checks, drivers, faults, fw_cfg, interrupts, process, storage, threads, threads_load,
-    threads_waiting, time, user, user_access, user_images,
+    checks, drivers, faults, fw_cfg, input, interrupts, network, process, storage, threads,
+    threads_load, threads_waiting, time, user, user_access, user_images,
 };
 use crate::log::{self, Level};
 use crate::{arch, error, info};
@@ -77,6 +77,10 @@ const TESTS: &[GuestTest] = &[
     GuestTest { name: "storage-load", body: Body::Check(storage::load) },
     GuestTest { name: "storage-errors", body: Body::Check(storage::errors) },
     GuestTest { name: "storage-silence", body: Body::Check(storage::silence) },
+    GuestTest { name: "keys", body: Body::Check(input::keys) },
+    GuestTest { name: "keys-under-load", body: Body::Check(input::keys_under_load) },
+    GuestTest { name: "network", body: Body::Check(network::network) },
+    GuestTest { name: "network-under-load", body: Body::Check(network::network_under_load) },
 ];
 
 /// True if the boot must act as if the firmware had no ACPI tables.

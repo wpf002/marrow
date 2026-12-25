@@ -11,10 +11,16 @@ pub mod ahci;
 pub mod block;
 pub mod disk;
 pub mod dma;
+pub mod e1000e;
+pub mod frame_queue;
+pub mod input;
 pub mod network;
 pub mod nvme;
 pub mod pci;
+pub mod ps2;
 pub mod registers;
+pub mod usb;
+pub mod virtio_net;
 
 #[cfg(target_os = "none")]
 pub mod wait;
@@ -26,10 +32,14 @@ pub use kernel_drivers::*;
 mod kernel_drivers {
     use super::block::BlockDevice;
     use super::dma::OutOfDmaMemory;
+    use super::e1000e;
     use super::network::NetworkDevice;
     use super::pci::config::MappedConfigSpace;
     use super::pci::enumerate::find_functions;
     use super::pci::{FunctionInfo, PciDevice, PciError};
+    use super::ps2;
+    use super::usb::xhci;
+    use super::virtio_net;
     use super::{ahci, nvme};
     use crate::acpi_tables::{DeviceHardware, IoApicLocation, TableReader, find_device_hardware};
     use crate::arch::apic;
@@ -58,6 +68,13 @@ mod kernel_drivers {
     const PCI_DRIVERS: &[PciDriver] = &[
         PciDriver { name: "NVMe", matches: nvme::matches, attach: nvme::attach },
         PciDriver { name: "AHCI", matches: ahci::matches, attach: ahci::attach },
+        PciDriver { name: "USB controller", matches: xhci::is_controller, attach: xhci::attach },
+        PciDriver { name: "Intel 82574L", matches: e1000e::is_82574, attach: e1000e::attach },
+        PciDriver {
+            name: "virtio network card",
+            matches: virtio_net::is_network_card,
+            attach: virtio_net::attach,
+        },
     ];
 
     static BLOCK_DEVICES: SpinLock<Vec<Arc<dyn BlockDevice>>> = SpinLock::new(Vec::new());
@@ -132,7 +149,10 @@ mod kernel_drivers {
             }
         };
         attach_io_apics(&hardware.io_apics);
+        let keyboard_interrupt = hardware.keyboard_interrupt;
         attach_pci_devices(hardware);
+        // Comes after the USB controllers, whose firmware may have played a PS/2 keyboard until then.
+        ps2::init(keyboard_interrupt);
     }
 
     fn attach_io_apics(locations: &[IoApicLocation]) {

@@ -8,6 +8,7 @@ mod guest;
 mod harness;
 mod image;
 mod json;
+mod network_peer;
 mod ppm;
 mod programs;
 mod qemu;
