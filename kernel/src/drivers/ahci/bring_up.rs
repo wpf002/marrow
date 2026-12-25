@@ -5,7 +5,7 @@ use super::port::{IDENTITY_OFFSET, Port, STATUS_SHORT_TRANSFER};
 use super::registers::*;
 use crate::drivers::DriverError;
 use crate::drivers::disk::queue::DiskHardware;
-use crate::drivers::disk::requests::{Event, RequestTarget};
+use crate::drivers::disk::requests::{Event, Recovery, RequestTarget};
 use crate::drivers::registers::{MappedRegisters, Registers};
 use crate::drivers::wait::{delay, wait_for};
 use core::time::Duration;
@@ -25,6 +25,8 @@ const LINK_RESET_TIME: Duration = Duration::from_millis(2);
 /// A hard disk that stands still has to spin up first.
 pub const DRIVE_TIME_LIMIT: Duration = Duration::from_secs(20);
 pub const IDENTIFY_TIME_LIMIT: Duration = Duration::from_secs(20);
+/// A drive that starts up, or a loose plug, can connect again while it is identified.
+const MOST_CONNECTIONS: usize = 3;
 
 /// Resets the adapter, which is in the state in which the firmware left it. Afterwards no port runs.
 pub fn reset_adapter(registers: &MappedRegisters) -> Result<(), DriverError> {
@@ -145,6 +147,28 @@ impl Port<MappedRegisters> {
             IdentityError::Unsupported(what) => DriverError::Unsupported(what),
         })
     }
+
+    /// Resets a disk and identifies it. If it is connected again meanwhile, this starts over.
+    pub fn reset_and_identify(&mut self) -> Result<DriveIdentity, DriverError> {
+        for _ in 0..MOST_CONNECTIONS {
+            let has_stopped = self.stop_commands().is_ok();
+            self.abandon_command();
+            self.reset_link();
+            if !has_stopped {
+                // A port that hung on its drive can stop now.
+                self.stop_commands()?;
+            }
+            if self.wait_for_drive(DRIVE_TIME_LIMIT)? != DriveKind::Ata {
+                return Err(DriverError::Failed("the drive is no disk any more"));
+            }
+            self.start_commands();
+            let identity = self.identify(IDENTIFY_TIME_LIMIT);
+            if !self.was_link_down() {
+                return identity;
+            }
+        }
+        Err(DriverError::Failed("the connection to a drive doesn't last"))
+    }
 }
 
 /// A port whose drive is known.
@@ -176,31 +200,23 @@ impl RequestTarget for DrivePort {
 impl DrivePort {
     /// Starts the port again after an error. The drive is reset and identified if it may be another
     /// one, isn't ready for a command or still has one that it never answered.
-    fn restart(&mut self) -> Result<(), DriverError> {
+    fn restart(&mut self) -> Result<Recovery, DriverError> {
         let has_stopped = self.port.stop_commands().is_ok();
         let has_command = self.port.abandon_command();
         if has_stopped && !has_command && self.port.is_ready_for_command() {
             self.port.start_commands();
-            return Ok(());
+            return Ok(Recovery::Resumed);
         }
-        self.port.reset_link();
-        // A port that hung on its drive can stop now.
-        self.port.stop_commands()?;
-        let kind = self.port.wait_for_drive(DRIVE_TIME_LIMIT)?;
-        if kind != DriveKind::Ata {
-            return Err(DriverError::Failed("the drive is no disk any more"));
-        }
-        self.port.start_commands();
         // Data for one disk must not go to another.
-        if self.port.identify(IDENTIFY_TIME_LIMIT)? != self.identity {
+        if self.port.reset_and_identify()? != self.identity {
             return Err(DriverError::Failed("there is another drive now"));
         }
-        Ok(())
+        Ok(Recovery::Reset)
     }
 }
 
 impl DiskHardware for DrivePort {
-    fn recover(&mut self) -> Result<(), DriverError> {
+    fn recover(&mut self) -> Result<Recovery, DriverError> {
         let result = self.restart();
         if result.is_err() {
             // Whether it stops makes no difference, because the memory of a failed disk is never

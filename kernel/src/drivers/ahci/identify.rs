@@ -42,7 +42,7 @@ pub struct DriveIdentity {
     pub serial_number: String,
     pub sector_size: SectorSize,
     pub sector_count: u64,
-    /// False if the drive says that it has no write cache or that it is off.
+    /// Whether the cache is on doesn't count, because that can change when the drive restarts.
     pub needs_flush: bool,
 }
 
@@ -78,7 +78,8 @@ impl DriveIdentity {
             return Err(IdentityError::Unsupported("a drive that is locked with a password"));
         }
         let has_cache = words[CACHE_IN_USE] & CACHE_ENABLED != 0;
-        if has_cache && command_sets & HAS_FLUSH_EXT == 0 {
+        let can_flush = command_sets & HAS_FLUSH_EXT != 0;
+        if has_cache && !can_flush {
             return Err(IdentityError::Unsupported("a drive whose cache can't be flushed"));
         }
         let sector_count = (0..4)
@@ -92,7 +93,7 @@ impl DriveIdentity {
             serial_number: text(&words[SERIAL_NUMBER]),
             sector_size: sector_size(&words)?,
             sector_count,
-            needs_flush: has_cache,
+            needs_flush: can_flush,
         })
     }
 }
@@ -149,7 +150,9 @@ mod tests {
             needs_flush: true,
         };
         assert_eq!(parse(&[]), Ok(expected));
-        assert_eq!(parse(&[(85, 0)]).map(|identity| identity.needs_flush), Ok(false));
+        assert_eq!(parse(&[(85, 0)]).map(|identity| identity.needs_flush), Ok(true));
+        let without_cache = parse(&[(83, 0x4000 | 1 << 10), (85, 0)]);
+        assert_eq!(without_cache.map(|identity| identity.needs_flush), Ok(false));
         assert_eq!(parse(&[(102, 1)]).map(|drive| drive.sector_count), Ok(0x1_0000_8000));
     }
 

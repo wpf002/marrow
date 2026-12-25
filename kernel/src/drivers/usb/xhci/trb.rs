@@ -20,6 +20,7 @@ const ADDRESS_DEVICE: u32 = 11;
 const CONFIGURE_ENDPOINT: u32 = 12;
 const EVALUATE_CONTEXT: u32 = 13;
 const RESET_ENDPOINT: u32 = 14;
+const STOP_ENDPOINT: u32 = 15;
 const SET_DEQUEUE_POINTER: u32 = 16;
 const TRANSFER_EVENT: u32 = 32;
 const COMMAND_COMPLETION: u32 = 33;
@@ -104,6 +105,11 @@ impl Trb {
     pub const fn reset_endpoint(slot: u8, endpoint: u8) -> Self {
         let details = (slot as u32) << SLOT_SHIFT | (endpoint as u32) << ENDPOINT_SHIFT;
         Self::command(RESET_ENDPOINT, 0, details)
+    }
+
+    pub const fn stop_endpoint(slot: u8, endpoint: u8) -> Self {
+        let details = (slot as u32) << SLOT_SHIFT | (endpoint as u32) << ENDPOINT_SHIFT;
+        Self::command(STOP_ENDPOINT, 0, details)
     }
 
     /// `position` is the address with the cycle bit in its lowest bit.

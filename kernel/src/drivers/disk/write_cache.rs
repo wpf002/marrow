@@ -1,21 +1,22 @@
 //! Whether writes that a disk has answered may have been lost before a flush.
 
-/// Counts the writes to one disk, whose cache is empty again after it was without power.
+/// Counts the writes to one disk, whose cache may be empty after each reset.
 #[derive(Default)]
 pub struct WriteCache {
     /// Writes that were given to the disk.
     written: u64,
     /// How many of them are safe, or have been reported as lost.
     settled: u64,
-    seen_power_losses: u32,
-    has_lost_writes: bool,
+    /// Of this many writes, those that aren't settled may be lost.
+    doubtful: u64,
+    seen_resets: u32,
 }
 
 /// What was known when a flush started.
 #[derive(Clone, Copy)]
 pub struct FlushStart {
     written: u64,
-    power_losses: u32,
+    resets: u32,
     had_unsettled_writes: bool,
 }
 
@@ -23,34 +24,35 @@ pub struct FlushStart {
 pub struct WritesLost;
 
 impl WriteCache {
-    /// Comes before the write itself. `power_losses` is how often the disk may have been without
-    /// power so far, here and in all other calls.
-    pub fn note_write(&mut self, power_losses: u32) {
-        self.note_power_losses(power_losses);
+    /// Comes before the write itself. `resets` is how often the disk has been reset so far, here and
+    /// in all other calls.
+    pub fn note_write(&mut self, resets: u32) {
+        self.note_resets(resets);
         self.written += 1;
     }
 
-    pub fn start_flush(&mut self, power_losses: u32) -> FlushStart {
-        self.note_power_losses(power_losses);
+    pub fn start_flush(&mut self, resets: u32) -> FlushStart {
+        self.note_resets(resets);
         let had_unsettled_writes = self.written > self.settled;
-        FlushStart { written: self.written, power_losses, had_unsettled_writes }
+        FlushStart { written: self.written, resets, had_unsettled_writes }
     }
 
-    /// Call this when the disk says that the flush has succeeded. Each loss is reported by every
-    /// flush during which it happened, or else by the next one.
-    pub fn end_flush(&mut self, start: FlushStart, power_losses: u32) -> Result<(), WritesLost> {
-        self.note_power_losses(power_losses);
-        let is_lost = self.has_lost_writes
-            || start.had_unsettled_writes && start.power_losses != power_losses;
-        self.has_lost_writes = false;
+    /// Call this when the disk says that the flush has succeeded. Writes that may be lost are
+    /// reported by every flush during which that happened, or else by the first one that started
+    /// after them.
+    pub fn end_flush(&mut self, start: FlushStart, resets: u32) -> Result<(), WritesLost> {
+        self.note_resets(resets);
+        let is_lost =
+            self.doubtful > self.settled || start.had_unsettled_writes && start.resets != resets;
         self.settled = self.settled.max(start.written);
         if is_lost { Err(WritesLost) } else { Ok(()) }
     }
 
-    fn note_power_losses(&mut self, power_losses: u32) {
-        self.has_lost_writes |=
-            self.seen_power_losses != power_losses && self.written > self.settled;
-        self.seen_power_losses = power_losses;
+    fn note_resets(&mut self, resets: u32) {
+        if self.seen_resets != resets {
+            self.seen_resets = resets;
+            self.doubtful = self.written;
+        }
     }
 }
 
@@ -64,7 +66,7 @@ mod tests {
     }
 
     #[test]
-    fn a_loss_of_power_before_the_flush_is_reported_once() {
+    fn a_reset_before_the_flush_is_reported_once() {
         let mut cache = WriteCache::default();
         cache.note_write(0);
         assert_eq!(flush(&mut cache, 1, 1), Err(WritesLost));
@@ -106,5 +108,16 @@ mod tests {
         cache.note_write(0);
         assert_eq!(cache.end_flush(start, 0), Ok(()));
         assert_eq!(flush(&mut cache, 1, 1), Err(WritesLost));
+    }
+
+    #[test]
+    fn a_flush_does_not_answer_for_writes_that_came_after_its_start() {
+        let mut cache = WriteCache::default();
+        cache.note_write(0);
+        let start = cache.start_flush(0);
+        cache.note_write(0);
+        assert_eq!(cache.end_flush(start, 1), Err(WritesLost));
+        assert_eq!(flush(&mut cache, 1, 1), Err(WritesLost));
+        assert_eq!(flush(&mut cache, 1, 1), Ok(()));
     }
 }

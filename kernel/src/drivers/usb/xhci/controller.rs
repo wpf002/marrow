@@ -129,7 +129,7 @@ impl Controller {
                 continue;
             }
             for port in 1..=self.layout.port_count {
-                if self.port(port).has_changed {
+                if self.port(port).needs_service(time::now()) {
                     self.serve_port(port)?;
                 }
             }
@@ -142,7 +142,8 @@ impl Controller {
     }
 
     fn has_work(&self) -> bool {
-        self.ports.iter().any(|port| port.has_changed)
+        let now = time::now();
+        self.ports.iter().any(|port| port.needs_service(now))
             || (1..=self.layout.slot_count).any(|slot| self.is_halted(slot))
     }
 

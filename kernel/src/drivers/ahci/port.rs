@@ -109,6 +109,10 @@ impl<R: Registers> Port<R> {
         self.was_link_down = false;
     }
 
+    pub fn was_link_down(&self) -> bool {
+        self.was_link_down
+    }
+
     pub fn is_drive_busy(&self) -> bool {
         self.read(TASK_FILE) & (TASK_BUSY | TASK_DATA_REQUEST) != 0
     }

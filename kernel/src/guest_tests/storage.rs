@@ -378,6 +378,7 @@ pub fn silence() -> bool {
     info!("{ANSWERS_WANTED}");
     if !read_until(disk, |result| result == Ok(()))
         || !write(disk, 5, 2, ERRORS_SEED)
+        || !reports_lost_writes(disk)
         || !succeeds(disk, "flushing", 0, disk.flush())
         || !holds(disk, 7, 300, |_| BACKGROUND_SEED)
     {
@@ -397,6 +398,15 @@ pub fn silence() -> bool {
         return false;
     }
     have_started && FAILURES.load(Ordering::Relaxed) == 0
+}
+
+/// The reset may have cost the writes from before, so the flush after it must not confirm them.
+fn reports_lost_writes(disk: &Disk) -> bool {
+    let result = disk.flush();
+    if result != Err(BlockError::WritesLost) {
+        error!("storage: the flush after a reset gave {result:?}");
+    }
+    result == Err(BlockError::WritesLost)
 }
 
 /// Writes what the sector holds anyway, because the disk may still do it.

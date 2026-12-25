@@ -6,7 +6,7 @@ use super::queue::{Identifiers, QueuePair};
 use super::registers::*;
 use crate::drivers::DriverError;
 use crate::drivers::disk::queue::DiskHardware;
-use crate::drivers::disk::requests::{Event, MOST_SLOTS, RequestTarget};
+use crate::drivers::disk::requests::{Event, MOST_SLOTS, Recovery, RequestTarget};
 use crate::drivers::dma::{self, AddressWidth, DmaBuffer, PAGE_SIZE};
 use crate::drivers::pci::PciDevice;
 use crate::drivers::registers::{MappedRegisters, Registers};
@@ -261,13 +261,13 @@ impl RequestTarget for Controller {
 
     fn is_alive(&self) -> bool {
         let status = self.registers.read_u32(STATUS);
-        status != GONE && status & STATUS_FATAL == 0
+        status != GONE && status & (STATUS_READY | STATUS_FATAL) == STATUS_READY
     }
 }
 
 impl DiskHardware for Controller {
-    fn recover(&mut self) -> Result<(), DriverError> {
-        let result = self.start();
+    fn recover(&mut self) -> Result<Recovery, DriverError> {
+        let result = self.start().map(|()| Recovery::Reset);
         if result.is_err() {
             // Whether it stops makes no difference, because the memory of a failed disk is never
             // used again.

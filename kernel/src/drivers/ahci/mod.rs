@@ -166,7 +166,11 @@ mod kernel_driver {
             adapter.remaining(DRIVE_TIME_LIMIT + IDENTIFY_TIME_LIMIT).max(LEAST_IDENTIFY_TIME);
         let count_before = line.count();
         port.start_commands();
-        let prepared = port.identify(time_limit).and_then(|identity| {
+        let mut answer = port.identify(time_limit);
+        if port.was_link_down() {
+            answer = port.reset_and_identify();
+        }
+        let prepared = answer.and_then(|identity| {
             check_interrupts(name, interrupts, line, count_before);
             Ok((identity, allocate_slots(SLOT_COUNT, width)?))
         });

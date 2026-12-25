@@ -93,6 +93,7 @@ impl Controller {
             return Err(UsbError::Unplugged);
         }
         if !has_ended {
+            self.cancel_transfer(slot)?;
             return Err(UsbError::Device("the device doesn't answer"));
         }
         after_taking_back();
@@ -111,6 +112,22 @@ impl Controller {
     /// Lets an endpoint go on after an error, behind everything in its ring.
     pub fn restart_endpoint(&mut self, slot: u8, endpoint: u8) -> Result<(), UsbError> {
         self.execute("resetting an endpoint", Trb::reset_endpoint(slot, endpoint))?;
+        self.skip_ring(slot, endpoint)
+    }
+
+    /// Takes back a request that got no answer, so that the next one doesn't wait behind it.
+    fn cancel_transfer(&mut self, slot: u8) -> Result<(), UsbError> {
+        let stop = Trb::stop_endpoint(slot, CONTROL_ENDPOINT);
+        let result = self.execute("stopping an endpoint", stop);
+        match result.and_then(|_| self.skip_ring(slot, CONTROL_ENDPOINT)) {
+            // An endpoint that can't be stopped has failed. The next request finds that out.
+            Err(error @ UsbError::Controller(_)) => Err(error),
+            _ => Ok(()),
+        }
+    }
+
+    /// Makes a stopped endpoint go on behind everything in its ring.
+    fn skip_ring(&mut self, slot: u8, endpoint: u8) -> Result<(), UsbError> {
         let device = self.device(slot);
         let position = match &device.pipe {
             Some(pipe) if pipe.number == endpoint => pipe.ring.position(),

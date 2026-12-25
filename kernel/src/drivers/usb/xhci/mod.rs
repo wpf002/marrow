@@ -4,6 +4,7 @@
 //! devices and talks to them. While it waits for one device it goes on handling the events of the
 //! others. So nothing here needs a lock, and a slow device doesn't hold up a keyboard.
 
+pub mod back_off;
 pub mod contexts;
 pub mod registers;
 pub mod rings;

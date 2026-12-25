@@ -56,7 +56,7 @@ Last updated: 2026-12-25
 Unverified:
 
 - Every driver on real hardware. All of them have run in QEMU only.
-- What QEMU can't show about disks: taking the controllers over from the firmware, drives that take seconds to spin up, adapters with 32-bit addresses, SATA drives with 4096-byte sectors, a fatal status of an NVMe controller, and a drive that is replaced or loses power while the system runs. The logic of the last one is unit tested.
+- What QEMU can't show about disks: taking the controllers over from the firmware, drives that take seconds to spin up, adapters with 32-bit addresses, SATA drives with 4096-byte sectors, a fatal status of an NVMe controller, and a drive that is replaced or loses power while the system runs. The decisions of the driver in the last case are unit tested, and the reset itself runs in `ahci-silence`.
 - The reset of a SATA link after silence. The `ahci-silence` case also passes without it, because stopping the port is enough in QEMU.
 - What QEMU can't show about USB: controllers with scratchpad pages, USB 3 links that fail, transactions that stall, a command that has to be aborted, and the port routing of Intel's 7 and 8 series.
 - The 82574L negotiating a link, and frames with a wrong checksum. QEMU's card has neither.
@@ -121,7 +121,7 @@ Unverified:
 | 2026-12-25 | AHCI runs one command at a time | An error then belongs to that command, and no log has to be read from the drive |
 | 2026-12-25 | 30 s for a transfer, 60 s for a flush, two tries | A disk may have to spin up, and the ATA standard lets a flush take longer than 30 s |
 | 2026-12-25 | A boot waits at most 60 s for an NVMe controller, whatever it asks for | The register allows nine hours |
-| 2026-12-25 | A flush fails after a disk may have lost power with writes in its cache | The filesystem must know that writes which had succeeded can be missing. The driver can't repeat them |
+| 2026-12-25 | The first flush after a reset fails if there were writes before it | The driver can't tell a reset from a loss of power that emptied the disk's cache. The filesystem must know that writes which had succeeded can be missing. The driver can't repeat them |
 | 2026-12-25 | A SATA write counts only if the adapter says that all bytes were moved | The specification asks adapters to count. If a real one doesn't, writes fail visibly instead of losing data |
 | 2026-12-25 | The PS/2 controller is probed even if ACPI says that it is missing | That flag is often wrong. The probe has a time limit |
 | 2026-12-25 | The PS/2 driver starts after the USB drivers | Firmware may play a PS/2 keyboard for a USB one until the USB driver has taken over |

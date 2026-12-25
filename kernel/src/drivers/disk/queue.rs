@@ -1,6 +1,8 @@
 //! Threads that wait for the answers of one disk controller.
 
-use super::requests::{Fault, MOST_SLOTS, Outcome, RequestTable, RequestTarget, Submission};
+use super::requests::{
+    Fault, MOST_SLOTS, Outcome, Recovery, RequestTable, RequestTarget, Submission,
+};
 use super::slot::Slot;
 use crate::drivers::DriverError;
 use crate::drivers::block::BlockError;
@@ -36,9 +38,9 @@ pub static TEST_TIME_LIMIT_MILLISECONDS: core::sync::atomic::AtomicU64 =
 
 /// A target that can be reset.
 pub trait DiskHardware: RequestTarget + Send {
-    /// Resets the device and makes it ready for commands. May sleep. Once this returns `Ok`, the
+    /// Makes the device ready for commands, with a reset if needed. May sleep. Once this returns `Ok`, the
     /// device doesn't use any slot. After an error it isn't used again.
-    fn recover(&mut self) -> Result<(), DriverError>;
+    fn recover(&mut self) -> Result<Recovery, DriverError>;
 }
 
 pub struct RequestQueue<Hardware: DiskHardware> {
@@ -67,9 +69,9 @@ impl<Hardware: DiskHardware> RequestQueue<Hardware> {
         }
     }
 
-    /// See [`RequestTable::power_losses`].
-    pub fn power_losses(&self) -> u32 {
-        self.table.lock().power_losses()
+    /// See [`RequestTable::resets`].
+    pub fn resets(&self) -> u32 {
+        self.table.lock().resets()
     }
 
     /// Lends a slot to `action`, once one is free.
@@ -193,13 +195,14 @@ impl<Hardware: DiskHardware> RequestQueue<Hardware> {
         }
         let result = hardware.recover();
         let mut table = self.table.lock();
-        let is_usable = result.is_ok() && !table.is_hopeless();
-        table.end_recovery(is_usable.then_some(hardware), time::now());
+        let recovered = result.ok().filter(|_| !table.is_hopeless());
+        let is_usable = recovered.is_some();
+        table.end_recovery(recovered.map(|recovery| (hardware, recovery)), time::now());
         drop(table);
         match result {
             Err(error) => warning!("{}: given up: {error}", self.name),
-            Ok(()) if !is_usable => warning!("{}: given up: too many resets", self.name),
-            Ok(()) => {}
+            Ok(_) if !is_usable => warning!("{}: given up: too many resets", self.name),
+            Ok(_) => {}
         }
         self.line.wake_waiters();
         self.slot_waiters.wake_all();

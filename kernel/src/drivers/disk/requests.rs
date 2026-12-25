@@ -58,6 +58,14 @@ pub enum Fault {
     Dead,
 }
 
+/// How a device was made ready again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Recovery {
+    /// It was there all the time and only had to be told to go on.
+    Resumed,
+    Reset,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Submission {
     Accepted,
@@ -96,7 +104,7 @@ pub struct RequestTable<Target: RequestTarget> {
     next_ticket: u64,
     fault: Option<Fault>,
     silences: u32,
-    power_losses: u32,
+    resets: u32,
     stray: Option<u32>,
 }
 
@@ -108,7 +116,7 @@ impl<Target: RequestTarget> RequestTable<Target> {
             next_ticket: 0,
             fault: None,
             silences: 0,
-            power_losses: 0,
+            resets: 0,
             stray: None,
         }
     }
@@ -117,9 +125,10 @@ impl<Target: RequestTarget> RequestTable<Target> {
         matches!(self.phase, Phase::Failed)
     }
 
-    /// How often the device may have been without power, and so have lost what was in its cache.
-    pub fn power_losses(&self) -> u32 {
-        self.power_losses
+    /// How often the device was reset. Each time it may have been without power or have restarted by
+    /// itself, and so have lost what was in its cache.
+    pub fn resets(&self) -> u32 {
+        self.resets
     }
 
     /// The time limit counts from when the device gets the command.
@@ -237,11 +246,7 @@ impl<Target: RequestTarget> RequestTable<Target> {
         let fault = self.current_fault(now)?;
         match fault {
             Fault::Command { .. } | Fault::Disturbed { .. } => {}
-            Fault::Silent => self.silences += 1,
-            Fault::Dead | Fault::Reconnected => {
-                self.silences += 1;
-                self.power_losses += 1;
-            }
+            Fault::Silent | Fault::Dead | Fault::Reconnected => self.silences += 1,
         }
         self.fault = Some(fault);
         match core::mem::replace(&mut self.phase, Phase::Recovering { since: now }) {
@@ -257,9 +262,9 @@ impl<Target: RequestTarget> RequestTable<Target> {
         self.silences >= MOST_SILENCES
     }
 
-    /// Ends the requests that the device had. A target must have been reset, so that it doesn't use
-    /// their slots any more. Without one, all requests fail, and all later ones will.
-    pub fn end_recovery(&mut self, recovered: Option<Target>, now: Instant) {
+    /// Ends the requests that the device had. A recovered target doesn't use their slots any more.
+    /// Without one, all requests fail, and all later ones will.
+    pub fn end_recovery(&mut self, recovered: Option<(Target, Recovery)>, now: Instant) {
         let Phase::Recovering { since } = self.phase else {
             unreachable!("only a recovery that has begun can end");
         };
@@ -287,7 +292,14 @@ impl<Target: RequestTarget> RequestTable<Target> {
             };
             *request = Request::Ended(outcome);
         }
-        self.phase = recovered.map_or(Phase::Failed, Phase::Working);
+        self.phase = match recovered {
+            None => Phase::Failed,
+            Some((target, recovery)) => {
+                // Comes before the device gets another command, whose success would hide it.
+                self.resets += u32::from(recovery == Recovery::Reset);
+                Phase::Working(target)
+            }
+        };
         self.start_queued(now);
     }
 }

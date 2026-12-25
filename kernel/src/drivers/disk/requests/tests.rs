@@ -120,7 +120,7 @@ fn a_silent_device_is_recovered_by_one_thread_and_only_active_requests_are_inter
     assert_eq!(table.submit(2, 'c', LIMIT, at(1000)), Submission::NotNow);
     assert!(!table.advance(0, at(1000)));
     assert_eq!(table.take_outcome(0), None, "the device could still use the slot");
-    table.end_recovery(Some(target_out), at(5000));
+    table.end_recovery(Some((target_out, Recovery::Reset)), at(5000));
     let own_failure = Outcome::Interrupted(Some(BlockError::TimedOut));
     assert_eq!(table.take_outcome(0), Some(own_failure));
     assert_eq!(target(&mut table).started, [(0, 'a'), (1, 'b')]);
@@ -138,7 +138,7 @@ fn a_failed_command_is_answered_after_the_recovery() {
     assert_eq!(target(&mut table).started.len(), 1, "a stopped device gets no commands");
     let (target_out, fault) = table.begin_recovery(at(1)).unwrap();
     assert_eq!(fault, Fault::Command { slot: 0, status: 0x40 });
-    table.end_recovery(Some(target_out), at(2));
+    table.end_recovery(Some((target_out, Recovery::Reset)), at(2));
     assert_eq!(table.take_outcome(0), Some(Outcome::Answered(Err(BlockError::Device(0x40)))));
     assert!(!table.is_hopeless());
 }
@@ -150,7 +150,7 @@ fn a_request_does_not_answer_for_the_silence_about_others() {
     table.submit(1, 'b', LIMIT, at(500));
     let (target, _) = table.begin_recovery(at(1000)).unwrap();
     // The other time limit passes during the recovery.
-    table.end_recovery(Some(target), at(9000));
+    table.end_recovery(Some((target, Recovery::Reset)), at(9000));
     let own_failure = Outcome::Interrupted(Some(BlockError::TimedOut));
     assert_eq!(table.take_outcome(0), Some(own_failure));
     assert_eq!(table.take_outcome(1), Some(Outcome::Interrupted(None)));
@@ -164,22 +164,28 @@ fn a_disturbed_command_can_be_repeated() {
     table.advance(0, at(1));
     let (target, fault) = table.begin_recovery(at(1)).unwrap();
     assert_eq!(fault, Fault::Disturbed { slot: 0, status: 0x80 });
-    table.end_recovery(Some(target), at(2));
+    table.end_recovery(Some((target, Recovery::Resumed)), at(2));
     let own_failure = Outcome::Interrupted(Some(BlockError::Device(0x80)));
     assert_eq!(table.take_outcome(0), Some(own_failure));
-    assert_eq!(table.power_losses(), 0);
+    assert_eq!(table.resets(), 0);
 }
 
 #[test]
-fn a_device_that_was_connected_again_may_have_lost_its_cache() {
-    let mut table = table(1);
-    table.submit(0, 'a', LIMIT, at(0));
-    target(&mut table).events.push_back(Event::Reconnected);
-    table.advance(0, at(1));
-    let (target, fault) = table.begin_recovery(at(1)).unwrap();
-    assert_eq!((fault, table.power_losses()), (Fault::Reconnected, 1));
-    table.end_recovery(Some(target), at(2));
-    assert_eq!(table.take_outcome(0), Some(Outcome::Interrupted(None)));
+fn a_reset_counts_whatever_the_reason_for_the_recovery_was() {
+    let events = [
+        Event::Reconnected,
+        Event::Disturbed { slot: 0, status: 0x80 },
+        Event::Stopped { slot: 0, status: 0x40 },
+    ];
+    for event in events {
+        let mut table = table(1);
+        table.submit(0, 'a', LIMIT, at(0));
+        target(&mut table).events.push_back(event);
+        table.advance(0, at(1));
+        let (target, _) = table.begin_recovery(at(1)).unwrap();
+        table.end_recovery(Some((target, Recovery::Reset)), at(2));
+        assert_eq!(table.resets(), 1, "{event:?}");
+    }
 }
 
 #[test]
@@ -191,7 +197,7 @@ fn a_device_that_stays_silent_is_hopeless_unless_it_answers_in_between() {
         time += 1000;
         let (target, _) = table.begin_recovery(at(time)).unwrap();
         let is_hopeless = table.is_hopeless();
-        table.end_recovery(Some(target), at(time));
+        table.end_recovery(Some((target, Recovery::Reset)), at(time));
         table.take_outcome(0);
         is_hopeless
     };

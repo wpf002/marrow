@@ -100,8 +100,8 @@ where
             let pieces = data.chunks(self.largest_transfer);
             for (piece, start) in pieces.zip(self.piece_starts(first_sector)) {
                 slot.fill(piece);
-                let power_losses = self.queue.power_losses();
-                self.cache.lock().note_write(power_losses);
+                let resets = self.queue.resets();
+                self.cache.lock().note_write(resets);
                 let command = self.commands.transfer(slot, Direction::Write, start, piece.len());
                 self.queue.run(slot, command, TRANSFER_TIME_LIMIT)?;
             }
@@ -112,11 +112,11 @@ where
     fn flush(&self) -> Result<(), BlockError> {
         self.queue.with_slot(|slot| {
             let Some(command) = self.commands.flush(slot) else { return Ok(()) };
-            let power_losses = self.queue.power_losses();
-            let start = self.cache.lock().start_flush(power_losses);
+            let resets = self.queue.resets();
+            let start = self.cache.lock().start_flush(resets);
             self.queue.run(slot, command, FLUSH_TIME_LIMIT)?;
-            let power_losses = self.queue.power_losses();
-            let result = self.cache.lock().end_flush(start, power_losses);
+            let resets = self.queue.resets();
+            let result = self.cache.lock().end_flush(start, resets);
             result.map_err(|WritesLost| BlockError::WritesLost)
         })
     }
