@@ -144,13 +144,13 @@ fn wake_in_order() -> bool {
 }
 
 /// The timer interrupt makes a sleeper ready, which then wakes a waiter. The waiter spends so long
-/// between reading the flag and going to sleep that most ticks arrive in between. If the waker ran
+/// between reading the flag and going to sleep that a tick arrives in between. If the waker ran
 /// there, its wakeup would find nobody, and both threads would wait for good.
 fn wake_from_sleeper() -> bool {
     const ROUNDS: usize = 60;
     const SLEEP: Duration = Duration::from_millis(1);
-    /// Half a tick.
-    const CHECK_TIME: Duration = Duration::from_millis(5);
+    /// More than a tick, because the check starts right after one.
+    const CHECK_TIME: Duration = Duration::from_millis(12);
     static IS_SET: AtomicBool = AtomicBool::new(false);
     static SET: WaitQueue = WaitQueue::new();
     static CLEARED: WaitQueue = WaitQueue::new();
