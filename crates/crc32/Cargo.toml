@@ -1,0 +1,9 @@
+[package]
+name = "crc32"
+description = "The checksum of GPT and MarrowFS"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

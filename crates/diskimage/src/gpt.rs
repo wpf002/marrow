@@ -1,7 +1,12 @@
 //! Protective MBR and GUID partition table.
 
-use crate::crc32::{Crc32, checksum};
+mod read;
+
+use crc32::{Crc32, checksum};
+
 use crate::{BLOCK_SIZE, Block, BlockDevice, Error, LayoutError, put};
+
+pub use read::{FoundPartition, ReadError, ReadSectors, find_partition};
 
 /// 1 MiB, the partition alignment other tools use and flash media prefer.
 pub const ALIGNMENT_BLOCKS: u64 = 2048;
@@ -21,6 +26,7 @@ pub const FIRST_USABLE_BLOCK: u64 = PRIMARY_ENTRIES_BLOCK + ENTRY_BLOCKS;
 pub const BACKUP_BLOCKS: u64 = ENTRY_BLOCKS + 1;
 const MINIMUM_BLOCKS: u64 = FIRST_USABLE_BLOCK + 1 + BACKUP_BLOCKS;
 
+const SIGNATURE: [u8; 8] = *b"EFI PART";
 const HEADER_SIZE: usize = 92;
 const HEADER_REVISION: u32 = 0x0001_0000;
 const HEADER_CRC_OFFSET: usize = 16;
@@ -38,6 +44,8 @@ pub struct Guid([u8; 16]);
 
 impl Guid {
     pub const EFI_SYSTEM_PARTITION: Self = Self::new(0xc12a_7328_f81f_11d2_ba4b_00a0_c93e_c93b);
+    /// Made for this project. A partition with it holds a MarrowFS volume.
+    pub const MARROWFS_PARTITION: Self = Self::new(0x2d9b_0c5e_7a41_4f3b_9c06_4d61_7272_6f77);
 
     /// Takes the digits in the order they are written: `aabbccdd-eeff-...` is `0xaabbccdd_eeff...`.
     pub const fn new(digits: u128) -> Self {
@@ -172,7 +180,7 @@ struct Header {
 impl Header {
     fn encode(&self, disk_guid: Guid, last_usable_block: u64, entries_crc: u32) -> Block {
         let mut block = [0; BLOCK_SIZE];
-        put(&mut block, 0, b"EFI PART");
+        put(&mut block, 0, &SIGNATURE);
         put(&mut block, 8, &HEADER_REVISION.to_le_bytes());
         put(&mut block, 12, &(HEADER_SIZE as u32).to_le_bytes());
         put(&mut block, 24, &self.block.to_le_bytes());

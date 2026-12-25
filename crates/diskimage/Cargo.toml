@@ -1,9 +1,12 @@
 [package]
 name = "diskimage"
-description = "Writes GPT partition tables and FAT32 volumes to a block device"
+description = "Writes GPT partition tables and FAT32 volumes to a block device, and finds partitions"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+crc32 = { path = "../crc32" }

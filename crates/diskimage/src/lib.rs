@@ -1,10 +1,9 @@
-//! Writes a protective MBR, a GPT and a FAT32 volume to a block device.
+//! Writes a protective MBR, a GPT and a FAT32 volume to a block device, and finds partitions.
 //!
-//! The crate never allocates and never reads the device. Identifiers are parameters, so the same
+//! The crate never allocates. Identifiers are parameters, so the same
 //! inputs always give the same bytes.
 #![cfg_attr(not(test), no_std)]
 
-mod crc32;
 mod error;
 pub mod fat32;
 pub mod gpt;

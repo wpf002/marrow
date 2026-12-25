@@ -4,9 +4,11 @@ members = [
     "boot",
     "crates/abi",
     "crates/bootinfo",
+    "crates/crc32",
     "crates/diskimage",
     "crates/elf",
     "crates/font",
+    "crates/marrowfs",
     "crates/paging",
     "crates/usertests",
     "kernel",
@@ -27,6 +29,14 @@ undocumented_unsafe_blocks = "deny"
 
 [profile.dev]
 panic = "abort"
+
+# The tests of the filesystem read and check whole volumes many thousand times. Overflow checks and
+# debug assertions stay on.
+[profile.dev.package.crc32]
+opt-level = 3
+
+[profile.dev.package.marrowfs]
+opt-level = 2
 
 [profile.release]
 panic = "abort"

@@ -1,4 +1,6 @@
-//! CRC-32 as used by GPT (reflected polynomial 0xEDB88320).
+//! CRC-32 as used by GPT and MarrowFS (reflected polynomial 0xEDB88320).
+#![cfg_attr(not(test), no_std)]
+#![forbid(unsafe_code)]
 
 const POLYNOMIAL: u32 = 0xedb8_8320;
 const TABLE: [u32; 256] = build_table();
@@ -19,26 +21,32 @@ const fn build_table() -> [u32; 256] {
     table
 }
 
-pub(crate) struct Crc32(u32);
+pub struct Crc32(u32);
+
+impl Default for Crc32 {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl Crc32 {
-    pub(crate) const fn new() -> Self {
+    pub const fn new() -> Self {
         Self(u32::MAX)
     }
 
-    pub(crate) fn update(&mut self, bytes: &[u8]) {
+    pub fn update(&mut self, bytes: &[u8]) {
         for &byte in bytes {
             let index = (self.0 ^ u32::from(byte)) & 0xff;
             self.0 = (self.0 >> 8) ^ TABLE[index as usize];
         }
     }
 
-    pub(crate) const fn finish(self) -> u32 {
+    pub const fn finish(self) -> u32 {
         !self.0
     }
 }
 
-pub(crate) fn checksum(bytes: &[u8]) -> u32 {
+pub fn checksum(bytes: &[u8]) -> u32 {
     let mut crc = Crc32::new();
     crc.update(bytes);
     crc.finish()
