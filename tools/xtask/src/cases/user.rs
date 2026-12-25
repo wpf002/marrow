@@ -36,8 +36,7 @@ pub const ALL: &[TestCase] = &[
     user_case("user-elf", "[info] test passed: user-elf", check_no_kills),
     // Six kills in each of the 13 rounds with waits, and one in each of the 12 without.
     user_case("user-leaks", "[info] test passed: user-leaks", |evidence| check_ends(evidence, 90)),
-    // Children end by exceptions that depend on timing, so nothing announces them.
-    user_case("user-storm", "[info] test passed: user-storm", |_| Ok(())),
+    user_case("user-storm", "[info] test passed: user-storm", check_storm),
     user_case("user-limits", "[info] test passed: user-limits", check_no_kills),
     user_case("user-fuzz", FUZZ_PASSED, check_no_kills),
     old_cpu_case("user-pointers-old-cpu", "user-pointers", POINTERS_PASSED, check_pointers),
@@ -139,6 +138,29 @@ fn collect<'a>(
     Ok(ends)
 }
 
+/// Nobody waits for most of these processes, so only the log tells how they ended. Each may be
+/// killed only by one of the two exceptions that `storm` causes on purpose, and none may panic.
+fn check_storm(evidence: &Evidence) -> Result<(), String> {
+    const PANIC: &str = " storm: panic at ";
+    const INTENDED_REASONS: [&str; 2] = [
+        "exception 6 (invalid opcode), error code 0x0, rip ",
+        "exception 14 (page fault), error code 0x4, address 0x0000000000000000, rip ",
+    ];
+    let is_wrong = |line: &&String| {
+        let is_panic = line.starts_with(PROGRAM_PREFIX) && line.contains(PANIC);
+        let reason =
+            line.strip_prefix(KILL_PREFIX).and_then(|line| line.split_once(KILL_SEPARATOR));
+        is_panic
+            || reason.is_some_and(|(_, reason)| {
+                !INTENDED_REASONS.iter().any(|intended| reason.starts_with(intended))
+            })
+    };
+    match evidence.serial.iter().find(is_wrong) {
+        Some(line) => Err(format!("a process of the storm failed: {line:?}")),
+        None => Ok(()),
+    }
+}
+
 fn check_isolation(evidence: &Evidence, has_umip: bool) -> Result<(), String> {
     let kinds = Kind::ALL.iter().filter(|kind| has_umip || !kind.needs_umip()).count();
     check_ends(evidence, kinds + VIOLATED_ADDRESSES * Access::ALL.len() + CONCURRENT_VIOLATIONS)
@@ -184,6 +206,23 @@ mod tests {
     fn check(lines: &[&str], count: usize) -> Result<(), String> {
         let serial = lines.iter().map(|&line| line.to_owned()).collect();
         check_ends(&Evidence { serial, screen: Vec::new() }, count)
+    }
+
+    #[test]
+    fn a_storm_allows_only_the_intended_ends() {
+        let check = |line: &str| {
+            check_storm(&Evidence { serial: vec![line.to_owned()], screen: Vec::new() })
+        };
+        let killed = |reason: &str| format!("[info] process 7 (storm) killed: {reason}, rip 0x40");
+        let page_fault = "exception 14 (page fault), error code 0x4, address 0x0000000000000000";
+        assert_eq!(check(&killed("exception 6 (invalid opcode), error code 0x0")), Ok(()));
+        assert_eq!(check(&killed(page_fault)), Ok(()));
+        assert!(check(&killed(&page_fault.replace("0x4", "0x5"))).is_err());
+        assert!(check(&killed(&page_fault.replace("0x0000", "0x0010"))).is_err());
+        assert!(check(&killed("exception 13 (general protection fault), error code 0x0")).is_err());
+        assert!(
+            check("[user] 7 storm: panic at user/src/bin/storm.rs:40: a start failed").is_err()
+        );
     }
 
     #[test]

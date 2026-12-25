@@ -157,9 +157,11 @@ pub fn preemption() -> bool {
     };
     let shorter_ones_end = all_end(&children);
     let ticks = time::ticks() - first_tick;
-    let are_longest_running = process::count() == longest.len();
+    let are_longest_running = longest.iter().flatten().all(|&child| process::is_running(child));
     if naps > LONGEST_NAPS || ticks < FEWEST_TICKS || !are_longest_running {
-        error!("user-preemption: {naps:?} of naps, {ticks} ticks, {} left", process::count());
+        error!(
+            "user-preemption: {naps:?} of naps, {ticks} ticks, first ones run: {are_longest_running}"
+        );
         return false;
     }
     shorter_ones_end && all_end(&longest)

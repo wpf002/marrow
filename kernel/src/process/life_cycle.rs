@@ -193,6 +193,12 @@ pub(crate) fn release(parent: Parent, child: ProcessId) -> bool {
     thread.map(JoinHandle::join).is_some()
 }
 
+/// Whether a child of the kernel hasn't ended yet.
+#[cfg(feature = "guest-tests")]
+pub fn is_running(child: ProcessId) -> bool {
+    PROCESSES.lock().child_state(Parent::Kernel, child) == ChildState::Running
+}
+
 /// Processes that run or that nobody has waited for.
 pub fn count() -> usize {
     PROCESSES.lock().count()
