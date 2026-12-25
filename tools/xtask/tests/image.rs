@@ -4,6 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// The first partition, with FAT32.
 const PARTITION_OFFSET: usize = 1024 * 1024;
 const PARTITION_SIZE: usize = 64 * 1024 * 1024;
 
@@ -26,6 +27,10 @@ fn build(name: &str) -> Built {
     command.arg("image");
     command.arg("--loader").arg(directory.join("loader"));
     command.arg("--kernel").arg(directory.join("kernel"));
+    for program in ["first", "second"] {
+        fs::write(directory.join(program), program.repeat(30_000)).unwrap();
+        command.arg("--program").arg(directory.join(program));
+    }
     command.arg("--out").arg(&image);
     run(&mut command);
     Built { directory, image, loader, kernel }
@@ -55,6 +60,11 @@ fn sgdisk_accepts_the_partition_table() {
     let details = run(Command::new("sgdisk").arg("--info=1").arg(&built.image));
     assert!(details.contains("C12A7328-F81F-11D2-BA4B-00A0C93EC93B"), "{details}");
     assert!(details.contains("First sector: 2048 "), "{details}");
+    let details = run(Command::new("sgdisk").arg("--info=2").arg(&built.image));
+    assert!(details.contains("2D9B0C5E-7A41-4F3B-9C06-4D6172726F77"), "{details}");
+    assert!(details.contains("First sector: 133120 "), "{details}");
+    assert!(details.contains("Partition size: 131072 sectors"), "{details}");
+    assert!(details.contains("Partition name: 'MarrowOS Root'"), "{details}");
 }
 
 #[test]

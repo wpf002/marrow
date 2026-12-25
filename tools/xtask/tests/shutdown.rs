@@ -102,7 +102,7 @@ fn sigterm_during_a_test_stops_qemu_and_the_supervisor() {
 
 #[test]
 fn an_interactive_run_turns_into_qemu() {
-    let mut running = start("run", &["run", "--image", "disk.img"]);
+    let mut running = start("run", &["run", "--image", "disk.img", "--disk", "run.img"]);
     assert_eq!(running.stand_in, running.xtask.id());
     send_signal("-KILL", running.xtask.id());
     running.xtask.wait().unwrap();
