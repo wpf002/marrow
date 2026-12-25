@@ -49,6 +49,7 @@ Last updated: 2026-12-25
 | Data is copied through DMA buffers byte by byte | M6, if the filesystem's speed needs it |
 | An xHCI controller that fails for good isn't started again, so its keyboards stay dead until the next boot | M11, if it happens |
 | The count of a USB port that keeps losing its devices can start anew too early, if the driver was busy with another port for 300 ms or after a set-up was given up. The pauses then begin at 250 ms again | M9, with the USB mouse |
+| The modules in `drivers/` import each other in a circle: `drivers/mod.rs` defines `DriverError` for the drivers and also lists them in `PCI_DRIVERS`. The shared parts belong in a module of their own | M6, first |
 | No keyboard LEDs and no key repeat. The keypad always gives digits | M9 |
 | All SATA drives spin up at the same time | Not planned |
 | PCI devices whose BARs the firmware left without an address are skipped | M11 |
