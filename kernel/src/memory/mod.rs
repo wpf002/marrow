@@ -3,6 +3,7 @@
 //! The heap and stacks take [`ADDRESS_SPACE`]'s lock to map pages. Code that holds that lock must
 //! therefore never allocate on the heap.
 
+pub mod device_window;
 pub mod direct_map;
 pub mod error;
 pub mod frames;
@@ -78,6 +79,12 @@ mod kernel_memory {
     /// run.
     pub fn translate(virtual_address: u64) -> Option<u64> {
         ADDRESS_SPACE.lock().as_ref()?.translate(virtual_address)
+    }
+
+    /// Maps device registers, uncached and for good, and returns the address of the first. The
+    /// range must not contain RAM.
+    pub fn map_device(physical: u64, byte_length: u64) -> Result<u64, MemoryError> {
+        with_address_space(|space| space.map_device(physical, byte_length))
     }
 
     /// Where the direct map has `physical`, if that is RAM.

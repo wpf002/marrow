@@ -22,6 +22,9 @@ pub enum MemoryError {
     OutOfFrames,
     StackSize(u64),
     OutOfStackSlots,
+    /// A device's registers can't start here: the range is empty, too long, or has RAM in it.
+    DeviceRange(u64),
+    OutOfDeviceSpace,
 }
 
 impl fmt::Display for MemoryError {
@@ -49,6 +52,10 @@ impl fmt::Display for MemoryError {
                 write!(formatter, "a kernel stack can't have {page_count} pages")
             }
             Self::OutOfStackSlots => write!(formatter, "every kernel stack slot is in use"),
+            Self::DeviceRange(start) => {
+                write!(formatter, "{start:#x} is not the start of a range of device memory")
+            }
+            Self::OutOfDeviceSpace => write!(formatter, "no address space is left for devices"),
         }
     }
 }

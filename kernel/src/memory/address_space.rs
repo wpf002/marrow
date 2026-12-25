@@ -1,5 +1,6 @@
 //! The kernel's own page tables, which replace the loader's.
 
+use super::device_window::DeviceWindow;
 use super::direct_map::for_each_mapping;
 use super::frames::{FrameAllocator, place_bitmap};
 use super::memory_map::MemoryMap;
@@ -56,6 +57,8 @@ fn entry_pointer(table: u64, index: usize) -> *mut u64 {
 
 pub struct AddressSpace {
     tables: PageTables<FrameTables>,
+    memory: MemoryMap<'static>,
+    devices: DeviceWindow,
 }
 
 impl AddressSpace {
@@ -70,7 +73,12 @@ impl AddressSpace {
     ) -> Result<Self, MemoryError> {
         // SAFETY: passed on to the caller.
         let frames = unsafe { create_frame_allocator(memory) }?;
-        let mut space = Self { tables: PageTables::new(FrameTables { frames })? };
+        let framebuffer = framebuffer_mapping(&boot_info.framebuffer);
+        let mut space = Self {
+            tables: PageTables::new(FrameTables { frames })?,
+            memory,
+            devices: DeviceWindow::after(framebuffer.virtual_address + framebuffer.byte_length),
+        };
         let loader_root = mmu::page_table_root();
 
         let constant_image = space.map_image(loader_root)?;
@@ -80,7 +88,7 @@ impl AddressSpace {
             Permissions::ReadWrite,
         )?;
         for_each_mapping(memory, &constant_image, |mapping| space.tables.map(mapping))?;
-        space.tables.map(&framebuffer_mapping(&boot_info.framebuffer))?;
+        space.tables.map(&framebuffer)?;
 
         let region_bytes = boot_info.memory_region_count * size_of::<MemoryRegion>() as u64;
         for (address, byte_length) in [
@@ -105,6 +113,21 @@ impl AddressSpace {
 
     pub fn translate(&self, virtual_address: u64) -> Option<u64> {
         self.tables.translate(virtual_address)
+    }
+
+    /// Maps device registers for good and returns the address of the first.
+    pub fn map_device(&mut self, physical: u64, byte_length: u64) -> Result<u64, MemoryError> {
+        let place = self.devices.place(self.memory, physical, byte_length)?;
+        self.tables.map(&Mapping {
+            caching: Caching::Uncached,
+            ..small_pages(
+                place.first_page,
+                place.first_frame,
+                place.byte_length,
+                Permissions::ReadWrite,
+            )
+        })?;
+        Ok(place.registers)
     }
 
     /// Maps newly allocated frames with arbitrary contents, writable and not executable. Changes

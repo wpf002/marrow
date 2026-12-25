@@ -75,6 +75,14 @@ impl<'a> MemoryMap<'a> {
         self.regions.iter().filter_map(allocatable_part)
     }
 
+    pub fn overlaps_memory(self, range: &Range<u64>) -> bool {
+        self.regions
+            .iter()
+            .filter(|region| is_memory(region.kind()))
+            .map(byte_range)
+            .any(|memory| memory.start < range.end && range.start < memory.end)
+    }
+
     pub fn is_allocatable(self, address: u64) -> bool {
         let following = self.regions.partition_point(|region| region.start <= address);
         self.regions[..following]
@@ -82,6 +90,18 @@ impl<'a> MemoryMap<'a> {
             .and_then(allocatable_part)
             .is_some_and(|range| range.contains(&address))
     }
+}
+
+/// True if every byte of the range is in RAM, and so in the direct map. The regions must have passed
+/// the checks in [`MemoryMap::new`].
+pub fn is_all_memory(regions: &[MemoryRegion], range: &Range<u64>) -> bool {
+    let mut covered = range.start;
+    for memory in regions.iter().filter(|region| is_memory(region.kind())).map(byte_range) {
+        if memory.contains(&covered) {
+            covered = memory.end;
+        }
+    }
+    !range.is_empty() && covered >= range.end
 }
 
 const fn is_memory(kind: Option<RegionKind>) -> bool {
@@ -170,5 +190,33 @@ mod tests {
         for address in [0, 0x1000, 0xf_f000, 0x11_0000, 0x11_1000, 0x20_2000, u64::MAX] {
             assert!(!map.is_allocatable(address), "{address:#x}");
         }
+    }
+
+    #[test]
+    fn ranges_are_compared_with_all_kinds_of_ram() {
+        let regions = [
+            MemoryRegion::new(0x1000, 2, Usable),
+            MemoryRegion::new(0x3000, 1, AcpiNvs),
+            MemoryRegion::new(0x4000, 1, Reserved),
+            MemoryRegion::new(0x6000, 1, Loader),
+        ];
+        let map = MemoryMap::new(&regions, DIRECT_MAP_SIZE).unwrap();
+        // Range, whether all of it is RAM, whether any of it is.
+        let cases = [
+            (0x1000..0x4000, true, true),
+            (0x2fff..0x3001, true, true),
+            (0x6fff..0x7000, true, true),
+            (0xfff..0x1001, false, true),
+            (0x3fff..0x4001, false, true),
+            (0x3000..0x7000, false, true),
+            (0x4000..0x6000, false, false),
+            (0x7000..0x8000, false, false),
+            (0x0..0x1000, false, false),
+        ];
+        for (range, all, any) in cases {
+            assert_eq!(is_all_memory(&regions, &range), all, "{range:x?}");
+            assert_eq!(map.overlaps_memory(&range), any, "{range:x?}");
+        }
+        assert!(!is_all_memory(&regions, &(0x1000..0x1000)));
     }
 }
