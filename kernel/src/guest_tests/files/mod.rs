@@ -5,12 +5,14 @@ mod failing_disk;
 
 use super::user::{Resources, run, run_together};
 use crate::drivers::block::BlockDevice;
+use crate::drivers::disk::queue::TEST_TIME_LIMIT_MILLISECONDS;
 use crate::drivers::registry::block_devices;
 use crate::fs::path::Path;
 use crate::process::{self, SpawnError, table::Parent};
 use crate::{error, fs, info, task};
 use abi::{Error, ExitStatus};
 use alloc::sync::Arc;
+use core::sync::atomic::Ordering;
 use core::time::Duration;
 use failing_disk::{Behaviour, FailingDisk};
 use usertests::files::{argument, holder, rounds};
@@ -78,10 +80,15 @@ pub fn fill() -> bool {
 
 /// The host stops the disk from answering for a while.
 pub fn silence() -> bool {
-    on_root(|| run("files", argument::SYNC_SILENT_DISK, SUCCESS))
+    /// Two of these are longer than the pause between regular commits.
+    const TIME_LIMIT_MILLISECONDS: u64 = 3500;
+    on_root(|| {
+        TEST_TIME_LIMIT_MILLISECONDS.store(TIME_LIMIT_MILLISECONDS, Ordering::Relaxed);
+        run("files", argument::SYNC_SILENT_DISK, SUCCESS)
+    })
 }
 
-/// The host has damaged a directory.
+/// The host has damaged a directory and an inode.
 pub fn damage() -> bool {
     mount(&block_devices()) && run("files", argument::READ_DAMAGED, SUCCESS)
 }

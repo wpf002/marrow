@@ -6,9 +6,14 @@ use crate::log;
 use crate::log::Level;
 use crate::memory::stack::KernelStack;
 use crate::memory::{self, MemoryError};
-#[cfg(not(feature = "guest-tests"))]
-use crate::process;
 use crate::{arch, drivers, error, info, memory_summary, task, time};
+#[cfg(not(feature = "guest-tests"))]
+use crate::{
+    drivers::registry::block_devices,
+    fs::{self, path::Path},
+    process::{self, ProcessId, SpawnError, table::Parent},
+    warning,
+};
 #[cfg(not(feature = "guest-tests"))]
 use abi::ExitStatus;
 use bootinfo::layout::PAGE_SIZE;
@@ -19,6 +24,8 @@ use core::fmt;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 #[cfg(not(feature = "guest-tests"))]
 const FIRST_PROGRAM: &str = "hello";
+#[cfg(not(feature = "guest-tests"))]
+const FIRST_PROGRAM_FILE: &str = "/bin/hello";
 
 /// # Safety
 /// Must be called once, by the entry point, in the machine state described in [`bootinfo`].
@@ -125,6 +132,7 @@ fn finish() -> ! {
 
 #[cfg(not(feature = "guest-tests"))]
 fn finish() -> ! {
+    fs::mount_root(&block_devices());
     if let Err(problem) = run_first_program() {
         error!("{FIRST_PROGRAM}: {problem}");
         arch::halt_forever();
@@ -137,7 +145,18 @@ fn finish() -> ! {
 /// Shows that programs run before the boot counts as complete.
 #[cfg(not(feature = "guest-tests"))]
 fn run_first_program() -> Result<(), FirstProgramError> {
-    let id = process::spawn(FIRST_PROGRAM, 0).map_err(FirstProgramError::Spawn)?;
+    let id = if fs::has_root() {
+        match start_first_program_file() {
+            Ok(id) => id,
+            // A damaged filesystem must not keep the machine from starting.
+            Err(error) => {
+                warning!("can't start {FIRST_PROGRAM_FILE}: {error}");
+                return Ok(());
+            }
+        }
+    } else {
+        process::spawn(FIRST_PROGRAM, 0).map_err(FirstProgramError::Spawn)?
+    };
     match process::wait(id) {
         Some(ExitStatus::Exited(0)) => Ok(()),
         status => Err(FirstProgramError::Ended(status)),
@@ -145,8 +164,16 @@ fn run_first_program() -> Result<(), FirstProgramError> {
 }
 
 #[cfg(not(feature = "guest-tests"))]
+fn start_first_program_file() -> Result<ProcessId, SpawnError> {
+    let path = Path::parse(FIRST_PROGRAM_FILE.as_bytes()).map_err(SpawnError::File)?;
+    let id = process::spawn_file(Parent::Kernel, path, 0)?;
+    info!("process {id} runs {FIRST_PROGRAM_FILE} from the root filesystem");
+    Ok(id)
+}
+
+#[cfg(not(feature = "guest-tests"))]
 enum FirstProgramError {
-    Spawn(process::SpawnError),
+    Spawn(SpawnError),
     Ended(Option<ExitStatus>),
 }
 

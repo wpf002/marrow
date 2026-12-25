@@ -6,7 +6,7 @@ mod program {
     use abi::layout::{
         IMAGE_END, IMAGE_START, MAP_END, MAP_START, PAGE_SIZE, STACK_BOTTOM, STACK_TOP, USER_END,
     };
-    use abi::{Call, Error, RawDirectoryEntry, RawFileStatus, decode_result, limits};
+    use abi::{Call, Error, OpenFlags, RawDirectoryEntry, RawFileStatus, decode_result, limits};
     use user::files;
     use user::random::Random;
     use user::system;
@@ -23,8 +23,22 @@ mod program {
     const KNOWN_CHILDREN: usize = 4;
     /// The programs that run at the same time share these files.
     const DIRECTORY: &str = "/fuzz";
-    const PATHS: [&str; 6] =
-        ["/", DIRECTORY, "/fuzz/first", "/fuzz/second", "/fuzz/inner", "/fuzz/inner/third"];
+    const PATHS: [&str; 14] = [
+        "/",
+        DIRECTORY,
+        "/fuzz/a",
+        "/fuzz/b",
+        "/fuzz/c",
+        "/fuzz/d",
+        "/fuzz/e",
+        "/fuzz/f",
+        "/fuzz/a/a",
+        "/fuzz/a/b",
+        "/fuzz/a/c",
+        "/fuzz/b/a",
+        "/fuzz/b/b",
+        "/fuzz/b/c",
+    ];
     const PROGRAM_FILE: &str = "/bin/hello";
 
     struct Fuzzer {
@@ -210,7 +224,10 @@ mod program {
                 Some(Call::Wait) => (*first, *second) = (self.pick(self.children), scratch),
                 Some(Call::Open) => {
                     [*first, *second] = self.path();
-                    *third = self.random.below(64);
+                    let any = self.random.below(64);
+                    let read = OpenFlags::READ;
+                    let write = read | OpenFlags::WRITE | OpenFlags::CREATE;
+                    *third = self.pick([any, read.bits(), write.bits(), write.bits()]);
                 }
                 Some(Call::MakeDirectory | Call::Remove) => [*first, *second] = self.path(),
                 Some(Call::Status) => {

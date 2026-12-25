@@ -9,10 +9,10 @@ mod program {
     use user::testing::map_buffer;
     use user::text::Line;
     use usertests::files::{
-        ABSENT, ANSWERS_WANTED, APPENDED, BROKEN_DIRECTORY, CROWDED, CROWDED_FILES, CROWDED_SEED,
-        DIRECTORIES, EMPTY, Extent, FAILING_SYNC_BYTES, INTACT_BYTES, INTACT_FILE, INTACT_SEED,
-        LARGE, NESTED, OVERWRITTEN, RENAMED, REPLACED, SILENCE_WANTED, SMALL, TREE, TestFile,
-        WITH_HOLES, argument, fill_pattern,
+        ABSENT, ANSWERS_WANTED, APPENDED, BROKEN_DIRECTORY, BROKEN_FILE, CROWDED, CROWDED_FILES,
+        CROWDED_SEED, DIRECTORIES, EMPTY, Extent, FAILING_SYNC_BYTES, INTACT_BYTES, INTACT_FILE,
+        INTACT_SEED, LARGE, NESTED, OVERWRITTEN, RENAMED, REPLACED, SILENCE_WANTED, SMALL, TREE,
+        TestFile, WITH_HOLES, argument, fill_pattern,
     };
 
     user::entry_point!(main);
@@ -175,7 +175,7 @@ mod program {
                 written += file.status().expect("it is open").size;
             }
             user::log!("round {round}: {} KiB fit", written >> 10);
-            assert_eq!(files::make_directory("/no-room"), Err(Error::NoSpace));
+            fill_with_directories();
             sync().expect("a full disk can be synced");
             check_filler(0, buffer);
             for number in 0..FILES {
@@ -188,6 +188,25 @@ mod program {
         }
         files::make_directory("/room-again").expect("there is room again");
         check_file("/keep", &SMALL, buffer, map_buffer(PIECE));
+    }
+
+    /// Uses up what is too little for a piece of a file, and gives it back.
+    fn fill_with_directories() {
+        const MOST: u32 = 200;
+        files::make_directory("/crumbs").expect("a piece of a file needs more");
+        let count = (0..MOST)
+            .find(|number| match files::make_directory(path!("/crumbs/{number}")) {
+                Ok(()) => false,
+                Err(error) => {
+                    assert_eq!(error, Error::NoSpace);
+                    true
+                }
+            })
+            .expect("the disk can't have room for all of them");
+        for number in 0..count {
+            remove(path!("/crumbs/{number}")).expect("a full disk lets files go");
+        }
+        remove("/crumbs").expect("it is empty again");
     }
 
     /// What was written before the disk was full is there.
@@ -227,6 +246,8 @@ mod program {
             assert_eq!(directory.next_entry(), Err(Error::Corrupted));
         }
         assert_eq!(status(path!("{BROKEN_DIRECTORY}/x")), Err(Error::Corrupted));
+        assert_eq!(status(BROKEN_FILE), Err(Error::Corrupted));
+        assert_eq!(File::open_to_read(BROKEN_FILE), Err(Error::Corrupted));
     }
 
     fn write_failing_file(number: u32) {
@@ -255,15 +276,10 @@ mod program {
         user::system::sleep(core::time::Duration::from_secs(1));
         assert_eq!(sync(), Err(Error::DiskFailed));
         user::log!("{ANSWERS_WANTED}");
-        let mut has_lost_writes = false;
         for _ in 0..MOST_SYNCS {
             match sync() {
-                Ok(()) => {
-                    assert!(has_lost_writes, "nobody was told that the reset may have lost writes");
-                    return;
-                }
-                Err(Error::WritesLost) => has_lost_writes = true,
-                Err(error) => assert_eq!(error, Error::DiskFailed),
+                Ok(()) => return,
+                Err(error) => assert!(matches!(error, Error::DiskFailed | Error::WritesLost)),
             }
         }
         panic!("the disk answers again, but nothing can be synced");

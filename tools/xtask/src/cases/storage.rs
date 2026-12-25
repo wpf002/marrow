@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use super::{DEFAULT_MEMORY, LARGE_MEMORY, check_case};
 use crate::guest::Guest;
-use crate::harness::TestCase;
+use crate::harness::{BootEnd, EarlierBoot, TestCase};
 use crate::qemu::option_value;
 use crate::rig::Rig;
 
@@ -119,7 +119,7 @@ pub const ALL: &[TestCase] = &[
 
 const fn persistence_case(name: &'static str) -> TestCase {
     TestCase {
-        first_boot: Some("storage-write"),
+        earlier_boots: &[EarlierBoot { guest_test: "storage-write", end: BootEnd::Passed }],
         ..check_case(name, "storage-check", CHECK_PASSED, DEFAULT_MEMORY)
     }
 }
@@ -127,7 +127,7 @@ const fn persistence_case(name: &'static str) -> TestCase {
 /// The guest leaves no memory below 4 GiB to the drivers.
 const fn high_buffers_case(name: &'static str) -> TestCase {
     TestCase {
-        first_boot: Some("storage-write-high"),
+        earlier_boots: &[EarlierBoot { guest_test: "storage-write-high", end: BootEnd::Passed }],
         ..check_case(name, "storage-check-high", CHECK_HIGH_PASSED, LARGE_MEMORY)
     }
 }

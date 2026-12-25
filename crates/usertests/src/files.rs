@@ -15,7 +15,7 @@ pub mod argument {
     pub const SYNC: u64 = 4;
     /// Syncs a change while the disk doesn't answer, and again until that works.
     pub const SYNC_SILENT_DISK: u64 = 5;
-    /// Reads [`super::BROKEN_DIRECTORY`] and what lies beside it.
+    /// Reads what is damaged and what lies beside it.
     pub const READ_DAMAGED: u64 = 6;
     /// Works alone in a directory named after the low bits.
     pub const WORK: u64 = 1 << 32;
@@ -33,6 +33,9 @@ pub const FAILING_SYNC_BYTES: usize = 100_000;
 pub const BROKEN_DIRECTORY: &str = "/broken";
 /// Lies in it. The host finds the block to damage by this name.
 pub const NAME_IN_BROKEN_DIRECTORY: &str = "marker-in-the-broken-directory";
+/// Its inode is damaged. The host finds that by the size.
+pub const BROKEN_FILE: &str = "/broken-file";
+pub const BROKEN_FILE_BYTES: u64 = 0x0123_4567;
 pub const INTACT_FILE: &str = "/intact";
 pub const INTACT_SEED: u64 = 77;
 pub const INTACT_BYTES: usize = 9000;

@@ -18,6 +18,10 @@ use crate::{ppm, screen, serial};
 /// How long a kernel that wrongly reacts to an NMI gets to show it on serial.
 const NMI_GRACE: Duration = Duration::from_millis(300);
 const REPORTED_LINES: usize = 25;
+/// The copy of the image in the directory of a case.
+pub const DISK_FILE: &str = "disk.img";
+/// The log of the boot that is judged.
+pub const SERIAL_FILE: &str = "serial.log";
 /// Every guest keeps one core busy. More at once would slow each other down on small hosts.
 const MOST_PARALLEL_CASES: usize = 4;
 
@@ -48,9 +52,9 @@ pub struct TestCase {
     pub image_interface: &'static str,
     /// What the machine has besides.
     pub rig: Option<BuildRig>,
-    /// A guest test that must pass in the same machine before. Then the machine is started anew with
-    /// the disks as they are.
-    pub first_boot: Option<&'static str>,
+    /// What the same machine must do before. After each of these, and before the boot that is
+    /// judged, it is started anew with the disks as they are.
+    pub earlier_boots: &'static [EarlierBoot],
     pub time_limit: Duration,
     /// The case measures time, so nothing else may run beside it.
     pub is_timed: bool,
@@ -61,6 +65,20 @@ pub struct TestCase {
     /// How the warnings start that must be on serial. Any other warning is a failure.
     pub warnings: &'static [&'static str],
     pub expectation: Expectation,
+}
+
+/// A boot whose only purpose is what it leaves on the disks. It must not log a warning.
+pub struct EarlierBoot {
+    pub guest_test: &'static str,
+    pub end: BootEnd,
+}
+
+/// When QEMU is killed.
+pub enum BootEnd {
+    /// After the guest test has passed.
+    Passed,
+    /// `delay` after as many lines as `count` with this text are on serial.
+    PowerLoss { text: &'static str, count: usize, delay: Duration },
 }
 
 /// How a case must end. The screen is captured at that point.
@@ -133,7 +151,8 @@ fn run_case(case: &TestCase, options: &TestOptions, firmware: &Path) -> Result<(
         Some(_) => &options.guest_test_image,
         None => &options.image,
     };
-    let files = CaseFiles::prepare(&options.artifacts.join(case.name), image)?;
+    let directory = options.artifacts.join(case.name);
+    let files = CaseFiles::prepare(&directory, image, case.earlier_boots.len())?;
     let mut run = Run {
         case,
         files: &files,
@@ -156,16 +175,34 @@ struct Run<'a> {
 
 impl Run<'_> {
     fn complete(&mut self) -> Result<(), String> {
-        if let Some(guest_test) = self.case.first_boot {
-            let mut guest = self.start(Some(guest_test), &self.files.first_serial)?;
-            guest
-                .wait_for_line(&format!("[info] test passed: {guest_test}"))
-                .map_err(|error| format!("first boot: {error}"))?;
+        for (number, (boot, log)) in
+            (1..).zip(self.case.earlier_boots.iter().zip(&self.files.earlier_serials))
+        {
+            self.boot_before(boot, log).map_err(|error| format!("boot {number}: {error}"))?;
         }
         let evidence = self.capture()?;
         judge(self.case, &evidence)
             .map_err(|error| format!("{error}\n{}", describe("screen", &evidence.screen)))?;
         self.rig.as_mut().map_or(Ok(()), |rig| rig.verify())
+    }
+
+    fn boot_before(&self, boot: &EarlierBoot, serial_log: &Path) -> Result<(), String> {
+        let mut guest = self.start(Some(boot.guest_test), serial_log)?;
+        match boot.end {
+            BootEnd::Passed => {
+                guest.wait_for_line(&format!("[info] test passed: {}", boot.guest_test))?;
+            }
+            BootEnd::PowerLoss { text, count, delay } => {
+                guest.wait_for_lines_with(text, count)?;
+                thread::sleep(delay);
+            }
+        }
+        drop(guest);
+        let lines = serial::lines(&read(serial_log)?);
+        match serial::first_failure(&lines) {
+            Some(failure) => Err(format!("the guest reported {failure:?}")),
+            None => serial::check_warnings(&lines, &[]),
+        }
     }
 
     fn start(&self, guest_test: Option<&str>, serial_log: &Path) -> Result<Guest, String> {
@@ -271,10 +308,15 @@ fn progress(lines: &[String], expectation: &Expectation) -> Progress {
     }
 }
 
+/// The log of an earlier boot in the directory of a case. The first one has the number 1.
+pub fn earlier_serial_file(number: usize) -> String {
+    format!("serial-{number}.log")
+}
+
 struct CaseFiles {
     directory: PathBuf,
     disk: PathBuf,
-    first_serial: PathBuf,
+    earlier_serials: Vec<PathBuf>,
     serial: PathBuf,
     screen: PathBuf,
     qemu_log: PathBuf,
@@ -282,38 +324,42 @@ struct CaseFiles {
 
 impl CaseFiles {
     /// Copies the image into `directory` and clears what an earlier run left there.
-    fn prepare(directory: &Path, image: &Path) -> Result<Self, String> {
+    fn prepare(directory: &Path, image: &Path, earlier_boots: usize) -> Result<Self, String> {
         let directory = path::absolute(directory)
             .map_err(|error| format!("cannot resolve {}: {error}", directory.display()))?;
         fs::create_dir_all(&directory)
             .map_err(|error| format!("cannot create {}: {error}", directory.display()))?;
         let files = Self {
-            disk: directory.join("disk.img"),
-            first_serial: directory.join("first-serial.log"),
-            serial: directory.join("serial.log"),
+            disk: directory.join(DISK_FILE),
+            earlier_serials: (1..=earlier_boots)
+                .map(|number| directory.join(earlier_serial_file(number)))
+                .collect(),
+            serial: directory.join(SERIAL_FILE),
             screen: directory.join("screen.ppm"),
             qemu_log: directory.join("qemu.log"),
             directory,
         };
         remove_if_present(&files.screen)?;
-        create(&files.first_serial)?;
-        create(&files.serial)?;
+        for log in files.earlier_serials.iter().chain([&files.serial]) {
+            create(log)?;
+        }
         fs::copy(image, &files.disk)
             .map_err(|error| format!("cannot copy {}: {error}", image.display()))?;
         Ok(files)
     }
 
     fn describe_logs(&self) -> String {
-        [
-            ("serial log of the first boot", &self.first_serial),
-            ("serial log", &self.serial),
-            ("QEMU messages", &self.qemu_log),
-        ]
-        .map(|(title, path)| match read(path) {
+        let describe_log = |title: &str, path| match read(path) {
             Ok(raw) => describe(title, &serial::lines(&raw)),
             Err(error) => error,
-        })
-        .join("\n")
+        };
+        let mut logs: Vec<String> = (1..)
+            .zip(&self.earlier_serials)
+            .map(|(number, path)| describe_log(&format!("serial log of boot {number}"), path))
+            .collect();
+        logs.push(describe_log("serial log", &self.serial));
+        logs.push(describe_log("QEMU messages", &self.qemu_log));
+        logs.join("\n")
     }
 }
 
@@ -400,7 +446,7 @@ mod tests {
                 memory: "",
                 image_interface: "",
                 rig: None,
-                first_boot: None,
+                earlier_boots: &[],
                 time_limit: Duration::ZERO,
                 is_timed: false,
                 nmi_after: None,
