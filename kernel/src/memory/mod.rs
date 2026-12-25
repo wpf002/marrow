@@ -1,7 +1,7 @@
 //! Physical frames, the kernel's address space, its heap and its stacks.
 //!
-//! The heap and stacks take [`ADDRESS_SPACE`]'s lock to map pages. Code that holds that lock must
-//! therefore never allocate on the heap.
+//! The heap takes [`ADDRESS_SPACE`]'s lock to map pages while it holds its own. Code that holds the
+//! address space must therefore never allocate on the heap. See [`crate::sync`] for all locks.
 
 pub mod device_window;
 pub mod direct_map;

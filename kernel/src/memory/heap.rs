@@ -23,10 +23,11 @@ struct FreeBlock {
 
 pub struct Heap {
     first_free: usize,
+    used_bytes: usize,
 }
 
 impl Heap {
-    pub const EMPTY: Self = Self { first_free: NO_BLOCK };
+    pub const EMPTY: Self = Self { first_free: NO_BLOCK, used_bytes: 0 };
 
     /// Adds free memory, which may adjoin memory added before.
     ///
@@ -44,6 +45,11 @@ impl Heap {
         }
     }
 
+    /// Bytes in blocks that are allocated, including what their sizes were rounded up by.
+    pub fn used_bytes(&self) -> usize {
+        self.used_bytes
+    }
+
     /// The memory is uninitialised. `None` if no free block is big enough.
     pub fn allocate(&mut self, layout: Layout) -> Option<NonNull<u8>> {
         let size = block_size(layout)?;
@@ -53,6 +59,7 @@ impl Heap {
             let block = read_block(address);
             if let Some(start) = fit(address, block.size, size, layout.align()) {
                 self.carve(previous, address, start..start + size);
+                self.used_bytes += size;
                 return NonNull::new(with_exposed_provenance_mut(start));
             }
             previous = address;
@@ -67,6 +74,7 @@ impl Heap {
     pub unsafe fn deallocate(&mut self, start: NonNull<u8>, layout: Layout) {
         let size = block_size(layout).expect("a layout that was allocated has a valid block size");
         self.insert(start.expose_provenance().get(), size);
+        self.used_bytes -= size;
     }
 
     /// Takes `used` out of the free block at `address` and keeps what is left on either side.
@@ -214,14 +222,17 @@ mod tests {
         let blocks: Vec<usize> = (0..4).map(|_| arena.allocate(100, 8).unwrap()).collect();
         assert_eq!(blocks, [base, base + 112, base + 224, base + 336]);
         assert_eq!(arena.free_blocks(), [(448, 3648)]);
+        assert_eq!(arena.heap.used_bytes(), 448);
 
         arena.free(blocks[0], 100, 8);
         arena.free(blocks[2], 100, 8);
         assert_eq!(arena.free_blocks(), [(0, 112), (224, 112), (448, 3648)]);
         arena.free(blocks[1], 100, 8);
         assert_eq!(arena.free_blocks(), [(0, 336), (448, 3648)]);
+        assert_eq!(arena.heap.used_bytes(), 112);
         arena.free(blocks[3], 100, 8);
         assert_eq!(arena.free_blocks(), [(0, 4096)]);
+        assert_eq!(arena.heap.used_bytes(), 0);
     }
 
     #[test]

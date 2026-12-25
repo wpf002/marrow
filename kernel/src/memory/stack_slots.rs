@@ -4,10 +4,10 @@
 use bootinfo::layout::{BOOT_STACK_TOP, KERNEL_HEAP_BASE, KERNEL_STACKS_BASE, PAGE_SIZE};
 
 const SLOT_PAGES: u64 = 64;
-const SLOT_SIZE: u64 = SLOT_PAGES * PAGE_SIZE;
+pub const SLOT_SIZE: u64 = SLOT_PAGES * PAGE_SIZE;
 pub const MAX_STACK_PAGES: u64 = SLOT_PAGES - 1;
 const WORDS: usize = 16;
-const SLOT_COUNT: usize = WORDS * u64::BITS as usize;
+pub const SLOT_COUNT: usize = WORDS * u64::BITS as usize;
 
 const _: () = {
     assert!(BOOT_STACK_TOP <= KERNEL_STACKS_BASE + SLOT_SIZE, "the boot stack must fit in slot 0");
@@ -32,6 +32,10 @@ impl StackSlots {
         let slot = (0..SLOT_COUNT).find(|slot| self.word(*slot) & bit(*slot) == 0)?;
         self.taken[slot / u64::BITS as usize] |= bit(slot);
         Some(KERNEL_STACKS_BASE + slot as u64 * SLOT_SIZE)
+    }
+
+    pub fn free_count(&self) -> usize {
+        self.taken.iter().map(|word| word.count_zeros() as usize).sum()
     }
 
     /// `guard_page` must come from [`StackSlots::take`].
@@ -71,7 +75,9 @@ mod tests {
         let taken: Vec<u64> = std::iter::from_fn(|| slots.take()).collect();
         assert_eq!(taken.len(), 1023);
         assert_eq!(taken.last(), Some(&(KERNEL_STACKS_BASE + 1023 * 0x4_0000)));
+        assert_eq!(slots.free_count(), 0);
         slots.release(taken[500]);
+        assert_eq!(slots.free_count(), 1);
         assert_eq!(slots.take(), Some(taken[500]));
     }
 

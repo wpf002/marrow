@@ -73,3 +73,8 @@ unsafe impl GlobalAlloc for KernelHeap {
 pub fn mapped_size() -> u64 {
     KERNEL_HEAP.state.lock().mapped_end - KERNEL_HEAP_BASE
 }
+
+/// Bytes in allocated blocks.
+pub fn used_size() -> usize {
+    KERNEL_HEAP.state.lock().blocks.used_bytes()
+}

@@ -54,3 +54,8 @@ impl Drop for KernelStack {
         SLOTS.lock().release(self.guard_page);
     }
 }
+
+/// How many more stacks there is address space for.
+pub fn free_slot_count() -> usize {
+    SLOTS.lock().free_count()
+}
