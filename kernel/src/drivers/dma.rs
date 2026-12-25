@@ -4,11 +4,15 @@
 //! is the order of accesses, for which this module has one function per case.
 
 use core::fmt;
+use core::ops::Range;
 use core::ptr::NonNull;
 use core::sync::atomic::{Ordering, fence};
 
 /// Alignment of every buffer, and the size of the pieces that they are made of.
 pub const PAGE_SIZE: usize = bootinfo::layout::PAGE_SIZE as usize;
+
+/// What copies move at once where they can, since every access costs as much as one of a byte.
+const WORD_SIZE: usize = size_of::<u64>();
 
 /// Which addresses a device can use.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -134,16 +138,34 @@ impl DmaBuffer {
     #[track_caller]
     pub fn copy_to(&self, offset: usize, target: &mut [u8]) {
         self.check_range(offset, target.len());
-        for (index, byte) in target.iter_mut().enumerate() {
-            *byte = self.read(offset + index);
+        let (first, words, last) = split_at_words(offset, target.len());
+        let (first_bytes, rest) = target.split_at_mut(first.len());
+        let (word_bytes, last_bytes) = rest.split_at_mut(words.len());
+        for (index, byte) in first.zip(first_bytes) {
+            *byte = self.read(index);
+        }
+        for (index, bytes) in words.step_by(WORD_SIZE).zip(word_bytes.chunks_exact_mut(WORD_SIZE)) {
+            bytes.copy_from_slice(&self.read::<u64>(index).to_ne_bytes());
+        }
+        for (index, byte) in last.zip(last_bytes) {
+            *byte = self.read(index);
         }
     }
 
     #[track_caller]
     pub fn copy_from(&mut self, offset: usize, source: &[u8]) {
         self.check_range(offset, source.len());
-        for (index, byte) in source.iter().enumerate() {
-            self.write(offset + index, *byte);
+        let (first, words, last) = split_at_words(offset, source.len());
+        let (first_bytes, rest) = source.split_at(first.len());
+        let (word_bytes, last_bytes) = rest.split_at(words.len());
+        for (index, byte) in first.zip(first_bytes) {
+            self.write(index, *byte);
+        }
+        for (index, bytes) in words.step_by(WORD_SIZE).zip(word_bytes.as_chunks().0) {
+            self.write(index, u64::from_ne_bytes(*bytes));
+        }
+        for (index, byte) in last.zip(last_bytes) {
+            self.write(index, *byte);
         }
     }
 
@@ -170,6 +192,15 @@ impl DmaBuffer {
             self.byte_length
         );
     }
+}
+
+/// Splits a range of a buffer into the bytes before the first whole word, the whole words, and the
+/// bytes behind them. The range must exist, so its end doesn't overflow.
+fn split_at_words(offset: usize, byte_length: usize) -> (Range<usize>, Range<usize>, Range<usize>) {
+    let end = offset + byte_length;
+    let first_word = offset.next_multiple_of(WORD_SIZE).min(end);
+    let words_end = first_word + (end - first_word) / WORD_SIZE * WORD_SIZE;
+    (offset..first_word, first_word..words_end, words_end..end)
 }
 
 #[cfg(target_os = "none")]
@@ -246,6 +277,26 @@ mod tests {
         unsafe { buffer.release() };
         assert!(DmaBuffer::allocate(0, AddressWidth::Bits64).is_err());
         assert!(DmaBuffer::allocate(usize::MAX, AddressWidth::Bits64).is_err());
+    }
+
+    #[test]
+    fn copies_of_any_place_and_length_touch_nothing_else() {
+        const LENGTH: usize = 40;
+        let mut buffer = DmaBuffer::allocate(1, AddressWidth::Bits64).unwrap();
+        let source: [u8; LENGTH] = core::array::from_fn(|index| index as u8 + 1);
+        for offset in 0..10 {
+            for byte_length in 0..=LENGTH - 10 {
+                buffer.clear(0, LENGTH);
+                buffer.copy_from(offset, &source[..byte_length]);
+                let mut expected = [0; LENGTH];
+                expected[offset..offset + byte_length].copy_from_slice(&source[..byte_length]);
+                let bytes: [u8; LENGTH] = core::array::from_fn(|index| buffer.read(index));
+                assert_eq!(bytes, expected, "{byte_length} bytes to {offset}");
+                let mut copy = vec![0; byte_length];
+                buffer.copy_to(offset, &mut copy);
+                assert_eq!(copy, source[..byte_length], "{byte_length} bytes from {offset}");
+            }
+        }
     }
 
     #[test]
