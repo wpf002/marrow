@@ -262,6 +262,8 @@ A host tool, `tools/xtask`, boots a fresh copy of the disk image in headless QEM
 
 A case can add devices to its machine through a `Rig`, which also prepares their files, acts as their peer while the guest runs, and checks the files after QEMU has ended. A case can boot twice with the same disks.
 
+MarrowFS is tested on the host first. A simulated disk keeps a log of writes and flushes, and the tests build the disk that a loss of power would leave after every single write: with all writes before it, and with any that weren't flushed dropped or reordered. Each of these disks has to mount, pass the full check and hold everything that was synced. Other tests fail every write and flush in turn, fill the disk, and mount volumes with damaged and hostile contents. In QEMU the `files-*` cases use the system calls on NVMe and SATA disks, boot a second time to read the files back, kill QEMU in the middle of writing, and check the volume on the host after each boot.
+
 For disks the host compares the whole image with what the guest should have written. For network cards it is the peer at the other end of the cable, over a socket. Keys are injected over QMP. The cases whose names end in `-6g` take away all memory below 4 GiB before the drivers start, so every address that a device gets needs more than 32 bits.
 
 Tests that run inside the kernel are compiled only with the `guest-tests` feature, into a second kernel and disk image. The host names the test to run through QEMU's fw_cfg item `opt/org.marrowos/test`. The released image has none of this code. Tests of user mode start programs from `user/`, which are embedded only in that second kernel, and compare how each one ended with what it should have run into.

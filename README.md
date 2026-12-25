@@ -27,7 +27,8 @@ cd marrow
 |---|---|
 | `make build` | Compile the loader and the kernel in release mode |
 | `make iso` | Build, then write the disk image `build/marrow.img` |
-| `make run` | Build the image and boot it in a QEMU window with the serial console on stdio |
+| `make run` | Build the image and boot it in a QEMU window with the serial console on stdio. Files that the guest writes are kept |
+| `make reset-disk` | Delete the disk of `make run`, so the next one starts afresh |
 | `make test` | Run the host unit tests, then boot the released and the guest test image in headless QEMU and check serial output and screen |
 | `make guest-test-iso` | Build the kernel with its built-in tests and write `build/marrow-guest-tests.img` |
 | `make check-released-kernel` | Check that the released kernel contains no guest tests |
@@ -35,7 +36,7 @@ cd marrow
 | `make clean` | Remove build output |
 | `make help` | List the targets |
 
-`make iso` writes a raw GPT disk image, not an ISO 9660 file. The image holds one FAT32 EFI system partition.
+`make iso` writes a raw GPT disk image, not an ISO 9660 file. The image holds a FAT32 EFI system partition and a MarrowFS partition with the root volume.
 
 `make test` leaves the serial log and the screenshot of each QEMU test in `build/test/<case>/`, and the images of the disks that the test used.
 
