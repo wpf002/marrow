@@ -55,6 +55,14 @@ mod kernel_driver {
     }
 
     pub fn attach(device: PciDevice) -> Result<(), DriverError> {
+        let result = attach_adapter(&device);
+        if result.is_err() {
+            device.stop_dma();
+        }
+        result
+    }
+
+    fn attach_adapter(device: &PciDevice) -> Result<(), DriverError> {
         let line = InterruptLine::allocate().ok_or(DriverError::NoInterruptLine)?;
         device.enable_registers();
         // SAFETY: this module gives the adapter only addresses in buffers that are released, if at

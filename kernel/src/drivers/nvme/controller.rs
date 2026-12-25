@@ -32,9 +32,31 @@ pub struct Controller {
     identifiers: Identifiers,
 }
 
+/// What a controller needs besides its PCI function.
+struct Parts {
+    registers: MappedRegisters,
+    ready_time_limit: Duration,
+    admin: QueuePair,
+    io: QueuePair,
+    page: DmaBuffer,
+}
+
 impl Controller {
     /// Stops the controller, which the firmware may have used, and allocates memory for it.
     pub fn new(pci: PciDevice) -> Result<Self, DriverError> {
+        match Self::take_over(&pci) {
+            Ok(Parts { registers, ready_time_limit, admin, io, page }) => {
+                let identifiers = Identifiers::default();
+                Ok(Self { pci, registers, ready_time_limit, admin, io, page, identifiers })
+            }
+            Err(error) => {
+                pci.stop_dma();
+                Err(error)
+            }
+        }
+    }
+
+    fn take_over(pci: &PciDevice) -> Result<Parts, DriverError> {
         pci.enable_registers();
         // SAFETY: this module gives the controller only addresses in buffers that are released, if
         // at all, after it has been stopped. The BAR is mapped once.
@@ -58,8 +80,7 @@ impl Controller {
         let page = DmaBuffer::allocate(PAGE_SIZE, AddressWidth::Bits64)?;
         // SAFETY: the controller has been reset by disabling it.
         unsafe { pci.enable_dma() };
-        let identifiers = Identifiers::default();
-        Ok(Self { pci, registers, ready_time_limit, admin, io, page, identifiers })
+        Ok(Parts { registers, ready_time_limit, admin, io, page })
     }
 
     pub fn pci(&self) -> &PciDevice {
