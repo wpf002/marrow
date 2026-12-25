@@ -236,6 +236,12 @@ const KERNEL_CASES: &[TestCase] = &[
         DEFAULT_MEMORY,
     ),
     check_case(
+        "overlapping-faults",
+        "overlapping-faults",
+        "[info] test passed: overlapping-faults",
+        DEFAULT_MEMORY,
+    ),
+    check_case(
         "shared-kernel-half",
         "shared-kernel-half",
         "[info] test passed: shared-kernel-half",

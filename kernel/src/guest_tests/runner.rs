@@ -64,6 +64,7 @@ const TESTS: &[GuestTest] = &[
     GuestTest { name: "user-fuzz", body: Body::Check(user::fuzz) },
     GuestTest { name: "user-nmi", body: Body::Fault(user::wait_for_nmi) },
     GuestTest { name: "user-copy-race", body: Body::Check(process::user_copy_race) },
+    GuestTest { name: "overlapping-faults", body: Body::Check(process::overlapping_faults) },
     GuestTest { name: "shared-kernel-half", body: Body::Check(process::shared_kernel_half) },
     GuestTest { name: "kernel-entry", body: Body::Check(process::kernel_entry) },
 ];

@@ -78,6 +78,8 @@ pub mod limits {
     pub const FILLER: u64 = 4;
     /// Asks for more than the machine has free.
     pub const SCARCE_MEMORY: u64 = 5;
+    /// Maps as much as it may and reads page 0.
+    pub const FAULT_WITH_MEMORY: u64 = 6;
 }
 
 /// `registers` takes the seed of its values as its argument.

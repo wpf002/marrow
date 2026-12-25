@@ -5,6 +5,7 @@
 mod program {
     use abi::layout::{IMAGE_START, MAP_END, MAP_START, PAGE_SIZE, STACK_BOTTOM, STACK_SIZE};
     use abi::{Call, Error, ExitStatus, decode_result, limits as abi_limits};
+    use core::arch::asm;
     use core::time::Duration;
     use user::system::{self, map, spawn, wait};
     use user::testing::Pattern;
@@ -28,6 +29,11 @@ mod program {
                 let pages = map(QUOTA * PAGE_SIZE).expect("the quota is unused");
                 assert_zero(pages, QUOTA * PAGE_SIZE);
                 fill(pages, QUOTA * PAGE_SIZE);
+            }
+            limits::FAULT_WITH_MEMORY => {
+                map(QUOTA * PAGE_SIZE).expect("the quota is unused");
+                // SAFETY: page 0 is never mapped, so this ends the process.
+                unsafe { asm!("mov {}, [0]", out(reg) _, options(readonly, nostack)) };
             }
             limits::FILL_PROCESS_TABLE => fill_process_table(),
             limits::SCARCE_MEMORY => run_out_of_memory(),

@@ -1,13 +1,14 @@
 //! Tests of what only the kernel can see of processes.
 
+use crate::arch::exception::PAGE_FAULT;
 use crate::arch::mmu;
 use crate::memory::stack::KernelStack;
 use crate::memory::user_buffer::{UserBuffer, copy_from_user, copy_to_user};
 use crate::memory::user_space::UserSpace;
 use crate::memory::{self, global_heap};
-use crate::{arch, error, task};
-use abi::Error;
+use crate::{arch, error, process, task};
 use abi::layout::PAGE_SIZE;
+use abi::{Error, ExitStatus};
 use alloc::vec;
 use alloc::vec::Vec;
 use bootinfo::layout::KERNEL_HEAP_BASE;
@@ -102,6 +103,23 @@ fn copy_without_page(space: &mut UserSpace) -> bool {
     ]
     .into_iter()
     .fold(true, |all_hold, (what, is_true)| holds(what, is_true) && all_hold)
+}
+
+/// Ends processes by page faults while others are still busy with theirs. Freeing their memory takes
+/// long enough that the timer interrupts it, and the frames must not share a stack then.
+pub fn overlapping_faults() -> bool {
+    const PROCESSES: usize = 16;
+    const ROUNDS: usize = 4;
+    const KILLED: ExitStatus = ExitStatus::Killed { vector: PAGE_FAULT as u8 };
+    (0..ROUNDS).all(|_| {
+        let children: Vec<_> = (0..PROCESSES)
+            .map(|_| process::spawn("limits", usertests::limits::FAULT_WITH_MEMORY))
+            .collect();
+        children.into_iter().fold(true, |all_hold, child| {
+            let status = child.ok().and_then(process::wait);
+            holds("each process ends by its own fault", status == Some(KILLED)) && all_hold
+        })
+    })
 }
 
 /// Physical address of the local APIC's registers and the offset of its version.
