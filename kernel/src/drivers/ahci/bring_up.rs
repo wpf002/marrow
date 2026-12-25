@@ -1,0 +1,218 @@
+//! Taking the adapter over from the firmware, and starting and recovering its ports.
+
+use super::identify::{DriveIdentity, IdentityError};
+use super::port::{IDENTITY_OFFSET, Port, STATUS_SHORT_TRANSFER};
+use super::registers::*;
+use crate::drivers::DriverError;
+use crate::drivers::disk::queue::DiskHardware;
+use crate::drivers::disk::requests::{Event, RequestTarget};
+use crate::drivers::registers::{MappedRegisters, Registers};
+use crate::drivers::wait::{delay, wait_for};
+use core::time::Duration;
+
+/// The firmware gives the adapter up within the first time, or says that it is busy and then has
+/// the second one.
+const HANDOFF_TIME_LIMIT: Duration = Duration::from_millis(25);
+const BUSY_HANDOFF_TIME_LIMIT: Duration = Duration::from_secs(2);
+const RESET_TIME_LIMIT: Duration = Duration::from_secs(1);
+const STOP_TIME_LIMIT: Duration = Duration::from_millis(500);
+/// How long a drive takes at most until its presence shows, with a margin.
+pub const DETECTION_TIME_LIMIT: Duration = Duration::from_millis(100);
+/// How long the link to a drive that is there may take.
+const LINK_TIME_LIMIT: Duration = Duration::from_secs(1);
+/// A reset signal must last at least 1 ms.
+const LINK_RESET_TIME: Duration = Duration::from_millis(2);
+/// A hard disk that stands still has to spin up first.
+const DRIVE_TIME_LIMIT: Duration = Duration::from_secs(20);
+const IDENTIFY_TIME_LIMIT: Duration = Duration::from_secs(20);
+
+/// Resets the adapter, which is in the state in which the firmware left it. Afterwards no port runs.
+pub fn reset_adapter(registers: &MappedRegisters) -> Result<(), DriverError> {
+    if registers.read_u32(GLOBAL_CONTROL) == GONE {
+        return Err(DriverError::Failed("the registers don't answer"));
+    }
+    take_from_firmware(registers);
+    // Until this bit is set, no other register may be written.
+    registers.write_u32(GLOBAL_CONTROL, registers.read_u32(GLOBAL_CONTROL) | CONTROL_AHCI);
+    registers.write_u32(GLOBAL_CONTROL, CONTROL_AHCI | CONTROL_RESET);
+    if !wait_for(RESET_TIME_LIMIT, || registers.read_u32(GLOBAL_CONTROL) & CONTROL_RESET == 0) {
+        return Err(DriverError::TimedOut("the reset of the adapter"));
+    }
+    // The reset can put the adapter back into its old mode.
+    registers.write_u32(GLOBAL_CONTROL, CONTROL_AHCI);
+    if registers.read_u32(GLOBAL_CONTROL) & CONTROL_AHCI == 0 {
+        return Err(DriverError::Failed("switching the adapter to AHCI"));
+    }
+    Ok(())
+}
+
+fn take_from_firmware(registers: &MappedRegisters) {
+    let extended = registers.read_u32(EXTENDED_CAPABILITIES);
+    if extended & EXTENDED_CAPABILITY_HANDOFF == 0 {
+        return;
+    }
+    registers.write_u32(HANDOFF, registers.read_u32(HANDOFF) | HANDOFF_KERNEL_OWNS);
+    let has_let_go = || registers.read_u32(HANDOFF) & HANDOFF_FIRMWARE_OWNS == 0;
+    if !wait_for(HANDOFF_TIME_LIMIT, has_let_go)
+        && registers.read_u32(HANDOFF) & HANDOFF_FIRMWARE_BUSY != 0
+    {
+        wait_for(BUSY_HANDOFF_TIME_LIMIT, has_let_go);
+    }
+    // Firmware that never lets go has given up its right to the adapter, so the result makes no
+    // difference.
+}
+
+impl Port<MappedRegisters> {
+    /// Stops the port, gives it its memory and lets it talk to a drive, without waiting for one.
+    pub fn prepare(&mut self) -> Result<(), DriverError> {
+        self.stop()?;
+        self.set_addresses();
+        self.clear_events();
+        self.write(LINK_CONTROL, LINK_CONTROL_STAY_AWAKE);
+        let command =
+            self.read(COMMAND) & !(COMMAND_LINK_MASK | COMMAND_AGGRESSIVE_POWER | COMMAND_START);
+        let command = command | COMMAND_RECEIVE | COMMAND_POWER_ON | COMMAND_SPIN_UP;
+        self.write(COMMAND, command | COMMAND_LINK_ACTIVE);
+        Ok(())
+    }
+
+    /// Afterwards the port doesn't access memory.
+    pub fn stop(&self) -> Result<(), DriverError> {
+        self.write(INTERRUPT_ENABLE, 0);
+        self.stop_commands()?;
+        self.write(COMMAND, self.read(COMMAND) & !COMMAND_RECEIVE);
+        self.wait_until_clear(COMMAND_RECEIVE_RUNNING)
+    }
+
+    fn stop_commands(&self) -> Result<(), DriverError> {
+        self.write(COMMAND, self.read(COMMAND) & !COMMAND_START);
+        self.wait_until_clear(COMMAND_LIST_RUNNING)
+    }
+
+    fn wait_until_clear(&self, running: u32) -> Result<(), DriverError> {
+        let is_clear = wait_for(STOP_TIME_LIMIT, || self.read(COMMAND) & running == 0);
+        is_clear.then_some(()).ok_or(DriverError::TimedOut("a port doesn't stop"))
+    }
+
+    fn clear_events(&self) {
+        self.write(LINK_ERROR, u32::MAX);
+        self.acknowledge();
+    }
+
+    /// Resets the link and the drive. The port must not run commands.
+    pub fn reset_link(&self) {
+        self.write(LINK_CONTROL, LINK_CONTROL_STAY_AWAKE | LINK_CONTROL_RESET);
+        delay(LINK_RESET_TIME);
+        self.write(LINK_CONTROL, LINK_CONTROL_STAY_AWAKE);
+    }
+
+    /// Waits for the drive on a link that isn't empty, and returns what it is.
+    pub fn wait_for_drive(&self) -> Result<DriveKind, DriverError> {
+        if !wait_for(LINK_TIME_LIMIT, || self.link() == Link::Active) {
+            return Err(DriverError::TimedOut("the link to a drive"));
+        }
+        // The task file follows the drive only once the news of its connection is cleared.
+        self.clear_events();
+        if !wait_for(DRIVE_TIME_LIMIT, || !self.is_drive_busy()) {
+            return Err(DriverError::TimedOut("a drive doesn't become ready"));
+        }
+        Ok(DriveKind::from_signature(self.read(SIGNATURE)))
+    }
+
+    fn is_drive_busy(&self) -> bool {
+        self.read(TASK_FILE) & (TASK_BUSY | TASK_DATA_REQUEST) != 0
+    }
+
+    /// Lets the port run commands. The drive must be ready.
+    pub fn start_commands(&self) {
+        self.clear_events();
+        self.write(INTERRUPT_ENABLE, INTERRUPTS_IN_USE);
+        self.write(COMMAND, self.read(COMMAND) | COMMAND_START);
+    }
+
+    /// Asks the drive who it is. No other command may be under way.
+    pub fn identify(&mut self) -> Result<DriveIdentity, DriverError> {
+        self.start_identify();
+        let mut event = None;
+        wait_for(IDENTIFY_TIME_LIMIT, || {
+            event = self.poll();
+            event.is_some()
+        });
+        match event {
+            None => return Err(DriverError::TimedOut("identifying a drive")),
+            Some(Event::Finished { result: Ok(()), .. }) => {}
+            // Not every adapter counts here. The parser finds out whether the identity is there.
+            Some(Event::Finished { result: Err(STATUS_SHORT_TRANSFER), .. }) => {}
+            Some(_) => return Err(DriverError::Failed("identifying a drive")),
+        }
+        DriveIdentity::parse(self.memory(), IDENTITY_OFFSET).map_err(|error| match error {
+            IdentityError::Invalid(what) => DriverError::Invalid(what),
+            IdentityError::Unsupported(what) => DriverError::Unsupported(what),
+        })
+    }
+}
+
+/// A port whose drive is known.
+pub struct DrivePort {
+    pub port: Port<MappedRegisters>,
+    pub identity: DriveIdentity,
+}
+
+impl RequestTarget for DrivePort {
+    type Command = super::command::Command;
+
+    fn most_active(&self) -> usize {
+        self.port.most_active()
+    }
+
+    fn start(&mut self, slot: usize, command: &Self::Command) {
+        self.port.start(slot, command);
+    }
+
+    fn poll(&mut self) -> Option<Event> {
+        self.port.poll()
+    }
+
+    fn is_alive(&self) -> bool {
+        self.port.is_alive()
+    }
+}
+
+impl DrivePort {
+    /// Starts the port again after an error. The drive is reset if it isn't ready for a command or
+    /// still has one that it never answered.
+    fn restart(&mut self) -> Result<(), DriverError> {
+        let has_stopped = self.port.stop_commands().is_ok();
+        let has_command = self.port.abandon_command();
+        let is_ready = self.port.link() == Link::Active && !self.port.is_drive_busy();
+        if has_stopped && !has_command && is_ready {
+            self.port.start_commands();
+            return Ok(());
+        }
+        self.port.reset_link();
+        // A port that hung on its drive can stop now.
+        self.port.stop_commands()?;
+        let kind = self.port.wait_for_drive()?;
+        if kind != DriveKind::Ata {
+            return Err(DriverError::Failed("the drive is no disk any more"));
+        }
+        self.port.start_commands();
+        // Data for one disk must not go to another.
+        if self.port.identify()? != self.identity {
+            return Err(DriverError::Failed("there is another drive now"));
+        }
+        Ok(())
+    }
+}
+
+impl DiskHardware for DrivePort {
+    fn recover(&mut self) -> Result<(), DriverError> {
+        let result = self.restart();
+        if result.is_err() {
+            // Whether it stops makes no difference, because the memory of a failed disk is never
+            // used again.
+            let _ = self.port.stop();
+        }
+        result
+    }
+}

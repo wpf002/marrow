@@ -17,6 +17,8 @@ mod registers;
 #[cfg(target_os = "none")]
 mod runner;
 #[cfg(target_os = "none")]
+mod storage;
+#[cfg(target_os = "none")]
 mod threads;
 #[cfg(target_os = "none")]
 mod threads_load;
@@ -32,4 +34,4 @@ mod user_access;
 mod user_images;
 
 #[cfg(target_os = "none")]
-pub use runner::{hides_acpi, run};
+pub use runner::{hides_acpi, prepare_memory, run};
