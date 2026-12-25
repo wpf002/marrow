@@ -10,7 +10,7 @@ This describes the intended design. [STATUS.md](STATUS.md) says which parts exis
 4. It builds new page tables, exits boot services, collects the final memory map, loads CR3 and jumps to the kernel.
 5. The kernel receives a pointer to `BootInfo`, a `#[repr(C)]` struct defined in `crates/bootinfo`. A magic value and version are checked before any other field is read.
 6. The kernel loads its own GDT, TSS and IDT, then its own page tables. The loader's tables also cover holes and device memory, so they serve only until then.
-7. It finds the local APIC through ACPI, calibrates its timer and the clock, and starts the scheduler. The boot code goes on as the thread `main`. It starts the drivers. A device that is missing or fails is reported and left out. It mounts the root filesystem, runs `/bin/hello` from it in user mode and waits for it. If anything but a driver fails, the kernel logs the reason and stops.
+7. It finds the local APIC through ACPI, calibrates its timer and the clock, and starts the scheduler. The boot code goes on as the thread `main`. It starts the drivers. A device that is missing or fails is reported and left out. It mounts the root filesystem, runs `/bin/hello` from it in user mode and waits for it, for at most 10 seconds. If the filesystem or that program fails, the kernel logs a warning and goes on. Without a root filesystem it runs the copy of `hello` in its own image. If that or anything else but a driver fails, it logs the reason and stops.
 
 ## Virtual memory
 

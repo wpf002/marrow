@@ -47,7 +47,7 @@ Last updated: 2026-12-25
 | A mount checks the trees but not the contents of directories and files. Damage there shows when they are read | Not planned. The installer and `xtask` can check a whole volume |
 | If the commit that runs every 5 seconds is the first to get `WritesLost`, only the log says so. The changes stay in memory and are written again, so a later `Sync` that returns `Ok` is right | Not planned |
 | A system started from a USB stick has no root volume, because there is no driver for USB storage | M11 |
-| Any program can replace `/bin/hello`, because files have no owners. If it never ends, the boot goes on after 10 seconds, but it keeps using the CPU | M7, with `init` and a way to end processes |
+| Any program can replace `/bin/hello`, because files have no owners. If it never ends, the boot goes on after 10 seconds, but it keeps using the CPU. If it ends later, its entry in the process table and its kernel stack stay taken until the next boot | M7, with `init` and a way to end processes |
 | Only the first partition with MarrowFS is tried. If its mount fails, there is no root | M10 |
 | An xHCI controller that fails for good isn't started again, so its keyboards stay dead until the next boot | M11, if it happens |
 | The count of a USB port that keeps losing its devices can start anew too early, if the driver was busy with another port for 300 ms or after a set-up was given up. The pauses then begin at 250 ms again | M9, with the USB mouse |
