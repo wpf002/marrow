@@ -1,0 +1,121 @@
+//! Commands to the controller and requests to devices.
+
+use super::contexts::CONTROL_ENDPOINT;
+use super::controller::{Controller, PendingCommand, PendingTransfer, UsbError};
+use super::device::Device;
+use super::registers;
+use super::trb::{CompletionCode, Setup, Trb};
+use crate::drivers::dma::after_taking_back;
+use crate::drivers::registers::Registers;
+use core::time::Duration;
+
+/// Longer than a device may take to answer, which some commands wait for.
+const COMMAND_TIME: Duration = Duration::from_secs(5);
+const ABORT_TIME: Duration = Duration::from_secs(5);
+const REQUEST_TIME: Duration = Duration::from_secs(2);
+
+impl Controller {
+    /// Returns the slot that the controller names in its answer.
+    pub fn execute(&mut self, what: &'static str, trb: Trb) -> Result<u8, UsbError> {
+        let block = self.push_command(trb);
+        self.command = Some(PendingCommand { block, result: None });
+        let has_result = |it: &mut Self| it.command.as_ref().is_some_and(|it| it.result.is_some());
+        if !self.process_until(COMMAND_TIME, has_result)? {
+            self.abort_command();
+            if !self.process_until(ABORT_TIME, has_result)? {
+                return Err(UsbError::Controller("it doesn't answer a command"));
+            }
+        }
+        match self.command.take().and_then(|command| command.result) {
+            Some((CompletionCode::SUCCESS, slot)) => Ok(slot),
+            Some((code, _)) => Err(UsbError::Refused(what, code)),
+            None => Err(UsbError::Controller("it lost a command")),
+        }
+    }
+
+    /// Makes the controller give up the command, which then ends with an error. The next doorbell
+    /// starts the ring again.
+    fn abort_command(&self) {
+        let ring = self.layout.operational(registers::COMMAND_RING);
+        // While the ring runs, the controller ignores the address in this register.
+        if self.registers.read_u32(ring) & registers::COMMAND_RING_RUNNING != 0 {
+            self.registers.write_u32(ring, registers::COMMAND_RING_ABORT);
+        }
+    }
+
+    /// Panics if there is no device, which only the code that removes devices can cause.
+    pub fn device(&mut self, slot: u8) -> &mut Device {
+        self.devices[usize::from(slot)].as_mut().expect("the slot has a device")
+    }
+
+    /// Sends a request without data.
+    pub fn request(&mut self, what: &'static str, slot: u8, setup: Setup) -> Result<(), UsbError> {
+        self.transfer(what, slot, setup, 0).map(drop)
+    }
+
+    /// Sends a request and copies the answer to `answer`. Returns how many bytes came.
+    pub fn read(
+        &mut self,
+        what: &'static str,
+        slot: u8,
+        setup: Setup,
+        answer: &mut [u8],
+    ) -> Result<usize, UsbError> {
+        let length = answer.len().min(self.device(slot).data.byte_length()) as u16;
+        let received = self.transfer(what, slot, setup, length)?;
+        self.device(slot).data.copy_to(0, &mut answer[..received]);
+        Ok(received)
+    }
+
+    fn transfer(
+        &mut self,
+        what: &'static str,
+        slot: u8,
+        setup: Setup,
+        length: u16,
+    ) -> Result<usize, UsbError> {
+        let device = self.device(slot);
+        let port = device.place.port;
+        let buffer = device.data.physical_address(0);
+        let blocks = Trb::control_transfer(setup, buffer, length)
+            .map(|trb| trb.map(|trb| device.control_ring.push(trb)));
+        self.transfer = Some(PendingTransfer { slot, blocks, missing: 0, result: None });
+        self.ring_doorbell(slot, CONTROL_ENDPOINT);
+        let mut is_unplugged = false;
+        let has_ended = self.process_until(REQUEST_TIME, |it| {
+            let status = it.port_status(port);
+            is_unplugged = !status.is_connected() || status.has_connection_changed();
+            is_unplugged || it.transfer.as_ref().is_some_and(|it| it.result.is_some())
+        })?;
+        let transfer = self.transfer.take();
+        if is_unplugged {
+            return Err(UsbError::Unplugged);
+        }
+        if !has_ended {
+            return Err(UsbError::Device("the device doesn't answer"));
+        }
+        after_taking_back();
+        match transfer.and_then(|it| it.result.map(|code| (code, it.missing))) {
+            Some((code, missing)) if code.has_moved_data() => {
+                Ok(usize::from(length).saturating_sub(missing as usize))
+            }
+            Some((code, _)) => {
+                self.restart_endpoint(slot, CONTROL_ENDPOINT)?;
+                Err(UsbError::Refused(what, code))
+            }
+            None => Err(UsbError::Controller("it lost a transfer")),
+        }
+    }
+
+    /// Lets an endpoint go on after an error, behind everything in its ring.
+    pub fn restart_endpoint(&mut self, slot: u8, endpoint: u8) -> Result<(), UsbError> {
+        self.execute("resetting an endpoint", Trb::reset_endpoint(slot, endpoint))?;
+        let device = self.device(slot);
+        let position = match &device.pipe {
+            Some(pipe) if pipe.number == endpoint => pipe.ring.position(),
+            _ => device.control_ring.position(),
+        };
+        let command = Trb::set_dequeue_pointer(slot, endpoint, position);
+        self.execute("moving an endpoint", command).map(drop)
+    }
+}

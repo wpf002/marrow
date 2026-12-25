@@ -14,6 +14,7 @@ pub mod network;
 pub mod pci;
 pub mod ps2;
 pub mod registers;
+pub mod usb;
 
 #[cfg(target_os = "none")]
 pub mod wait;
@@ -30,6 +31,7 @@ mod kernel_drivers {
     use super::pci::enumerate::find_functions;
     use super::pci::{FunctionInfo, PciDevice, PciError};
     use super::ps2;
+    use super::usb::xhci;
     use crate::acpi_tables::{DeviceHardware, IoApicLocation, TableReader, find_device_hardware};
     use crate::arch::apic;
     use crate::arch::io_apic::{self, IoApic, NoSuchInput, Polarity};
@@ -54,7 +56,8 @@ mod kernel_drivers {
         attach: fn(PciDevice) -> Result<(), DriverError>,
     }
 
-    const PCI_DRIVERS: &[PciDriver] = &[];
+    const PCI_DRIVERS: &[PciDriver] =
+        &[PciDriver { name: "USB controller", matches: xhci::is_controller, attach: xhci::attach }];
 
     static BLOCK_DEVICES: SpinLock<Vec<Arc<dyn BlockDevice>>> = SpinLock::new(Vec::new());
     static NETWORK_DEVICES: SpinLock<Vec<Arc<dyn NetworkDevice>>> = SpinLock::new(Vec::new());

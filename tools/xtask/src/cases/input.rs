@@ -1,10 +1,17 @@
 //! The cases for keyboards. The host types a script, and the guest must log exactly that.
 
+use std::cell::Cell;
+use std::fs::File;
+use std::path::Path;
+use std::thread;
+use std::time::Duration;
+
 use super::{DEFAULT_MEMORY, check_case};
 use crate::evidence::Evidence;
 use crate::guest::{Guest, Progress};
 use crate::harness::{Expectation, TestCase};
-use crate::rig::Rig;
+use crate::qemu::option_value;
+use crate::rig::{BuildRig, Rig};
 use crate::serial;
 
 /// The lines and the last two keys are mirrored in `kernel/src/guest_tests/input.rs`.
@@ -97,6 +104,8 @@ enum Step {
     /// Removes the keyboard. The guest must release what is still held.
     Unplug,
     Plug,
+    /// Plugs a keyboard and removes it after so many milliseconds, while the guest sets it up.
+    PlugBriefly(u64),
 }
 
 pub const ALL: &[TestCase] = &[
@@ -112,7 +121,112 @@ pub const ALL: &[TestCase] = &[
             check_typed(evidence, &fast_typing())
         })
     },
+    usb_case(
+        "usb",
+        "keys",
+        KEYS_PASSED,
+        |_| usb_typist(QEMU_CONTROLLER, all_keys()),
+        |evidence| check_typed(evidence, &all_keys()),
+    ),
+    // Full speed, another controller, and devices that the driver must leave alone.
+    usb_case("usb-among-others", "keys", KEYS_PASSED, among_others, |evidence| {
+        check_typed(evidence, &fast_typing())?;
+        check_others(evidence)
+    }),
+    usb_case(
+        "usb-under-load",
+        "keys-under-load",
+        KEYS_UNDER_LOAD_PASSED,
+        |_| usb_typist(QEMU_CONTROLLER, fast_typing()),
+        |evidence| check_typed(evidence, &fast_typing()),
+    ),
+    usb_case(
+        "usb-replug",
+        "keys",
+        KEYS_PASSED,
+        |_| usb_typist(QEMU_CONTROLLER, replugging()),
+        |evidence| {
+            check_typed(evidence, &replugging())?;
+            check_memory(evidence)
+        },
+    ),
 ];
+
+const QEMU_CONTROLLER: &[&str] = &["-device", "qemu-xhci", "-device", "usb-kbd,id=keyboard"];
+const OTHER_DEVICES: usize = 4;
+
+/// Without a PS/2 controller, because QEMU gives keys to only one keyboard.
+const fn usb_case(
+    name: &'static str,
+    guest_test: &'static str,
+    passed: &'static str,
+    rig: BuildRig,
+    check: fn(&Evidence) -> Result<(), String>,
+) -> TestCase {
+    TestCase {
+        machine: "q35,usb=off,i8042=off",
+        rig: Some(rig),
+        ..typing_case(name, guest_test, passed, check)
+    }
+}
+
+fn usb_typist(arguments: &[&str], steps: Vec<Step>) -> Result<Box<dyn Rig>, String> {
+    typist(arguments, Some("[info] USB keyboard "), steps)
+}
+
+fn among_others(directory: &Path) -> Result<Box<dyn Rig>, String> {
+    let disk = directory.join("stick.img");
+    File::create(&disk)
+        .and_then(|file| file.set_len(1 << 20))
+        .map_err(|error| format!("cannot create {}: {error}", disk.display()))?;
+    let drive = format!("if=none,id=stick,format=raw,file={}", option_value(&disk)?);
+    let arguments = [
+        "-device",
+        "nec-usb-xhci,p2=8,p3=8",
+        "-drive",
+        &drive,
+        "-device",
+        "usb-storage,drive=stick",
+        "-device",
+        "usb-tablet",
+        "-device",
+        "usb-hub",
+        "-device",
+        "usb-mouse",
+        "-device",
+        "usb-kbd,usb_version=1",
+    ];
+    usb_typist(&arguments, fast_typing())
+}
+
+fn check_others(evidence: &Evidence) -> Result<(), String> {
+    let is_other =
+        |line: &&String| line.starts_with("[info] USB device ") && line.ends_with(" has no driver");
+    let count = evidence.serial.iter().filter(is_other).count();
+    if count == OTHER_DEVICES {
+        Ok(())
+    } else {
+        Err(format!("the guest found {count} other USB devices, not {OTHER_DEVICES}"))
+    }
+}
+
+/// The guest must have the same memory free each time that the same devices are plugged in.
+fn check_memory(evidence: &Evidence) -> Result<(), String> {
+    let reports: Vec<&String> = evidence
+        .serial
+        .iter()
+        .filter(|line| line.starts_with("[test] keys: ") && *line != READY)
+        .collect();
+    match reports.as_slice() {
+        [first, rest @ ..] if rest.len() >= 2 => {
+            match rest.iter().find(|report| *report != first) {
+                Some(other) => Err(format!("{first:?} became {other:?}")),
+                None => Ok(()),
+            }
+        }
+        _ => Err(format!("the guest reported its memory only {} times", reports.len())),
+    }
+}
 
 const fn typing_case(
     name: &'static str,
@@ -164,6 +278,27 @@ fn fast_typing() -> Vec<Step> {
     steps
 }
 
+/// Removes the keyboard at rest, with keys held and while the guest sets it up.
+fn replugging() -> Vec<Step> {
+    const ROUNDS: u64 = 25;
+    const REPORT_KEY: &str = "f11";
+    let mut steps = tap("a").to_vec();
+    for round in 0..ROUNDS {
+        steps.extend([Step::Unplug, Step::Plug]);
+        steps.extend(tap("h"));
+        steps.extend([Step::Key("e", true), Step::Key("1", true), Step::Unplug]);
+        // The guest waits 100 ms until it touches a new device.
+        steps.push(Step::PlugBriefly(if round % 4 == 0 { round } else { 90 + round * 3 }));
+        steps.push(Step::Plug);
+        steps.extend(["l", "up", "caps_lock"].into_iter().flat_map(tap));
+        if round % 5 == 4 {
+            steps.extend(tap(REPORT_KEY));
+        }
+    }
+    steps.extend(tap(LAST_KEY));
+    steps
+}
+
 /// What the kernel must log for the steps.
 fn expected_lines(steps: &[Step]) -> Vec<String> {
     let mut lines = Vec::new();
@@ -186,7 +321,7 @@ fn expected_lines(steps: &[Step]) -> Vec<String> {
                     lines.push(expected_line(key, false, &held, has_caps_lock));
                 }
             }
-            Step::Plug => {}
+            Step::Plug | Step::PlugBriefly(_) => {}
         }
     }
     lines
@@ -273,6 +408,22 @@ impl Typist {
         wait_for_count(guest, count, |line| line.starts_with(start))
             .map_err(|error| format!("waiting for keyboard {count}: {error}"))
     }
+
+    fn count_keyboards(&self, guest: &mut Guest) -> Result<usize, String> {
+        // The guest may still be about to log a line for what it did before the end.
+        thread::sleep(Duration::from_millis(300));
+        let count = Cell::new(0);
+        let start = self.keyboard_line.unwrap_or_default();
+        guest.wait(|lines| {
+            count.set(count_lines(lines, |line| line.starts_with(start)));
+            Progress::Done
+        })?;
+        Ok(count.get())
+    }
+}
+
+fn count_lines(lines: &[String], is_counted: impl Fn(&str) -> bool) -> usize {
+    lines.iter().filter(|line| is_counted(line)).count()
 }
 
 fn wait_for_count(
@@ -282,7 +433,7 @@ fn wait_for_count(
 ) -> Result<(), String> {
     guest.wait(|lines| match serial::first_failure(lines) {
         Some(failure) => Progress::Failed(failure.to_owned()),
-        None if lines.iter().filter(|line| is_counted(line)).count() >= count => Progress::Done,
+        None if count_lines(lines, &is_counted) >= count => Progress::Done,
         None => Progress::Running,
     })
 }
@@ -311,6 +462,13 @@ impl Rig for Typist {
                     guest.qmp()?.plug(PLUGGED_KEYBOARD)?;
                     keyboard_count += 1;
                     self.wait_for_keyboards(guest, keyboard_count)?;
+                }
+                Step::PlugBriefly(milliseconds) => {
+                    guest.qmp()?.plug(PLUGGED_KEYBOARD)?;
+                    thread::sleep(Duration::from_millis(milliseconds));
+                    guest.qmp()?.unplug(KEYBOARD_ID)?;
+                    // If it was there for long enough, the guest has said so.
+                    keyboard_count = self.count_keyboards(guest)?;
                 }
             }
             let event_count = expected_lines(&self.steps[..=index]).len();
