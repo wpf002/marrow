@@ -16,6 +16,8 @@ Usage: cargo xtask <command>
        [--only <case>]
       Boot the released image and the one with the guest tests headless, and check the serial log
       and the screen
+  check-programs --released-kernel <path> --guest-test-kernel <path> --programs <directory>
+      Check that only the kernel with the guest tests holds the test programs
 
 MARROW_FIRMWARE overrides the path of the UEFI firmware given to QEMU.";
 
@@ -33,6 +35,11 @@ pub enum Command {
         image: PathBuf,
     },
     Test(TestOptions),
+    CheckPrograms {
+        released_kernel: PathBuf,
+        guest_test_kernel: PathBuf,
+        programs: PathBuf,
+    },
     /// Used by `xtask` to start itself, so it isn't in the usage text.
     Supervise {
         program: OsString,
@@ -76,6 +83,17 @@ pub fn parse(mut arguments: impl Iterator<Item = OsString>) -> Result<Command, S
                     .transpose()?,
                 only: options.take("--only").map(parse_case_name).transpose()?,
             }))
+        }
+        Some("check-programs") => {
+            let mut options = Options::parse(
+                arguments,
+                &["--released-kernel", "--guest-test-kernel", "--programs"],
+            )?;
+            Ok(Command::CheckPrograms {
+                released_kernel: options.required("--released-kernel")?.into(),
+                guest_test_kernel: options.required("--guest-test-kernel")?.into(),
+                programs: options.required("--programs")?.into(),
+            })
         }
         Some(supervisor::SUBCOMMAND) => {
             let program = arguments.next().ok_or("no program to supervise")?;

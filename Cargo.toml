@@ -5,10 +5,13 @@ members = [
     "crates/abi",
     "crates/bootinfo",
     "crates/diskimage",
+    "crates/elf",
     "crates/font",
     "crates/paging",
+    "crates/usertests",
     "kernel",
     "tools/xtask",
+    "user",
 ]
 
 [workspace.package]

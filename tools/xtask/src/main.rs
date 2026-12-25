@@ -8,6 +8,7 @@ mod harness;
 mod image;
 mod json;
 mod ppm;
+mod programs;
 mod qemu;
 mod qmp;
 mod screen;
@@ -36,6 +37,9 @@ fn run() -> Result<ExitCode, String> {
         Command::Image { loader, kernel, out } => image::build(&loader, &kernel, &out)?,
         Command::Run { image } => qemu::run_interactive(&image)?,
         Command::Test(options) => harness::run_all(cases::ALL, &options)?,
+        Command::CheckPrograms { released_kernel, guest_test_kernel, programs } => {
+            programs::check(&released_kernel, &guest_test_kernel, &programs)?;
+        }
         Command::Supervise { program, arguments } => return supervisor::run(program, arguments),
     }
     Ok(ExitCode::SUCCESS)

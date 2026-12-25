@@ -9,6 +9,7 @@ workspace = true
 
 [dependencies]
 bootinfo = { path = "../crates/bootinfo" }
+elf = { path = "../crates/elf" }
 paging = { path = "../crates/paging" }
 uefi = "=0.42.0"
 

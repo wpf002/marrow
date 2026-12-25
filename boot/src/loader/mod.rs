@@ -8,13 +8,13 @@ mod memory;
 mod serial;
 
 use boot::acpi::find_rsdp;
-use boot::elf::KernelImage;
-use boot::plan::{PhysicalLayout, direct_map_size, kernel_mappings};
+use boot::plan::{KERNEL_IMAGE_RANGE, PhysicalLayout, direct_map_size, kernel_mappings};
 use boot::regions::{Claim, build_regions, physical_memory_end, region_capacity};
 use bootinfo::layout::{BOOT_STACK_SIZE, BOOT_STACK_TOP, DIRECT_MAP_BASE};
 use bootinfo::{BootInfo, FramebufferInfo, MAGIC, MemoryRegion, RegionKind, VERSION};
 use core::fmt::Write;
 use core::panic::PanicInfo;
+use elf::Image;
 use error::LoaderError;
 use memory::{allocate_array, loader_claim, physical_address};
 use paging::{ContiguousTables, PageTables, Table, table_capacity};
@@ -65,11 +65,11 @@ fn prepare() -> Result<Handoff, LoaderError> {
     cpu::check_features()?;
     let kernel_file = kernel::read_file()?;
     log!("read \\marrow\\kernel.elf, {} bytes", kernel_file.len());
-    let image = KernelImage::parse(&kernel_file)?;
+    let image = Image::parse(&kernel_file, KERNEL_IMAGE_RANGE)?;
     let kernel_memory = kernel::load(&image)?;
     log!(
         "loaded {} segments at {:#x}, entry {:#x}",
-        image.segments.len(),
+        image.segments().len(),
         physical_address(kernel_memory),
         image.entry
     );
@@ -123,11 +123,11 @@ fn measure_memory() -> Result<u64, LoaderError> {
 }
 
 fn build_page_tables(
-    image: &KernelImage,
+    image: &Image,
     layout: &PhysicalLayout,
     direct_map_size: u64,
 ) -> Result<&'static mut [Table], LoaderError> {
-    let mappings = kernel_mappings(image, layout, direct_map_size);
+    let mappings = kernel_mappings(image.segments(), layout, direct_map_size);
     let tables = allocate_array(table_capacity(&mappings), Table::EMPTY)?;
     let physical_base = physical_address(tables);
     let mut page_tables = PageTables::new(ContiguousTables::new(tables, physical_base))?;

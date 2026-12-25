@@ -1,0 +1,18 @@
+[package]
+name = "user"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+abi = { path = "../crates/abi" }
+
+[build-dependencies]
+abi = { path = "../crates/abi" }
+
+[features]
+# Builds the programs that the guest tests start.
+test-programs = []
