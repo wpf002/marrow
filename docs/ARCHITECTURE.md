@@ -10,7 +10,7 @@ This describes the intended design. [STATUS.md](STATUS.md) says which parts exis
 4. It builds new page tables, exits boot services, collects the final memory map, loads CR3 and jumps to the kernel.
 5. The kernel receives a pointer to `BootInfo`, a `#[repr(C)]` struct defined in `crates/bootinfo`. A magic value and version are checked before any other field is read.
 6. The kernel loads its own GDT, TSS and IDT, then its own page tables. The loader's tables also cover holes and device memory, so they serve only until then.
-7. It finds the local APIC through ACPI, calibrates its timer and the clock, and starts the scheduler. The boot code goes on as the thread `main`. It runs the program `hello` in user mode and waits for it. If any of this fails, the kernel logs the reason and stops.
+7. It finds the local APIC through ACPI, calibrates its timer and the clock, and starts the scheduler. The boot code goes on as the thread `main`. It starts the drivers. A device that is missing or fails is reported and left out. Then it runs the program `hello` in user mode and waits for it. If anything but a driver fails, the kernel logs the reason and stops.
 
 ## Virtual memory
 
@@ -34,7 +34,7 @@ A monolithic kernel. Drivers run in ring 0. It uses one CPU; other cores stay pa
 
 | Module | Responsibility |
 |---|---|
-| `arch` | GDT, TSS, IDT, exception and interrupt entry, context switch, local APIC, port I/O, CPU features |
+| `arch` | GDT, TSS, IDT, exception and interrupt entry, context switch, local APIC, I/O APIC, port I/O, CPU features |
 | `interrupts` | What each interrupt vector does |
 | `sync` | Locks that are safe against interrupts and preemption |
 | `memory` | Physical frame allocator, page tables, heap, user address spaces, checked access to user memory |
@@ -62,12 +62,15 @@ The legacy PIC is remapped and masked. The local APIC is used through its regist
 | Vector | Use | End of interrupt |
 |---|---|---|
 | 0 to 31 | CPU exceptions and NMI. Fatal in the kernel. In user mode they end the process, except NMI, double fault and machine check, which are always fatal | None |
+| `0x40` to `0x5f` | Devices, one vector for each interrupt line | Before the waiting threads are woken |
 | `0xe0` | Timer | Before the scheduler runs, which may switch threads |
 | `0xe1` | Raised by `int` to give up the CPU | None |
 | `0xff` | Spurious | None |
 | Others | Counted and ignored. The firmware may have left one pending | Only if the APIC has the vector in service |
 
-Interrupt handlers run on the kernel stack of the interrupted thread with interrupts masked, and never log.
+Interrupt handlers run on the kernel stack of the interrupted thread with interrupts masked, and never log. For a device they only wake the threads that wait for its `InterruptLine`, and those do the work.
+
+PCI devices send their interrupts as MSI-X or MSI messages. PCI's shared interrupt pins aren't used: a driver whose device has no messages polls, by waiting for its line with a short timeout. The I/O APIC is used for the keyboard interrupt only.
 
 A page fault or debug exception from user mode arrives on an IST stack, but handling it can block. The entry code therefore first moves the frame to the kernel stack of the thread. Every entry clears the direction and alignment check flags, because the second one suspends SMAP and may be set by a program or by an interrupted copy of user memory.
 
@@ -83,7 +86,7 @@ The time stamp counter and the APIC timer are both measured at boot against the 
 - A switch saves `rbx`, `rbp`, `r12` to `r15` and the stack pointer. The interrupt entry saves all general registers, which covers the rest when a thread is preempted.
 - The kernel is compiled without floating point. `CR0.TS` is set while a kernel thread runs, which turns any such instruction into exception 7.
 - A switch from or to a process also saves or restores its FPU state, loads its page tables or the kernel's, sets the stack for entries from user mode, and clears `ds`, `es`, `fs` and `gs`.
-- `task::sleep` wakes at the first tick at or after its deadline. `WaitQueue::wait_until` checks its condition and queues the thread with interrupts masked, so no wakeup is lost.
+- `task::sleep` wakes at the first tick at or after its deadline. `WaitQueue::wait_until` checks its condition and queues the thread with interrupts masked, so no wakeup is lost. `wait_until_timeout` does the same and gives up at a deadline.
 
 ### Locks
 
@@ -130,6 +133,17 @@ User code enters through `SYSCALL`. The number is in `rax`, arguments in `rdi`, 
 - The way back is always `iretq`. `SYSRET` can fault in ring 0 on a return address that isn't canonical, and runs in ring 0 on the user's stack. The last page of the lower half is never mapped, so the address after a `SYSCALL` is always canonical.
 - Every user pointer and length is checked for overflow, for lying in the user range, and for mapped pages with the needed permission. Data is copied through one pair of functions, `copy_from_user` and `copy_to_user`. No other code uses a user address. A page fault in the copy instruction makes the call fail, and a fault anywhere else in the kernel is fatal.
 
+### Drivers
+
+`drivers::init` runs once, on the thread `main`. It finds the PCI Express configuration space through the ACPI table MCFG and walks the buses behind every bridge. Each function goes to the first driver in `PCI_DRIVERS` that matches it. Without an MCFG there are no PCI devices.
+
+- `PciDevice` stands for one function and belongs to its driver. It maps BARs, turns on memory access by the device, and routes interrupts.
+- `DmaBuffer` is physically contiguous memory for a device. Its contents are read and written with volatile accesses only, because the device can change them at any time. Dropping one leaks it. `release` frees it and is `unsafe`, because the caller must have stopped the device.
+- `wait_for` polls a condition with a time limit. No wait for hardware goes without one.
+- Disks implement `BlockDevice` and network cards `NetworkDevice`. The rest of the kernel uses only these.
+
+What a device says is untrusted. Indexes, lengths, ids and offsets are read once, checked, and then used. There is no IOMMU, so a device that writes to memory it wasn't given can't be stopped.
+
 ### Storage
 
 MarrowFS is a block filesystem with 4 KiB blocks, a superblock, allocation bitmaps, inodes with extents, and a metadata journal replayed at mount. Disks use GPT.
@@ -142,7 +156,9 @@ The compositor is a user process that owns the framebuffer. Clients draw into sh
 
 ## Testing
 
-A host tool, `tools/xtask`, boots a fresh copy of the disk image in headless QEMU with a time limit. It waits for a completion line on the serial log, captures the screen over QMP, and decodes the text by matching glyph cells. A test passes only if the expected serial and screen lines are present. A timeout, an early exit, or an error or panic line from the loader or kernel is a failure.
+A host tool, `tools/xtask`, boots a fresh copy of the disk image in headless QEMU with a time limit. It waits for a completion line on the serial log, captures the screen over QMP, and decodes the text by matching glyph cells. A test passes only if the expected serial and screen lines are present. A timeout, an early exit, an error or panic line from the loader or kernel, or a warning that the case doesn't expect is a failure.
+
+A case can add devices to its machine through a `Rig`, which also prepares their files, acts as their peer while the guest runs, and checks the files after QEMU has ended. A case can boot twice with the same disks.
 
 Tests that run inside the kernel are compiled only with the `guest-tests` feature, into a second kernel and disk image. The host names the test to run through QEMU's fw_cfg item `opt/org.marrowos/test`. The released image has none of this code. Tests of user mode start programs from `user/`, which are embedded only in that second kernel, and compare how each one ended with what it should have run into.
 
