@@ -86,7 +86,7 @@ pub fn run(program: &str, argument: u64, expected: ExitStatus) -> bool {
 }
 
 /// Starts all programs before it waits for the first.
-fn run_together(programs: &[(&str, u64, ExitStatus)]) -> bool {
+pub fn run_together(programs: &[(&str, u64, ExitStatus)]) -> bool {
     let children: Vec<Option<ProcessId>> =
         programs.iter().map(|&(program, argument, _)| start(program, argument)).collect();
     let mut all_hold = true;
