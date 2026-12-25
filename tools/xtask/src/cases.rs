@@ -181,6 +181,12 @@ pub const ALL: &[TestCase] = &[
     fault_case("panic-locked", ExpectedFault::Panic { message: "the outputs are locked" }),
     check_case("preemption", "preemption", "[info] test passed: preemption", DEFAULT_MEMORY),
     check_case(
+        "deferred-switch",
+        "deferred-switch",
+        "[info] test passed: deferred-switch",
+        DEFAULT_MEMORY,
+    ),
+    check_case(
         "register-preservation",
         "register-preservation",
         "[info] test passed: register-preservation",

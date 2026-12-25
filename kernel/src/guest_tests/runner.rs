@@ -41,6 +41,7 @@ const TESTS: &[GuestTest] = &[
     GuestTest { name: "host-nmi", body: Body::Fault(faults::wait_for_nmi) },
     GuestTest { name: "panic-locked", body: Body::Fault(faults::panic_with_locked_outputs) },
     GuestTest { name: "preemption", body: Body::Check(threads::preemption) },
+    GuestTest { name: "deferred-switch", body: Body::Check(threads::deferred_switch) },
     GuestTest { name: "register-preservation", body: Body::Check(threads::register_preservation) },
     GuestTest { name: "sleep", body: Body::Check(threads::sleep) },
     GuestTest { name: "wait-queue", body: Body::Check(threads_waiting::wait_queue) },

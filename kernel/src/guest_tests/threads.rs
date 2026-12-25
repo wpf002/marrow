@@ -2,10 +2,12 @@
 
 use super::registers;
 use crate::error;
+use crate::sync::ThreadLock;
 use crate::task::{self, JoinHandle};
 use crate::time::{self, Instant};
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use core::hint::spin_loop;
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use core::time::Duration;
 
 /// Starts one thread per item and returns once all have finished. False if one couldn't start.
@@ -54,6 +56,48 @@ pub fn preemption() -> bool {
         error!("preemption: the threads' progress is {progress:?}");
     }
     have_run && is_fair
+}
+
+/// A tick while a [`ThreadLock`] is held must not switch threads, but releasing the lock must.
+pub fn deferred_switch() -> bool {
+    const ROUNDS: usize = 20;
+    static LOCK: ThreadLock<()> = ThreadLock::new(());
+    static PROGRESS: AtomicU64 = AtomicU64::new(0);
+    static IS_DONE: AtomicBool = AtomicBool::new(false);
+
+    let other = match task::spawn("opponent", || {
+        while !IS_DONE.load(Ordering::Relaxed) {
+            PROGRESS.fetch_add(1, Ordering::Relaxed);
+        }
+    }) {
+        Ok(handle) => handle,
+        Err(error) => {
+            error!("deferred-switch: {error}");
+            return false;
+        }
+    };
+    let mut early_switches = 0;
+    let mut missed_switches = 0;
+    for _ in 0..ROUNDS {
+        let guard = LOCK.lock();
+        let before = PROGRESS.load(Ordering::Relaxed);
+        let start = time::ticks();
+        while time::ticks() == start {
+            spin_loop();
+        }
+        let at_release = PROGRESS.load(Ordering::Relaxed);
+        drop(guard);
+        let after = PROGRESS.load(Ordering::Relaxed);
+        early_switches += usize::from(at_release != before);
+        missed_switches += usize::from(after == at_release);
+    }
+    IS_DONE.store(true, Ordering::Relaxed);
+    other.join();
+    let is_correct = early_switches == 0 && missed_switches == 0;
+    if !is_correct {
+        error!("deferred-switch: {early_switches} early and {missed_switches} missed switches");
+    }
+    is_correct
 }
 
 /// Threads fill the registers with values of their own and must find them intact, both across

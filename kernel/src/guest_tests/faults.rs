@@ -5,9 +5,10 @@ use super::threads_load;
 use crate::log::Level;
 use crate::memory::stack_slots;
 use crate::task::{self, JoinHandle};
-use crate::{arch, log, memory};
+use crate::{arch, log, memory, time};
 use bootinfo::layout;
 use core::arch::asm;
+use core::fmt;
 use core::hint::{black_box, spin_loop};
 use core::sync::atomic::AtomicU8;
 use core::time::Duration;
@@ -139,16 +140,31 @@ pub fn overflow_thread_stack(_name: &str) {
     overflowing.join();
 }
 
-/// Panics in one thread while others log. Their lines may come only before the report.
+/// Panics in one thread while others log. Their lines may come only before the report, although
+/// writing it takes several time slices.
 pub fn panic_in_thread(_name: &str) {
     const LOGGERS: usize = 3;
     /// Leaves time for some lines.
     const DELAY: Duration = Duration::from_millis(200);
     spawn_or_panic("panicking", || {
         task::sleep(DELAY);
-        panic!("a thread gives up");
+        panic!("a thread {}gives up", SlowText);
     });
     threads_load::log_forever(LOGGERS);
+}
+
+/// Empty text that takes longer to format than a time slice.
+struct SlowText;
+
+impl fmt::Display for SlowText {
+    fn fmt(&self, _: &mut fmt::Formatter) -> fmt::Result {
+        const DURATION: Duration = Duration::from_millis(50);
+        let end = time::now() + DURATION;
+        while time::now() < end {
+            spin_loop();
+        }
+        Ok(())
+    }
 }
 
 fn spawn_or_panic(name: &'static str, entry: fn()) -> JoinHandle {

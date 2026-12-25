@@ -40,7 +40,8 @@ Unverified:
 
 - The time stamp counter keeping a constant rate on real CPUs. The kernel doesn't check for that feature, which emulated CPUs lack.
 - A boot on firmware without a MADT. OVMF needs ACPI itself, so the QEMU case hides the root pointer from the kernel, and unit tests cover missing and broken tables.
-- A panic inside the scheduler's own critical section, and a wait queue woken directly by an interrupt handler.
+- A wait queue woken directly by an interrupt handler.
+- A panic while the scheduler's lock is held has no automated case. It was run by hand once from a thread and once from a tick, and both reports were complete.
 - `bootstrap.sh` upgrading a real old QEMU. Only its version check was run.
 - Nothing has run on physical hardware. That includes the PIC delays and a CPU without SMEP, SMAP or UMIP, which was only emulated.
 - A framebuffer above 4 GiB, and RGB pixel order or padded stride in a real boot.
@@ -70,7 +71,7 @@ Unverified:
 | 2026-12-24 | `acpi` 5.2.0 without default features | Version 6 needs a nightly compiler |
 | 2026-12-24 | The clock uses the time stamp counter, calibrated against the ACPI power management timer | Counted ticks run late when interrupts are masked. The reference has a fixed frequency and is easy to read |
 | 2026-12-24 | xAPIC mode through mapped registers | Every x86_64 CPU so far has it, and firmware normally leaves it active |
-| 2026-12-24 | 100 ticks a second, one tick per slice | Short enough for interactive use, and rare enough that a loaded test host keeps up |
+| 2026-12-24 | 100 ticks a second, one tick per slice | Short enough for interactive use, and rare enough for emulation. On an overloaded test host ticks still merge, so `timer-rate` looks for one 200 ms window without a pause |
 | 2026-12-24 | No FPU state in the kernel, enforced with `CR0.TS` | The kernel target compiles without floating point, so saving it would cost time for nothing |
 | 2026-12-24 | `SpinLock` masks interrupts, and the log only disables preemption | Masked sections stay short, while a log line can take milliseconds |
 | 2026-12-24 | A lock that is already held panics instead of waiting | On one CPU the wait would never end |

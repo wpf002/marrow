@@ -93,7 +93,8 @@ const REPORT_NONE: u8 = 0;
 const REPORT_RUNNING: u8 = 1;
 /// A second fatal error struck during the report of the first.
 const REPORT_NESTED: u8 = 2;
-/// Everything about the first error is out.
+/// The first error is out on serial and on the screen, except for the closing line on serial. Set
+/// before that line, so that a later NMI is never reported as a second error.
 const REPORT_COMPLETE: u8 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

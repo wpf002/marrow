@@ -8,33 +8,33 @@ pub fn timer_rate() -> bool {
     measure_rate().inspect_err(|failure| error!("timer-rate: {failure}")).is_ok() && is_monotonic()
 }
 
-/// The host may stop the CPU of a virtual machine at any time. Then ticks merge, more than half of
-/// them on a host with three times as much work as processors, and the two clocks are read some
-/// milliseconds apart. Neither can happen in every window, but a wrong speed shows in all of them.
+/// The host may stop the CPU of a virtual machine at any time. Then ticks merge, and the two clocks
+/// are read some milliseconds apart. On a host with several times as much work as processors that
+/// spoils most windows, but not every one, while a wrong speed shows in all of them.
 fn measure_rate() -> Result<(), &'static str> {
     const SECOND: u64 = pm_timer::FREQUENCY;
     const LONG_WINDOWS: u32 = 5;
     const CLOCK_TOLERANCE_PER_MILLE: u64 = 3;
-    /// Merged ticks may be made up for, but a timer at twice the speed must fail.
-    const MOST_TICK_PERCENT: u64 = 150;
-    const SHORT_WINDOWS: u32 = 30;
-    /// Of the 50 ticks in a short window, 5 may be missing.
+    /// Ticks from before a window may be made up for within it.
+    const MOST_TICK_PERCENT: u64 = 110;
+    /// Short enough to fit between two pauses of the CPU.
+    const SHORT_WINDOW: u64 = SECOND / 5;
+    const SHORT_WINDOWS: u32 = 100;
+    /// Of the 20 ticks in a short window, 2 may be missing.
     const LEAST_TICK_PERCENT: u64 = 90;
 
-    let has_right_speed = |window: &Window| {
-        let tolerance = window.expected_clock * CLOCK_TOLERANCE_PER_MILLE / 1000;
-        window.clock.abs_diff(window.expected_clock) <= tolerance
+    let is_not_too_fast = |window: &Window| {
+        let Window { ticks, expected_ticks, clock, expected_clock } = window;
+        info!("{ticks} ticks, not {expected_ticks}, and {clock} us, not {expected_clock} us");
+        let tolerance = expected_clock * CLOCK_TOLERANCE_PER_MILLE / 1000;
+        clock.abs_diff(*expected_clock) <= tolerance
+            && ticks * 100 <= expected_ticks * MOST_TICK_PERCENT
     };
-    let long = find_window(LONG_WINDOWS, SECOND, has_right_speed)?
-        .ok_or("the clock runs at a wrong speed")?;
-    let Window { ticks, expected_ticks, clock, expected_clock } = long;
-    info!("{ticks} ticks, not {expected_ticks}, and {clock} us, not {expected_clock} us");
-    if ticks * 100 > expected_ticks * MOST_TICK_PERCENT {
-        return Err("too many ticks");
-    }
+    find_window(LONG_WINDOWS, SECOND, is_not_too_fast)?
+        .ok_or("the clock runs at a wrong speed, or there are too many ticks")?;
     let has_most_ticks =
         |window: &Window| window.ticks * 100 >= window.expected_ticks * LEAST_TICK_PERCENT;
-    find_window(SHORT_WINDOWS, SECOND / 2, has_most_ticks)?.ok_or("too few ticks")?;
+    find_window(SHORT_WINDOWS, SHORT_WINDOW, has_most_ticks)?.ok_or("too few ticks")?;
     Ok(())
 }
 

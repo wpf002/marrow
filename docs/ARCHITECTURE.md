@@ -45,7 +45,7 @@ A monolithic kernel. Drivers run in ring 0. It uses one CPU; other cores stay pa
 | `fs` | VFS and MarrowFS |
 | `net` | ARP, IPv4, ICMP, UDP, TCP, DHCP, DNS |
 
-Dependencies run downward: `syscall` uses `process`, `fs` and `net`; those use `task`, `memory` and `drivers`; `arch` depends on none of them. The exceptions are the two entry paths, which call `log` to report an exception and `interrupts` to handle an interrupt.
+Dependencies run downward: `syscall` uses `process`, `fs` and `net`; those use `task`, `memory` and `drivers`; `arch` depends on none of them. The exceptions are the two entry paths, which call `log` to report an exception and `interrupts` to handle an interrupt, and `arch::request_reschedule`, which raises a vector that `interrupts` defines.
 
 ### Interrupts
 
