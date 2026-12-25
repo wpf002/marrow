@@ -20,6 +20,10 @@ pub struct ThreadId {
     serial: u64,
 }
 
+/// Tells wait queues apart. Two that exist at the same time have different ones.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WaitChannel(pub usize);
+
 /// What a thread has while it belongs to a process.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UserThread {
@@ -36,6 +40,8 @@ pub struct Thread<Stack> {
     pub stack_pointer: u64,
     /// Valid only while the thread sleeps.
     pub wake_time: Instant,
+    /// What can wake the thread before that time.
+    pub channel: Option<WaitChannel>,
     /// The thread that waits for this one to finish.
     pub joiner: Option<ThreadIndex>,
     pub user: Option<UserThread>,
@@ -68,6 +74,7 @@ impl<Stack> ThreadTable<Stack> {
             stack,
             stack_pointer,
             wake_time: Instant::from_nanoseconds(0),
+            channel: None,
             joiner: None,
             user: None,
             serial,
@@ -126,6 +133,29 @@ impl ThreadQueue {
             self.last = None;
         }
         Some(thread)
+    }
+
+    /// Takes out the first thread that waits for `channel`.
+    pub fn remove_waiter<Stack>(
+        &mut self,
+        table: &mut ThreadTable<Stack>,
+        channel: WaitChannel,
+    ) -> Option<ThreadIndex> {
+        let mut previous = None;
+        let mut candidate = self.first?;
+        while table[candidate].channel != Some(channel) {
+            previous = Some(candidate);
+            candidate = table[candidate].next?;
+        }
+        let next = table[candidate].next.take();
+        match previous {
+            Some(previous) => table[previous].next = next,
+            None => self.first = next,
+        }
+        if next.is_none() {
+            self.last = previous;
+        }
+        Some(candidate)
     }
 
     /// Keeps the queue sorted by wake time. Threads with the same one stay in the order in which
@@ -197,6 +227,24 @@ mod tests {
         let first = queue.pop(&mut table).unwrap();
         queue.push(&mut table, first);
         assert_eq!(drain(&mut queue, &mut table), [threads[1], threads[2], threads[0]]);
+    }
+
+    #[test]
+    fn a_waiter_can_leave_from_anywhere_in_the_queue() {
+        const CHANNEL: WaitChannel = WaitChannel(1);
+        for leaving in 0..3 {
+            let (mut table, threads) = table_with(4);
+            let mut queue = ThreadQueue::EMPTY;
+            assert_eq!(queue.remove_waiter(&mut table, CHANNEL), None);
+            threads[..3].iter().for_each(|&thread| queue.push(&mut table, thread));
+            table[threads[leaving]].channel = Some(CHANNEL);
+            assert_eq!(queue.remove_waiter(&mut table, WaitChannel(2)), None);
+            assert_eq!(queue.remove_waiter(&mut table, CHANNEL), Some(threads[leaving]));
+            queue.push(&mut table, threads[3]);
+            let mut expected = threads.clone();
+            expected.remove(leaving);
+            assert_eq!(drain(&mut queue, &mut table), expected);
+        }
     }
 
     #[test]

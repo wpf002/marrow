@@ -48,7 +48,7 @@ impl<W: Write> Client<W> {
 
     /// Sends an NMI to the guest through its local APIC.
     pub fn inject_nmi(&mut self) -> Result<(), String> {
-        self.execute("{\"execute\":\"inject-nmi\"}")
+        self.execute("{\"execute\":\"inject-nmi\"}").map(drop)
     }
 
     /// Saves the display as a PPM file. QEMU answers once the file is complete.
@@ -58,9 +58,11 @@ impl<W: Write> Client<W> {
         self.execute(&format!(
             "{{\"execute\":\"screendump\",\"arguments\":{{\"filename\":{filename}}}}}"
         ))
+        .map(drop)
     }
 
-    fn execute(&mut self, command: &str) -> Result<(), String> {
+    /// Sends a command, which is a JSON object on one line, and returns what QEMU answers.
+    pub fn execute(&mut self, command: &str) -> Result<Value, String> {
         writeln!(self.commands, "{command}")
             .and_then(|()| self.commands.flush())
             .map_err(|error| format!("cannot send a QMP command: {error}"))?;
@@ -68,8 +70,8 @@ impl<W: Write> Client<W> {
         loop {
             // Events may arrive before the reply.
             let message = self.receive(deadline)?;
-            if message.get("return").is_some() {
-                return Ok(());
+            if let Some(answer) = message.get("return") {
+                return Ok(answer.clone());
             }
             if let Some(error) = message.get("error") {
                 let description = error.get("desc").and_then(Value::as_str);

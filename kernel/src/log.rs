@@ -15,6 +15,8 @@ use core::sync::atomic::{AtomicU8, Ordering};
 #[derive(Clone, Copy)]
 pub enum Level {
     Info,
+    /// Something doesn't work, and the kernel goes on without it.
+    Warning,
     Error,
     /// Text from a program.
     User,
@@ -26,6 +28,7 @@ impl Level {
     const fn prefix(self) -> &'static str {
         match self {
             Self::Info => "[info] ",
+            Self::Warning => "[warning] ",
             Self::Error => "[error] ",
             Self::User => "[user] ",
             #[cfg(feature = "guest-tests")]
@@ -38,6 +41,13 @@ impl Level {
 macro_rules! info {
     ($($argument:tt)*) => {
         $crate::log::write($crate::log::Level::Info, format_args!($($argument)*))
+    };
+}
+
+#[macro_export]
+macro_rules! warning {
+    ($($argument:tt)*) => {
+        $crate::log::write($crate::log::Level::Warning, format_args!($($argument)*))
     };
 }
 

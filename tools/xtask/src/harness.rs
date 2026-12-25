@@ -10,15 +10,11 @@ use std::time::{Duration, Instant};
 
 use crate::evidence::Evidence;
 use crate::fault::{self, ExpectedFault};
+use crate::guest::{Guest, Progress};
 use crate::qemu::{self, Machine, Setup};
+use crate::rig::{BuildRig, Rig};
 use crate::{ppm, screen, serial};
 
-const POLL_INTERVAL: Duration = Duration::from_millis(50);
-/// Lets the rest of a panic message reach the log before the machine is stopped.
-const FAILURE_GRACE: Duration = Duration::from_millis(500);
-/// How long the guest may take from the first line of a panic report to the last. It draws the
-/// report on the screen in between.
-const REPORT_TIME_LIMIT: Duration = Duration::from_secs(30);
 /// How long a kernel that wrongly reacts to an NMI gets to show it on serial.
 const NMI_GRACE: Duration = Duration::from_millis(300);
 const REPORTED_LINES: usize = 25;
@@ -48,6 +44,13 @@ pub struct TestCase {
     pub cpu: &'static str,
     /// A size as QEMU's `-m` takes it.
     pub memory: &'static str,
+    /// How the machine is connected to the image, as QEMU's `-drive if=` takes it.
+    pub image_interface: &'static str,
+    /// What the machine has besides.
+    pub rig: Option<BuildRig>,
+    /// A guest test that must pass in the same machine before. Then the machine is started anew with
+    /// the disks as they are.
+    pub first_boot: Option<&'static str>,
     pub time_limit: Duration,
     /// The case measures time, so nothing else may run beside it.
     pub is_timed: bool,
@@ -55,6 +58,8 @@ pub struct TestCase {
     pub nmi_after: Option<&'static str>,
     /// A line that must be on serial besides what `expectation` asks for.
     pub required_line: Option<&'static str>,
+    /// How the warnings start that must be on serial. Any other warning is a failure.
+    pub warnings: &'static [&'static str],
     pub expectation: Expectation,
 }
 
@@ -129,15 +134,84 @@ fn run_case(case: &TestCase, options: &TestOptions, firmware: &Path) -> Result<(
         None => &options.image,
     };
     let files = CaseFiles::prepare(&options.artifacts.join(case.name), image)?;
-    let time_limit = options.time_limit.unwrap_or(case.time_limit);
-    let outcome = capture(case, &files, firmware, time_limit)
-        .and_then(|evidence| {
-            judge(case, &evidence)
-                .map_err(|error| format!("{error}\n{}", describe("screen", &evidence.screen)))
-        })
-        .map_err(|error| format!("{error}\n{}", files.describe_logs()));
+    let mut run = Run {
+        case,
+        files: &files,
+        firmware,
+        time_limit: options.time_limit.unwrap_or(case.time_limit),
+        rig: case.rig.map(|build| build(&files.directory)).transpose()?,
+    };
+    let outcome = run.complete().map_err(|error| format!("{error}\n{}", files.describe_logs()));
     let cleanup = remove_if_present(&files.disk);
     outcome.and(cleanup)
+}
+
+struct Run<'a> {
+    case: &'a TestCase,
+    files: &'a CaseFiles,
+    firmware: &'a Path,
+    time_limit: Duration,
+    rig: Option<Box<dyn Rig>>,
+}
+
+impl Run<'_> {
+    fn complete(&mut self) -> Result<(), String> {
+        if let Some(guest_test) = self.case.first_boot {
+            let mut guest = self.start(Some(guest_test), &self.files.first_serial)?;
+            guest
+                .wait_for_line(&format!("[info] test passed: {guest_test}"))
+                .map_err(|error| format!("first boot: {error}"))?;
+        }
+        let evidence = self.capture()?;
+        judge(self.case, &evidence)
+            .map_err(|error| format!("{error}\n{}", describe("screen", &evidence.screen)))?;
+        self.rig.as_mut().map_or(Ok(()), |rig| rig.verify())
+    }
+
+    fn start(&self, guest_test: Option<&str>, serial_log: &Path) -> Result<Guest, String> {
+        let mut extra_arguments = Vec::new();
+        if let Some(rig) = &self.rig {
+            extra_arguments = rig.arguments()?;
+        }
+        let command = qemu::headless_command(&Setup {
+            firmware: self.firmware,
+            image: &self.files.disk,
+            image_interface: self.case.image_interface,
+            serial_log,
+            machine: self.case.machine,
+            cpu: self.case.cpu,
+            memory: self.case.memory,
+            guest_test,
+            extra_arguments: &extra_arguments,
+        })?;
+        let machine = Machine::start(command, create(&self.files.qemu_log)?)?;
+        Ok(Guest::new(machine, serial_log, self.time_limit))
+    }
+
+    /// Boots the machine, waits until the guest is done and captures the screen. QEMU has ended when
+    /// this returns, whatever the result.
+    fn capture(&mut self) -> Result<Evidence, String> {
+        let case = self.case;
+        let mut guest = self.start(case.guest_test, &self.files.serial)?;
+        if let Some(rig) = &mut self.rig {
+            rig.exercise(&mut guest)?;
+        }
+        if let Some(line) = case.nmi_after {
+            guest.wait_for_line(line)?;
+            guest.qmp()?.inject_nmi()?;
+        }
+        guest.wait(|lines| progress(lines, &case.expectation))?;
+        if let Expectation::Fault(_) = case.expectation {
+            guest.qmp()?.inject_nmi()?;
+            thread::sleep(NMI_GRACE);
+        }
+        guest.qmp()?.screendump(&self.files.screen)?;
+        drop(guest);
+
+        let serial = serial::lines(&read(&self.files.serial)?);
+        let image = ppm::parse(&read(&self.files.screen)?)?;
+        Ok(Evidence { serial, screen: screen::decode(&image, font::glyph) })
+    }
 }
 
 fn judge(case: &TestCase, evidence: &Evidence) -> Result<(), String> {
@@ -146,6 +220,7 @@ fn judge(case: &TestCase, evidence: &Evidence) -> Result<(), String> {
     {
         return Err(format!("no serial line is {required:?}"));
     }
+    serial::check_warnings(&evidence.serial, case.warnings)?;
     match &case.expectation {
         Expectation::Completion { check, .. } => match serial::first_failure(&evidence.serial) {
             Some(failure) => Err(format!("the guest reported {failure:?}")),
@@ -164,55 +239,6 @@ fn check_error(expected: &str, serial: &[String]) -> Result<(), String> {
     } else {
         Err(format!("the first failure is {first:?} and the last line {last:?}, not {expected:?}"))
     }
-}
-
-/// Boots the machine, waits until the guest is done and captures the screen. QEMU has ended when
-/// this returns, whatever the result.
-fn capture(
-    case: &TestCase,
-    files: &CaseFiles,
-    firmware: &Path,
-    time_limit: Duration,
-) -> Result<Evidence, String> {
-    let command = qemu::headless_command(&Setup {
-        firmware,
-        image: &files.disk,
-        serial_log: &files.serial,
-        machine: case.machine,
-        cpu: case.cpu,
-        memory: case.memory,
-        guest_test: case.guest_test,
-    })?;
-    let mut machine = Machine::start(command, create(&files.qemu_log)?)?;
-    if let Some(line) = case.nmi_after {
-        let ready = Expectation::Completion { line, check: |_| Ok(()) };
-        wait_for_guest(&mut machine, &files.serial, &ready, time_limit)?;
-        machine.qmp.connect()?;
-        machine.qmp.inject_nmi()?;
-    }
-    wait_for_guest(&mut machine, &files.serial, &case.expectation, time_limit)?;
-    machine.qmp.connect()?;
-    if let Expectation::Fault(_) = case.expectation {
-        machine.qmp.inject_nmi()?;
-        thread::sleep(NMI_GRACE);
-    }
-    machine.qmp.screendump(&files.screen)?;
-    drop(machine);
-
-    let serial = serial::lines(&read(&files.serial)?);
-    let image = ppm::parse(&read(&files.screen)?)?;
-    Ok(Evidence { serial, screen: screen::decode(&image, font::glyph) })
-}
-
-/// How far the guest has come, judged by its serial log.
-#[derive(Debug, PartialEq, Eq)]
-enum Progress {
-    Running,
-    /// In the middle of the panic report that the case expects.
-    Reporting,
-    Done,
-    /// This line rules out a pass.
-    Failed(String),
 }
 
 fn progress(lines: &[String], expectation: &Expectation) -> Progress {
@@ -245,46 +271,10 @@ fn progress(lines: &[String], expectation: &Expectation) -> Progress {
     }
 }
 
-fn wait_for_guest(
-    machine: &mut Machine,
-    serial_log: &Path,
-    expectation: &Expectation,
-    time_limit: Duration,
-) -> Result<(), String> {
-    let mut deadline = Instant::now() + time_limit;
-    let mut is_reporting = false;
-    loop {
-        // Taken before the log is read, so the log is complete if the process has ended.
-        let exit_status = machine.exit_status()?;
-        let lines = serial::finished_lines(&read(serial_log)?);
-        let progress = progress(&lines, expectation);
-        if let Progress::Failed(failure) = progress {
-            thread::sleep(FAILURE_GRACE);
-            return Err(format!("the guest reported {failure:?}"));
-        }
-        if let Some(status) = exit_status {
-            return Err(format!("QEMU ended early with {status}"));
-        }
-        if progress == Progress::Done {
-            return Ok(());
-        }
-        if progress == Progress::Reporting && !is_reporting {
-            is_reporting = true;
-            deadline = deadline.min(Instant::now() + REPORT_TIME_LIMIT);
-        }
-        if Instant::now() >= deadline {
-            return Err(if is_reporting {
-                "the guest did not finish its panic report".to_owned()
-            } else {
-                format!("the guest was not done after {} s", time_limit.as_secs())
-            });
-        }
-        thread::sleep(POLL_INTERVAL);
-    }
-}
-
 struct CaseFiles {
+    directory: PathBuf,
     disk: PathBuf,
+    first_serial: PathBuf,
     serial: PathBuf,
     screen: PathBuf,
     qemu_log: PathBuf,
@@ -299,11 +289,14 @@ impl CaseFiles {
             .map_err(|error| format!("cannot create {}: {error}", directory.display()))?;
         let files = Self {
             disk: directory.join("disk.img"),
+            first_serial: directory.join("first-serial.log"),
             serial: directory.join("serial.log"),
             screen: directory.join("screen.ppm"),
             qemu_log: directory.join("qemu.log"),
+            directory,
         };
         remove_if_present(&files.screen)?;
+        create(&files.first_serial)?;
         create(&files.serial)?;
         fs::copy(image, &files.disk)
             .map_err(|error| format!("cannot copy {}: {error}", image.display()))?;
@@ -311,12 +304,16 @@ impl CaseFiles {
     }
 
     fn describe_logs(&self) -> String {
-        [("serial log", &self.serial), ("QEMU messages", &self.qemu_log)]
-            .map(|(title, path)| match read(path) {
-                Ok(raw) => describe(title, &serial::lines(&raw)),
-                Err(error) => error,
-            })
-            .join("\n")
+        [
+            ("serial log of the first boot", &self.first_serial),
+            ("serial log", &self.serial),
+            ("QEMU messages", &self.qemu_log),
+        ]
+        .map(|(title, path)| match read(path) {
+            Ok(raw) => describe(title, &serial::lines(&raw)),
+            Err(error) => error,
+        })
+        .join("\n")
     }
 }
 
@@ -353,57 +350,12 @@ fn remove_if_present(path: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use std::process::Command;
-
     use super::*;
 
     const COMPLETION: Expectation =
         Expectation::Completion { line: "[info] boot complete", check: |_| Ok(()) };
     const FAULT: Expectation =
         Expectation::Fault(ExpectedFault::Panic { message: "out of patience" });
-    /// Like the supervisor, this ends when its standard input is closed.
-    const RUNS_ON: &str = "exec cat";
-
-    /// Waits on a stand-in process whose serial log already holds `log`.
-    fn wait(name: &str, script: &str, log: &str) -> Result<(), String> {
-        let directory = std::env::temp_dir().join(format!("xtask-{}-{name}", std::process::id()));
-        fs::create_dir_all(&directory).unwrap();
-        let serial_log = directory.join("serial.log");
-        fs::write(&serial_log, log).unwrap();
-        let mut command = Command::new("sh");
-        command.args(["-c", script]);
-        let errors = create(&directory.join("qemu.log")).unwrap();
-        let mut machine = Machine::start(command, errors).unwrap();
-        let result =
-            wait_for_guest(&mut machine, &serial_log, &COMPLETION, Duration::from_millis(300));
-        drop(machine);
-        fs::remove_dir_all(&directory).unwrap();
-        result
-    }
-
-    #[test]
-    fn the_completion_line_ends_the_wait() {
-        assert_eq!(wait("complete", RUNS_ON, "[info] boot complete\r\n"), Ok(()));
-    }
-
-    #[test]
-    fn silence_and_unfinished_lines_time_out() {
-        let error = wait("silent", RUNS_ON, "[info] boot complete").unwrap_err();
-        assert!(error.starts_with("the guest was not done after"), "{error}");
-    }
-
-    #[test]
-    fn a_failure_line_wins_over_the_completion_line() {
-        let log = "[error] disk\n[info] boot complete\n";
-        let error = wait("failure", RUNS_ON, log).unwrap_err();
-        assert_eq!(error, "the guest reported \"[error] disk\"");
-    }
-
-    #[test]
-    fn an_early_exit_is_reported_with_its_status() {
-        let error = wait("exit", "exit 3", "[loader] start\n").unwrap_err();
-        assert_eq!(error, "QEMU ended early with exit status: 3");
-    }
 
     #[test]
     fn a_fault_case_waits_for_the_end_of_the_report() {
@@ -446,10 +398,14 @@ mod tests {
                 machine: "",
                 cpu: "",
                 memory: "",
+                image_interface: "",
+                rig: None,
+                first_boot: None,
                 time_limit: Duration::ZERO,
                 is_timed: false,
                 nmi_after: None,
                 required_line: None,
+                warnings: &[],
                 expectation: COMPLETION,
             }
         }

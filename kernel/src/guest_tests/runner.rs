@@ -1,8 +1,8 @@
 //! Selects and runs one test.
 
 use super::{
-    checks, faults, fw_cfg, interrupts, process, threads, threads_load, threads_waiting, time,
-    user, user_access, user_images,
+    checks, drivers, faults, fw_cfg, interrupts, process, threads, threads_load, threads_waiting,
+    time, user, user_access, user_images,
 };
 use crate::log::{self, Level};
 use crate::{arch, error, info};
@@ -48,6 +48,7 @@ const TESTS: &[GuestTest] = &[
     GuestTest { name: "register-preservation", body: Body::Check(threads::register_preservation) },
     GuestTest { name: "sleep", body: Body::Check(threads::sleep) },
     GuestTest { name: "wait-queue", body: Body::Check(threads_waiting::wait_queue) },
+    GuestTest { name: "timed-wait", body: Body::Check(threads_waiting::timed_wait) },
     GuestTest { name: "thread-churn", body: Body::Check(threads_load::thread_churn) },
     GuestTest { name: "concurrency", body: Body::Check(threads_load::concurrency) },
     GuestTest { name: "thread-stack-overflow", body: Body::Fault(faults::overflow_thread_stack) },
@@ -68,6 +69,7 @@ const TESTS: &[GuestTest] = &[
     GuestTest { name: "overlapping-faults", body: Body::Check(process::overlapping_faults) },
     GuestTest { name: "shared-kernel-half", body: Body::Check(process::shared_kernel_half) },
     GuestTest { name: "kernel-entry", body: Body::Check(process::kernel_entry) },
+    GuestTest { name: "pci", body: Body::Check(drivers::pci) },
 ];
 
 /// True if the boot must act as if the firmware had no ACPI tables.

@@ -3,7 +3,7 @@
 //! This only keeps the books. Its callers switch stacks and unmap those of finished threads, so
 //! nothing here allocates, and all of it is tested on the host.
 
-use super::table::{ThreadId, ThreadIndex, ThreadQueue, ThreadTable, UserThread};
+use super::table::{ThreadId, ThreadIndex, ThreadQueue, ThreadTable, UserThread, WaitChannel};
 use crate::arch::user::UserContext;
 use crate::time::Instant;
 
@@ -91,8 +91,19 @@ impl<Stack> Scheduler<Stack> {
     }
 
     pub fn sleep_until(&mut self, wake_time: Instant) {
+        self.sleep_in(None, wake_time);
+    }
+
+    /// Makes the current thread wait for [`Self::wake_sleeper`] on `channel`, but not past
+    /// `wake_time`.
+    pub fn wait_on_channel_until(&mut self, channel: WaitChannel, wake_time: Instant) {
+        self.sleep_in(Some(channel), wake_time);
+    }
+
+    fn sleep_in(&mut self, channel: Option<WaitChannel>, wake_time: Instant) {
         let current = self.current_that_may_block();
         self.table[current].wake_time = wake_time;
+        self.table[current].channel = channel;
         self.sleeping.insert_by_wake_time(&mut self.table, current);
     }
 
@@ -126,6 +137,16 @@ impl<Stack> Scheduler<Stack> {
             self.sleeping.pop(&mut self.table);
             self.ready.push(&mut self.table, first);
         }
+    }
+
+    /// Makes the thread ready that waits on `channel` and would time out first. Returns false if
+    /// there is none.
+    pub fn wake_sleeper(&mut self, channel: WaitChannel) -> bool {
+        let woken = self.sleeping.remove_waiter(&mut self.table, channel);
+        if let Some(thread) = woken {
+            self.ready.push(&mut self.table, thread);
+        }
+        woken.is_some()
     }
 
     /// Makes the thread ready that has waited longest. Returns false if there is none.
@@ -299,6 +320,29 @@ mod tests {
         machine.scheduler.wake_sleepers(at(30));
         assert_eq!(machine.give_way(), "b");
         assert_eq!(machine.give_way(), "main");
+    }
+
+    #[test]
+    fn a_wait_with_a_timeout_ends_at_the_wakeup_or_at_its_time() {
+        const CHANNEL: WaitChannel = WaitChannel(8);
+        let mut machine = Machine::new(&["a", "b", "c"]);
+        let wait = |wake_time| {
+            move |scheduler: &mut Scheduler<u64>| {
+                scheduler.wait_on_channel_until(CHANNEL, at(wake_time));
+            }
+        };
+        machine.give_way();
+        assert_eq!(machine.step(wait(30)), "b");
+        assert_eq!(machine.step(|scheduler| scheduler.sleep_until(at(20))), "c");
+        assert_eq!(machine.step(wait(10)), "main");
+        assert!(!machine.scheduler.wake_sleeper(WaitChannel(16)));
+        assert!(machine.scheduler.wake_sleeper(CHANNEL));
+        assert_eq!(machine.give_way(), "c");
+        assert_eq!(machine.give_way(), "main");
+        machine.scheduler.wake_sleepers(at(30));
+        assert!(!machine.scheduler.wake_sleeper(CHANNEL), "the time was up first");
+        let order: Vec<_> = (0..4).map(|_| machine.give_way()).collect();
+        assert_eq!(order, ["c", "b", "a", "main"], "c was ready before the time was up");
     }
 
     #[test]

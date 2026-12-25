@@ -3,6 +3,7 @@
 use super::exception::VECTOR_COUNT;
 use crate::interrupts::RESCHEDULE_VECTOR;
 use core::arch::asm;
+use core::arch::x86_64::__cpuid;
 
 /// Reads a byte from an I/O port.
 ///
@@ -67,6 +68,21 @@ pub fn read_time_stamp_counter() -> u64 {
             options(nostack, preserves_flags));
     }
     u64::from(high) << u32::BITS | u64::from(low)
+}
+
+/// The first physical address that this CPU can't use. A page table entry with a higher one is
+/// malformed.
+pub fn physical_address_limit() -> u64 {
+    const HIGHEST_EXTENDED_LEAF: u32 = 0x8000_0000;
+    const ADDRESS_SIZE_LEAF: u32 = 0x8000_0008;
+    /// Every CPU with long mode has at least these.
+    const LEAST_ADDRESS_BITS: u32 = 36;
+    let bits = if __cpuid(HIGHEST_EXTENDED_LEAF).eax >= ADDRESS_SIZE_LEAF {
+        __cpuid(ADDRESS_SIZE_LEAF).eax & 0xff
+    } else {
+        LEAST_ADDRESS_BITS
+    };
+    1 << bits.min(52)
 }
 
 /// Runs the handler of an interrupt vector from 32 up, even if interrupts are disabled.

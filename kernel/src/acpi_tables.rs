@@ -1,6 +1,13 @@
-//! Finds the local APIC and the reference clock in the firmware's ACPI tables.
+//! Finds hardware through the firmware's ACPI tables: here the local APIC and the reference clock, in
+//! [`devices`] what drivers need.
 //!
 //! The `acpi` crate trusts lengths in the tables, so everything it relies on is checked here first.
+
+mod devices;
+
+pub use devices::{
+    DeviceHardware, IoApicLocation, LegacyInterrupt, PciSegment, find_device_hardware,
+};
 
 use crate::memory::memory_map::is_all_memory;
 use acpi::address::AddressSpace;
@@ -134,18 +141,25 @@ pub fn find_time_hardware(
     reader: TableReader,
     root_pointer: u64,
 ) -> Result<TimeHardware, AcpiTablesError> {
-    if root_pointer == 0 {
-        return Err(AcpiTablesError::NoRootPointer);
-    }
-    check_root_lengths(&reader, root_pointer as usize).ok_or(AcpiTablesError::InvalidRoot)?;
-    // SAFETY: `check_root_lengths` read a root pointer structure there.
-    let tables = unsafe { AcpiTables::from_rsdp(reader, root_pointer as usize) }
-        .map_err(|_| AcpiTablesError::InvalidRoot)?;
+    let tables = open_tables(reader, root_pointer)?;
     let madt = tables.find_table::<Madt>().map_err(|_| AcpiTablesError::NoMadt)?;
     Ok(TimeHardware {
         local_apic_address: find_local_apic(table_bytes(&madt))?,
         pm_timer: find_pm_timer(&tables).ok_or(AcpiTablesError::NoReferenceClock)?,
     })
+}
+
+fn open_tables<'a>(
+    reader: TableReader<'a>,
+    root_pointer: u64,
+) -> Result<AcpiTables<TableReader<'a>>, AcpiTablesError> {
+    if root_pointer == 0 {
+        return Err(AcpiTablesError::NoRootPointer);
+    }
+    check_root_lengths(&reader, root_pointer as usize).ok_or(AcpiTablesError::InvalidRoot)?;
+    // SAFETY: `check_root_lengths` read a root pointer structure there.
+    unsafe { AcpiTables::from_rsdp(reader, root_pointer as usize) }
+        .map_err(|_| AcpiTablesError::InvalidRoot)
 }
 
 /// Checks the two lengths that the crate uses before it has checked them. `None` if one is wrong.
@@ -174,23 +188,36 @@ fn table_bytes<'a, T>(table: &'a PhysicalMapping<TableReader, T>) -> &'a [u8] {
 fn find_local_apic(madt: &[u8]) -> Result<u64, AcpiTablesError> {
     const INVALID: AcpiTablesError = AcpiTablesError::InvalidMadt;
     let mut address = u64::from(read_u32(madt, MADT_APIC_ADDRESS).ok_or(INVALID)?);
-    let mut rest = madt.get(MADT_ENTRIES..).ok_or(INVALID)?;
-    while !rest.is_empty() {
-        let &[kind, length, ..] = rest else { return Err(INVALID) };
-        let length = usize::from(length);
-        if length < ENTRY_HEADER_SIZE {
-            return Err(INVALID);
-        }
-        let (entry, following) = rest.split_at_checked(length).ok_or(INVALID)?;
-        if kind == ADDRESS_OVERRIDE {
-            if length != ADDRESS_OVERRIDE_SIZE {
+    for entry in madt_entries(madt)? {
+        let entry = entry?;
+        if entry[0] == ADDRESS_OVERRIDE {
+            if entry.len() != ADDRESS_OVERRIDE_SIZE {
                 return Err(INVALID);
             }
             address = read_u64(entry, ADDRESS_OVERRIDE_ADDRESS).ok_or(INVALID)?;
         }
-        rest = following;
     }
     Ok(address)
+}
+
+/// The variable part of the table, entry by entry with its header. Ends after the first malformed
+/// one.
+fn madt_entries(
+    madt: &[u8],
+) -> Result<impl Iterator<Item = Result<&[u8], AcpiTablesError>>, AcpiTablesError> {
+    const INVALID: AcpiTablesError = AcpiTablesError::InvalidMadt;
+    let mut rest = madt.get(MADT_ENTRIES..).ok_or(INVALID)?;
+    Ok(core::iter::from_fn(move || {
+        if rest.is_empty() {
+            return None;
+        }
+        let length = rest.get(1).map_or(0, |length| usize::from(*length));
+        let split = rest.split_at_checked(length).filter(|_| length >= ENTRY_HEADER_SIZE);
+        let (entry, following) =
+            split.map_or((Err(INVALID), &rest[..0]), |(entry, following)| (Ok(entry), following));
+        rest = following;
+        Some(entry)
+    }))
 }
 
 fn find_pm_timer(tables: &AcpiTables<TableReader>) -> Option<PmTimerLocation> {
@@ -209,6 +236,10 @@ fn find_pm_timer(tables: &AcpiTables<TableReader>) -> Option<PmTimerLocation> {
         port: u16::try_from(block.address).ok()?,
         is_32_bit: flags.pm_timer_is_32_bit(),
     })
+}
+
+fn read_u16(bytes: &[u8], offset: usize) -> Option<u16> {
+    bytes.get(offset..)?.first_chunk().map(|chunk| u16::from_le_bytes(*chunk))
 }
 
 fn read_u32(bytes: &[u8], offset: usize) -> Option<u32> {

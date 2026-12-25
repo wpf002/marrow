@@ -1,11 +1,12 @@
 //! What is specific to x86_64: segment and interrupt tables, exception and interrupt
-//! entry, the local APIC, port I/O.
+//! entry, the local and I/O APICs, port I/O.
 //!
 //! Descriptor encodings and the exception report also build on the host, where they are tested.
 
 pub mod apic;
 pub mod descriptors;
 pub mod exception;
+pub mod io_apic;
 pub mod user;
 
 #[cfg(target_os = "none")]
@@ -29,8 +30,9 @@ mod user_copy;
 
 #[cfg(target_os = "none")]
 pub use cpu::{
-    are_interrupts_enabled, disable_interrupts, enable_interrupts, halt_forever, read_port,
-    read_port_u32, read_time_stamp_counter, request_reschedule, wait_for_interrupt, write_port,
+    are_interrupts_enabled, disable_interrupts, enable_interrupts, halt_forever,
+    physical_address_limit, read_port, read_port_u32, read_time_stamp_counter, request_reschedule,
+    wait_for_interrupt, write_port,
 };
 #[cfg(all(target_os = "none", feature = "guest-tests"))]
 pub use cpu::{raise_interrupt, raise_nmi, write_port_u16};

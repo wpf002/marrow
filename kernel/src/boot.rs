@@ -8,7 +8,7 @@ use crate::memory::stack::KernelStack;
 use crate::memory::{self, MemoryError};
 #[cfg(not(feature = "guest-tests"))]
 use crate::process;
-use crate::{arch, error, info, memory_summary, task, time};
+use crate::{arch, drivers, error, info, memory_summary, task, time};
 #[cfg(not(feature = "guest-tests"))]
 use abi::ExitStatus;
 use bootinfo::layout::PAGE_SIZE;
@@ -69,6 +69,8 @@ pub unsafe fn run(boot_info: *const BootInfo) -> ! {
         error!("can't start threads: {error}");
         arch::halt_forever();
     }
+    // SAFETY: `memory::init` has accepted `regions`, and this is the only call.
+    unsafe { drivers::init(root_pointer(info), regions) };
 
     finish()
 }

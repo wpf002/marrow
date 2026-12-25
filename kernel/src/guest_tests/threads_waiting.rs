@@ -185,3 +185,78 @@ fn wake_from_sleeper() -> bool {
     }
     have_run && has_slept
 }
+
+pub fn timed_wait() -> bool {
+    time_runs_out() && wakeup_beats_the_timeout() && alternate_with_timeouts()
+}
+
+fn time_runs_out() -> bool {
+    const TIMEOUT: Duration = Duration::from_millis(50);
+    static SILENT: WaitQueue = WaitQueue::new();
+
+    let start = time::now();
+    let mut checks = 0;
+    let holds = SILENT.wait_until_timeout(TIMEOUT, || {
+        checks += 1;
+        false
+    });
+    let elapsed = time::now().duration_since(start);
+    if holds || elapsed < TIMEOUT || checks < 2 {
+        error!("timed-wait: {holds} after {elapsed:?} and {checks} checks");
+        return false;
+    }
+    true
+}
+
+/// The timeout is so long that the test fails by its time limit if the wakeup has no effect.
+fn wakeup_beats_the_timeout() -> bool {
+    const TIMEOUT: Duration = Duration::from_secs(3600);
+    static IS_SET: AtomicBool = AtomicBool::new(false);
+    static HAS_SEEN_IT: AtomicBool = AtomicBool::new(false);
+    static CHANGED: WaitQueue = WaitQueue::new();
+
+    let waiter = match task::spawn("waiter", || {
+        let holds = CHANGED.wait_until_timeout(TIMEOUT, || IS_SET.load(Ordering::Relaxed));
+        HAS_SEEN_IT.store(holds, Ordering::Relaxed);
+    }) {
+        Ok(waiter) => waiter,
+        Err(error) => {
+            error!("timed-wait: {error}");
+            return false;
+        }
+    };
+    task::sleep(Duration::from_millis(30));
+    IS_SET.store(true, Ordering::Relaxed);
+    CHANGED.wake_all();
+    waiter.join();
+    let holds = HAS_SEEN_IT.load(Ordering::Relaxed);
+    if !holds {
+        error!("timed-wait: the waiter gave up");
+    }
+    holds
+}
+
+/// Two threads take turns while their waits also time out again and again, so that wakeups and
+/// timeouts meet at every point.
+fn alternate_with_timeouts() -> bool {
+    const TURNS: usize = 4000;
+    static TURN: AtomicUsize = AtomicUsize::new(0);
+    static CHANGED: WaitQueue = WaitQueue::new();
+
+    let have_run = run_all("player", 0..2, |player| {
+        for turn in 0..TURNS / 2 {
+            let timeout = Duration::from_millis((turn % 3) as u64 * 5);
+            while !CHANGED
+                .wait_until_timeout(timeout, || TURN.load(Ordering::Relaxed) % 2 == player)
+            {
+            }
+            TURN.fetch_add(1, Ordering::Relaxed);
+            CHANGED.wake_one();
+        }
+    });
+    let turns = TURN.load(Ordering::Relaxed);
+    if turns != TURNS {
+        error!("timed-wait: {turns} turns, not {TURNS}");
+    }
+    have_run && turns == TURNS
+}

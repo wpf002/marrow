@@ -14,6 +14,7 @@ pub trait Registers {
 /// Bytes from the first register to the end of the last.
 pub const REGISTERS_SIZE: u64 = 0x400;
 
+const ID: usize = 0x20;
 const VERSION: usize = 0x30;
 const TASK_PRIORITY: usize = 0x80;
 const END_OF_INTERRUPT: usize = 0xb0;
@@ -111,6 +112,12 @@ impl<R: Registers> LocalApic<R> {
         }
         self.registers.write(ERROR_STATUS, 0);
         self.registers.write(TASK_PRIORITY, 0);
+    }
+
+    /// Where other interrupt sources must send interrupts for this CPU.
+    pub fn id(&self) -> u8 {
+        const ID_SHIFT: u32 = 24;
+        (self.registers.read(ID) >> ID_SHIFT) as u8
     }
 
     fn mask(&self, entry: usize) {
@@ -322,6 +329,12 @@ mod tests {
         assert_eq!(fake.value(DIVIDE_CONFIGURATION), Some(0b0011));
         // Writing the initial count starts the timer, so it comes last.
         assert_eq!(fake.writes.borrow().last(), Some(&(INITIAL_COUNT, 625)));
+    }
+
+    #[test]
+    fn the_id_is_the_highest_byte() {
+        let fake = FakeApic::with(&[(ID, 0x0700_0000)]);
+        assert_eq!(LocalApic::new(&fake).id(), 7);
     }
 
     #[test]

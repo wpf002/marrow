@@ -2,12 +2,12 @@
 //! also builds on the host, where it is unit tested.
 #![cfg_attr(not(test), no_std)]
 
-#[cfg(all(target_os = "none", feature = "guest-tests"))]
 extern crate alloc;
 
 pub mod acpi_tables;
 pub mod arch;
 pub mod console;
+pub mod drivers;
 pub mod framebuffer;
 #[cfg(any(test, feature = "guest-tests"))]
 pub mod guest_tests;

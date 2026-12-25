@@ -5,7 +5,7 @@ use super::direct_map::for_each_mapping;
 use super::frames::{FrameAllocator, place_bitmap};
 use super::memory_map::MemoryMap;
 use super::{MemoryError, direct_map_address};
-use crate::arch::mmu;
+use crate::arch::{mmu, physical_address_limit};
 use bootinfo::layout::{
     BOOT_STACK_BOTTOM, BOOT_STACK_TOP, KERNEL_HEAP_BASE, KERNEL_IMAGE_BASE, PAGE_SIZE,
 };
@@ -142,6 +142,9 @@ impl AddressSpace {
 
     /// Maps device registers for good and returns the address of the first.
     pub fn map_device(&mut self, physical: u64, byte_length: u64) -> Result<u64, MemoryError> {
+        if physical.checked_add(byte_length).is_none_or(|end| end > physical_address_limit()) {
+            return Err(MemoryError::DeviceRange(physical));
+        }
         let place = self.devices.place(self.memory, physical, byte_length)?;
         self.tables.map(&Mapping {
             caching: Caching::Uncached,

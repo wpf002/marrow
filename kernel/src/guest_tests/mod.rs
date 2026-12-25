@@ -5,6 +5,8 @@ pub mod fw_cfg;
 #[cfg(target_os = "none")]
 mod checks;
 #[cfg(target_os = "none")]
+mod drivers;
+#[cfg(target_os = "none")]
 mod faults;
 #[cfg(target_os = "none")]
 mod interrupts;

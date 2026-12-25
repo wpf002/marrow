@@ -2,6 +2,7 @@
 
 const ESCAPE: char = '\u{1b}';
 const FAILURE_PREFIXES: [&str; 4] = ["[panic]", "[error]", "[loader] error:", "[loader] panic:"];
+const WARNING_PREFIX: &str = "[warning] ";
 
 /// Splits the log into lines without terminal escape sequences and carriage returns. A last line
 /// that is still being written is included.
@@ -22,6 +23,19 @@ pub fn first_failure(lines: &[String]) -> Option<&str> {
 
 pub fn first_failure_index(lines: &[String]) -> Option<usize> {
     lines.iter().position(|line| FAILURE_PREFIXES.iter().any(|prefix| line.starts_with(prefix)))
+}
+
+/// Every warning must start with one of `expected`, and each of those must be there.
+pub fn check_warnings(lines: &[String], expected: &[&str]) -> Result<(), String> {
+    let warnings = || lines.iter().filter_map(|line| line.strip_prefix(WARNING_PREFIX));
+    let is_expected = |warning: &str| expected.iter().any(|start| warning.starts_with(start));
+    if let Some(warning) = warnings().find(|warning| !is_expected(warning)) {
+        return Err(format!("the guest warned {warning:?}"));
+    }
+    match expected.iter().find(|start| !warnings().any(|warning| warning.starts_with(**start))) {
+        Some(missing) => Err(format!("no warning starts with {missing:?}")),
+        None => Ok(()),
+    }
 }
 
 fn strip_escapes(text: &str) -> String {
@@ -75,5 +89,15 @@ mod tests {
             let raw = format!("[loader] start\n{failure}\n[loader] start\n[info] boot complete\n");
             assert_eq!(first_failure(&lines(raw.as_bytes())), Some(failure));
         }
+    }
+
+    #[test]
+    fn exactly_the_expected_warnings_pass() {
+        let log = lines(b"[info] a\n[warning] ahci at 1: timed out\n[warning] ahci at 2: gone\n");
+        assert_eq!(check_warnings(&log, &["ahci at 2", "ahci at 1"]), Ok(()));
+        let unexpected = check_warnings(&log, &["ahci at 1"]).unwrap_err();
+        assert_eq!(unexpected, "the guest warned \"ahci at 2: gone\"");
+        let missing = check_warnings(&log[..1], &["nvme"]).unwrap_err();
+        assert_eq!(missing, "no warning starts with \"nvme\"");
     }
 }

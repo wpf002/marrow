@@ -13,6 +13,7 @@ const QEMU: &str = "qemu-system-x86_64";
 const FIRMWARE_VARIABLE: &str = "MARROW_FIRMWARE";
 const FIRMWARE_IN_PREFIX: &str = "share/qemu/edk2-x86_64-code.fd";
 pub const DEFAULT_MACHINE: &str = "q35";
+pub const DEFAULT_IMAGE_INTERFACE: &str = "ide";
 pub const DEFAULT_CPU: &str = "max";
 const MACHINE_ARGUMENTS: [&str; 3] = ["-no-reboot", "-net", "none"];
 const INTERACTIVE_MEMORY: &str = "512M";
@@ -66,8 +67,7 @@ impl Drop for Process {
 pub fn run_interactive(image: &Path) -> Result<(), String> {
     let mut command = base_command(
         &firmware()?,
-        image,
-        ",snapshot=on",
+        &format!("if={DEFAULT_IMAGE_INTERFACE},file={},snapshot=on", option_value(image)?),
         DEFAULT_MACHINE,
         DEFAULT_CPU,
         INTERACTIVE_MEMORY,
@@ -80,6 +80,8 @@ pub fn run_interactive(image: &Path) -> Result<(), String> {
 pub struct Setup<'a> {
     pub firmware: &'a Path,
     pub image: &'a Path,
+    /// As QEMU's `-drive if=` takes it.
+    pub image_interface: &'a str,
     pub serial_log: &'a Path,
     /// As QEMU's `-machine` takes it.
     pub machine: &'a str,
@@ -89,6 +91,7 @@ pub struct Setup<'a> {
     pub memory: &'a str,
     /// Read by a kernel that contains the guest tests.
     pub guest_test: Option<&'a str>,
+    pub extra_arguments: &'a [String],
 }
 
 /// A supervised machine without a window that writes its serial port to a file and speaks QMP on
@@ -98,8 +101,8 @@ pub fn headless_command(setup: &Setup) -> Result<Command, String> {
 }
 
 fn headless_qemu(setup: &Setup) -> Result<Command, String> {
-    let mut command =
-        base_command(setup.firmware, setup.image, "", setup.machine, setup.cpu, setup.memory)?;
+    let drive = format!("if={},file={}", setup.image_interface, option_value(setup.image)?);
+    let mut command = base_command(setup.firmware, &drive, setup.machine, setup.cpu, setup.memory)?;
     command.args(["-display", "none"]);
     command.args(["-chardev", &format!("file,id=serial,path={}", option_value(setup.serial_log)?)]);
     command.args(["-serial", "chardev:serial"]);
@@ -109,31 +112,30 @@ fn headless_qemu(setup: &Setup) -> Result<Command, String> {
     if let Some(name) = setup.guest_test {
         command.args(["-fw_cfg", &format!("name={TEST_NAME_ITEM},string={name}")]);
     }
+    command.args(setup.extra_arguments);
     Ok(command)
 }
 
 fn base_command(
     firmware: &Path,
-    image: &Path,
-    image_options: &str,
+    drive: &str,
     machine: &str,
     cpu: &str,
     memory: &str,
 ) -> Result<Command, String> {
     let firmware = option_value(firmware)?;
-    let image = option_value(image)?;
     let mut command = Command::new(QEMU);
     command.args(["-machine", machine]);
     command.args(["-cpu", cpu]);
     command.args(MACHINE_ARGUMENTS);
     command.args(["-m", memory]);
     command.args(["-drive", &format!("if=pflash,format=raw,readonly=on,file={firmware}")]);
-    command.args(["-drive", &format!("format=raw,file={image}{image_options}")]);
+    command.args(["-drive", &format!("format=raw,{drive}")]);
     Ok(command)
 }
 
 /// QEMU splits option lists at commas and reads a doubled comma as a literal one.
-fn option_value(path: &Path) -> Result<String, String> {
+pub fn option_value(path: &Path) -> Result<String, String> {
     let path = path.to_str().ok_or_else(|| format!("{} is not UTF-8", path.display()))?;
     Ok(path.replace(',', ",,"))
 }
@@ -174,11 +176,13 @@ mod tests {
         let setup = Setup {
             firmware: Path::new("/fw/a,b.fd"),
             image: Path::new("/my disk,1.img"),
+            image_interface: "virtio",
             serial_log: Path::new("/logs/x,y/serial.log"),
             machine: "q35,acpi=off",
             cpu: "max,smap=off",
             memory,
             guest_test,
+            extra_arguments: &["-device".to_owned(), "edu".to_owned()],
         };
         let command = headless_qemu(&setup).unwrap();
         command.get_args().map(|argument| argument.to_str().unwrap().to_owned()).collect()
@@ -194,6 +198,7 @@ mod tests {
         let guest_test = arguments("512M", Some("nmi"));
         let expected = ["-fw_cfg", "name=opt/org.marrowos/test,string=nmi"];
         assert!(guest_test.windows(2).any(|pair| pair == expected));
+        assert!(guest_test.ends_with(&["-device".to_owned(), "edu".to_owned()]));
     }
 
     #[test]
@@ -201,7 +206,7 @@ mod tests {
         let arguments = arguments("512M", None);
         let contains = |expected: &str| arguments.iter().any(|argument| argument == expected);
         assert!(contains("if=pflash,format=raw,readonly=on,file=/fw/a,,b.fd"));
-        assert!(contains("format=raw,file=/my disk,,1.img"));
+        assert!(contains("format=raw,if=virtio,file=/my disk,,1.img"));
         assert!(contains("file,id=serial,path=/logs/x,,y/serial.log"));
         assert!(arguments.windows(2).any(|pair| pair == ["-display", "none"]));
     }

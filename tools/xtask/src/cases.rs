@@ -1,5 +1,6 @@
 //! The QEMU test cases. Each one boots a fresh copy of an image.
 
+mod devices;
 mod user;
 
 use std::ops::Range;
@@ -10,7 +11,7 @@ use bootinfo::layout;
 use crate::evidence::Evidence;
 use crate::fault::{ExpectedFault, Hit, Target};
 use crate::harness::{Expectation, TestCase};
-use crate::qemu::{DEFAULT_CPU, DEFAULT_MACHINE};
+use crate::qemu::{DEFAULT_CPU, DEFAULT_IMAGE_INTERFACE, DEFAULT_MACHINE};
 
 const BOOT_COMPLETE: &str = "[info] boot complete";
 const LOADER_PREFIX: &str = "[loader] ";
@@ -47,34 +48,12 @@ const KERNEL_IMAGE: Range<u64> = layout::KERNEL_IMAGE_BASE..u64::MAX;
 
 /// Every case, in the order in which they start.
 pub fn all() -> impl Iterator<Item = &'static TestCase> {
-    KERNEL_CASES.iter().chain(user::ALL)
+    KERNEL_CASES.iter().chain(user::ALL).chain(devices::ALL)
 }
 
 const KERNEL_CASES: &[TestCase] = &[
-    TestCase {
-        name: "boot",
-        guest_test: None,
-        machine: DEFAULT_MACHINE,
-        cpu: DEFAULT_CPU,
-        memory: DEFAULT_MEMORY,
-        time_limit: TIME_LIMIT,
-        is_timed: false,
-        nmi_after: None,
-        required_line: None,
-        expectation: Expectation::Completion { line: BOOT_COMPLETE, check: check_boot },
-    },
-    TestCase {
-        name: "boot-6g",
-        guest_test: None,
-        machine: DEFAULT_MACHINE,
-        cpu: DEFAULT_CPU,
-        memory: LARGE_MEMORY,
-        time_limit: TIME_LIMIT,
-        is_timed: false,
-        nmi_after: None,
-        required_line: None,
-        expectation: Expectation::Completion { line: BOOT_COMPLETE, check: check_large_boot },
-    },
+    boot_case("boot", check_boot),
+    TestCase { memory: LARGE_MEMORY, ..boot_case("boot-6g", check_large_boot) },
     check_case("cpu-tables", "cpu-tables", "[info] test passed: cpu-tables", DEFAULT_MEMORY),
     check_case(
         "exception-stacks",
@@ -250,6 +229,26 @@ const KERNEL_CASES: &[TestCase] = &[
     check_case("kernel-entry", "kernel-entry", "[info] test passed: kernel-entry", DEFAULT_MEMORY),
 ];
 
+/// A case that boots the released image in the default machine.
+const fn boot_case(name: &'static str, check: fn(&Evidence) -> Result<(), String>) -> TestCase {
+    TestCase {
+        name,
+        guest_test: None,
+        machine: DEFAULT_MACHINE,
+        cpu: DEFAULT_CPU,
+        memory: DEFAULT_MEMORY,
+        image_interface: DEFAULT_IMAGE_INTERFACE,
+        rig: None,
+        first_boot: None,
+        time_limit: TIME_LIMIT,
+        is_timed: false,
+        nmi_after: None,
+        required_line: None,
+        warnings: &[],
+        expectation: Expectation::Completion { line: BOOT_COMPLETE, check },
+    }
+}
+
 /// A case whose guest test logs `passed` at the end.
 const fn check_case(
     name: &'static str,
@@ -258,33 +257,20 @@ const fn check_case(
     memory: &'static str,
 ) -> TestCase {
     TestCase {
-        name,
         guest_test: Some(guest_test),
-        machine: DEFAULT_MACHINE,
-        cpu: DEFAULT_CPU,
         memory,
-        time_limit: TIME_LIMIT,
-        is_timed: false,
-        nmi_after: None,
-        required_line: None,
         // The harness has already refused any error line.
         expectation: Expectation::Completion { line: passed, check: |_| Ok(()) },
+        ..boot_case(name, check_boot)
     }
 }
 
 /// A case that runs the guest test of the same name.
 const fn fault_case(name: &'static str, expected: ExpectedFault) -> TestCase {
     TestCase {
-        name,
         guest_test: Some(name),
-        machine: DEFAULT_MACHINE,
-        cpu: DEFAULT_CPU,
-        memory: DEFAULT_MEMORY,
-        time_limit: TIME_LIMIT,
-        is_timed: false,
-        nmi_after: None,
-        required_line: None,
         expectation: Expectation::Fault(expected),
+        ..boot_case(name, check_boot)
     }
 }
 
