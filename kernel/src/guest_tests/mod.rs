@@ -7,6 +7,8 @@ mod checks;
 #[cfg(target_os = "none")]
 mod faults;
 #[cfg(target_os = "none")]
+mod interrupts;
+#[cfg(target_os = "none")]
 mod registers;
 #[cfg(target_os = "none")]
 mod runner;
@@ -20,4 +22,4 @@ mod threads_waiting;
 mod time;
 
 #[cfg(target_os = "none")]
-pub use runner::run;
+pub use runner::{hides_acpi, run};

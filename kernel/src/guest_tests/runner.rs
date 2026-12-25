@@ -1,12 +1,14 @@
 //! Selects and runs one test.
 
-use super::{checks, faults, fw_cfg, threads, threads_load, threads_waiting, time};
+use super::{checks, faults, fw_cfg, interrupts, threads, threads_load, threads_waiting, time};
 use crate::log::{self, Level};
 use crate::{arch, error, info};
 
 /// The name is mirrored in `tools/xtask/src/qemu.rs`.
 const TEST_NAME_ITEM: &str = "opt/org.marrowos/test";
 const LONGEST_TEST_NAME: usize = 64;
+/// Ends during boot, so it isn't among the tests below.
+const TEST_WITHOUT_ACPI: &str = "no-acpi";
 
 struct GuestTest {
     name: &'static str,
@@ -26,6 +28,8 @@ const TESTS: &[GuestTest] = &[
     GuestTest { name: "lower-half", body: Body::Check(checks::lower_half) },
     GuestTest { name: "memory-stress", body: Body::Check(checks::memory_stress) },
     GuestTest { name: "timer-rate", body: Body::Check(time::timer_rate) },
+    GuestTest { name: "interrupts", body: Body::Check(interrupts::interrupts) },
+    GuestTest { name: "fpu-use", body: Body::Fault(interrupts::use_fpu) },
     GuestTest { name: "page-fault", body: Body::Fault(faults::read_unmapped_page) },
     GuestTest { name: "text-write", body: Body::Fault(faults::write_to_text) },
     GuestTest { name: "text-alias-write", body: Body::Fault(faults::write_to_text_alias) },
@@ -45,6 +49,12 @@ const TESTS: &[GuestTest] = &[
     GuestTest { name: "thread-stack-overflow", body: Body::Fault(faults::overflow_thread_stack) },
     GuestTest { name: "thread-panic", body: Body::Fault(faults::panic_in_thread) },
 ];
+
+/// True if the boot must act as if the firmware had no ACPI tables.
+pub fn hides_acpi() -> bool {
+    let mut buffer = [0; LONGEST_TEST_NAME];
+    fw_cfg::read_text(&FwCfgPorts, TEST_NAME_ITEM, &mut buffer) == Ok(TEST_WITHOUT_ACPI)
+}
 
 /// Runs the test named by the host and stops the CPU.
 pub fn run() -> ! {
