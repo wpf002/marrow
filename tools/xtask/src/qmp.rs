@@ -1,5 +1,6 @@
 //! Client for the QEMU Machine Protocol: one JSON message per line in each direction.
 
+use std::collections::VecDeque;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
@@ -14,6 +15,8 @@ const REPLY_TIME_LIMIT: Duration = Duration::from_secs(30);
 pub struct Client<W> {
     commands: W,
     messages: Receiver<io::Result<String>>,
+    /// Those that arrived while something else was awaited, oldest first.
+    events: VecDeque<Value>,
     is_connected: bool,
 }
 
@@ -28,7 +31,7 @@ impl<W: Write> Client<W> {
                 }
             }
         });
-        Self { commands, messages, is_connected: false }
+        Self { commands, messages, events: VecDeque::new(), is_connected: false }
     }
 
     /// Waits for the greeting and leaves negotiation mode. Must come before any other command. Does
@@ -61,6 +64,73 @@ impl<W: Write> Client<W> {
         .map(drop)
     }
 
+    /// Presses and releases keys, named as in QEMU's `QKeyCode`, in one step.
+    pub fn send_keys(&mut self, keys: &[(&str, bool)]) -> Result<(), String> {
+        let events: Vec<String> = keys
+            .iter()
+            .map(|(key, is_pressed)| {
+                format!(
+                    "{{\"type\":\"key\",\"data\":{{\"down\":{is_pressed},\
+                     \"key\":{{\"type\":\"qcode\",\"data\":{}}}}}}}",
+                    json::quote(key)
+                )
+            })
+            .collect();
+        self.execute(&format!(
+            "{{\"execute\":\"input-send-event\",\"arguments\":{{\"events\":[{}]}}}}",
+            events.join(",")
+        ))
+        .map(drop)
+    }
+
+    /// Adds a device to the running machine. The first property must be `driver`.
+    pub fn plug(&mut self, properties: &[(&str, &str)]) -> Result<(), String> {
+        let properties: Vec<String> = properties
+            .iter()
+            .map(|(name, value)| format!("{}:{}", json::quote(name), json::quote(value)))
+            .collect();
+        self.execute(&format!(
+            "{{\"execute\":\"device_add\",\"arguments\":{{{}}}}}",
+            properties.join(",")
+        ))
+        .map(drop)
+    }
+
+    /// Removes a device and returns once it is gone.
+    pub fn unplug(&mut self, id: &str) -> Result<(), String> {
+        let quoted = json::quote(id);
+        self.execute(&format!("{{\"execute\":\"device_del\",\"arguments\":{{\"id\":{quoted}}}}}"))?;
+        let is_removal = |event: &Value| {
+            let device = event.get("data").and_then(|data| data.get("device"));
+            device.and_then(Value::as_str) == Some(id)
+        };
+        self.wait_for_event("DEVICE_DELETED", is_removal)
+    }
+
+    /// Takes the first event with this name that `is_wanted` accepts, which may have arrived before.
+    /// Earlier events are kept.
+    pub fn wait_for_event(
+        &mut self,
+        name: &str,
+        is_wanted: impl Fn(&Value) -> bool,
+    ) -> Result<(), String> {
+        let matches = |event: &Value| {
+            event.get("event").and_then(Value::as_str) == Some(name) && is_wanted(event)
+        };
+        if let Some(index) = self.events.iter().position(matches) {
+            self.events.remove(index);
+            return Ok(());
+        }
+        let deadline = Instant::now() + REPLY_TIME_LIMIT;
+        loop {
+            let message = self.receive(deadline).map_err(|error| format!("{name}: {error}"))?;
+            if matches(&message) {
+                return Ok(());
+            }
+            self.events.push_back(message);
+        }
+    }
+
     /// Sends a command, which is a JSON object on one line, and returns what QEMU answers.
     pub fn execute(&mut self, command: &str) -> Result<Value, String> {
         writeln!(self.commands, "{command}")
@@ -68,7 +138,6 @@ impl<W: Write> Client<W> {
             .map_err(|error| format!("cannot send a QMP command: {error}"))?;
         let deadline = Instant::now() + REPLY_TIME_LIMIT;
         loop {
-            // Events may arrive before the reply.
             let message = self.receive(deadline)?;
             if let Some(answer) = message.get("return") {
                 return Ok(answer.clone());
@@ -80,6 +149,7 @@ impl<W: Write> Client<W> {
                     description.unwrap_or("no description")
                 ));
             }
+            self.events.push_back(message);
         }
     }
 
@@ -117,6 +187,37 @@ mod tests {
             "{\"execute\":\"qmp_capabilities\"}\n\
              {\"execute\":\"screendump\",\"arguments\":{\"filename\":\"/a \\\"b\\\"/screen.ppm\"}}\n"
         );
+    }
+
+    #[test]
+    fn events_are_kept_until_someone_waits_for_them() {
+        let deleted =
+            |id| format!("{{\"event\": \"DEVICE_DELETED\", \"data\": {{\"device\": \"{id}\"}}}}\n");
+        let mut client = client(&format!(
+            "{GREETING}{{\"return\": {{}}}}\n{}{}{{\"return\": {{}}}}\n{{\"return\": {{}}}}\n{}",
+            deleted("a"),
+            deleted("b"),
+            deleted("c"),
+        ));
+        client.connect().unwrap();
+        for id in ["b", "c"] {
+            client.unplug(id).unwrap();
+        }
+        client.wait_for_event("DEVICE_DELETED", |_| true).unwrap();
+        assert!(client.wait_for_event("DEVICE_DELETED", |_| true).is_err());
+    }
+
+    #[test]
+    fn keys_and_devices_become_commands() {
+        let answers = "{\"return\": {}}\n".repeat(2);
+        let mut client = client(&answers);
+        client.send_keys(&[("a", true), ("a", false)]).unwrap();
+        client.plug(&[("driver", "usb-kbd"), ("id", "k")]).unwrap();
+        let sent = String::from_utf8(client.commands).unwrap();
+        let lines: Vec<&str> = sent.lines().collect();
+        assert!(lines.iter().all(|line| json::parse(line).is_ok()));
+        assert_eq!(lines[0].matches("\"qcode\",\"data\":\"a\"").count(), 2);
+        assert!(lines[1].ends_with("{\"driver\":\"usb-kbd\",\"id\":\"k\"}}"));
     }
 
     #[test]

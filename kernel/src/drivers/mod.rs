@@ -9,8 +9,10 @@
 
 pub mod block;
 pub mod dma;
+pub mod input;
 pub mod network;
 pub mod pci;
+pub mod ps2;
 pub mod registers;
 
 #[cfg(target_os = "none")]
@@ -27,6 +29,7 @@ mod kernel_drivers {
     use super::pci::config::MappedConfigSpace;
     use super::pci::enumerate::find_functions;
     use super::pci::{FunctionInfo, PciDevice, PciError};
+    use super::ps2;
     use crate::acpi_tables::{DeviceHardware, IoApicLocation, TableReader, find_device_hardware};
     use crate::arch::apic;
     use crate::arch::io_apic::{self, IoApic, NoSuchInput, Polarity};
@@ -125,7 +128,10 @@ mod kernel_drivers {
             }
         };
         attach_io_apics(&hardware.io_apics);
+        let keyboard_interrupt = hardware.keyboard_interrupt;
         attach_pci_devices(hardware);
+        // Comes after the USB controllers, whose firmware may have played a PS/2 keyboard until then.
+        ps2::init(keyboard_interrupt);
     }
 
     fn attach_io_apics(locations: &[IoApicLocation]) {
