@@ -118,11 +118,11 @@ impl Controller {
     /// Takes back a request that got no answer, so that the next one doesn't wait behind it.
     fn cancel_transfer(&mut self, slot: u8) -> Result<(), UsbError> {
         let stop = Trb::stop_endpoint(slot, CONTROL_ENDPOINT);
-        let result = self.execute("stopping an endpoint", stop);
-        match result.and_then(|_| self.skip_ring(slot, CONTROL_ENDPOINT)) {
-            // An endpoint that can't be stopped has failed. The next request finds that out.
-            Err(error @ UsbError::Controller(_)) => Err(error),
-            _ => Ok(()),
+        match self.execute("stopping an endpoint", stop) {
+            Ok(_) => self.skip_ring(slot, CONTROL_ENDPOINT),
+            // The device has refused the request after all, which halts the endpoint.
+            Err(UsbError::Refused(..)) => self.restart_endpoint(slot, CONTROL_ENDPOINT),
+            Err(error) => Err(error),
         }
     }
 

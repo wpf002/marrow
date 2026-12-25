@@ -88,7 +88,10 @@ impl Controller {
                 return Ok(());
             }
             self.port(port).slot = None;
+            self.port(port).back_off.note_change(time::now());
             self.remove_device(slot)?;
+            self.note_loss(port);
+            return Ok(());
         }
         if is_new || !status.is_connected() {
             self.port(port).is_given_up = false;
@@ -127,33 +130,43 @@ impl Controller {
     }
 
     fn attach(&mut self, port: u8, protocol: PortProtocol) -> Result<(), UsbError> {
-        let mut last_error = UsbError::Device("the connection isn't stable");
-        if self.is_stable(port)? {
-            for attempt in 0..ATTACH_TRIES {
-                let speed = self.reset_port(port, protocol, attempt > 0);
-                match speed.and_then(|speed| self.add_device(port, speed, protocol.slot_type)) {
-                    Ok(slot) => {
-                        self.port(port).slot = Some(slot);
-                        self.port(port).back_off.note_success();
-                        return Ok(());
-                    }
-                    Err(error @ UsbError::Controller(_)) => return Err(error),
-                    Err(UsbError::Unplugged) => {
-                        self.port(port).has_changed = true;
-                        if self.port(port).back_off.note_loss(time::now()) {
-                            warning!("USB port {port}: the connection doesn't last");
-                        }
-                        return Ok(());
-                    }
-                    Err(error) => last_error = error,
+        self.port(port).back_off.note_change(time::now());
+        if !self.is_stable(port)? {
+            self.note_loss(port);
+            return Ok(());
+        }
+        let mut last_error = None;
+        for attempt in 0..ATTACH_TRIES {
+            let speed = self.reset_port(port, protocol, attempt > 0);
+            match speed.and_then(|speed| self.add_device(port, speed, protocol.slot_type)) {
+                Ok(slot) => {
+                    self.port(port).slot = Some(slot);
+                    self.port(port).back_off.note_attached(time::now());
+                    return Ok(());
                 }
+                Err(error @ UsbError::Controller(_)) => return Err(error),
+                Err(UsbError::Unplugged) => {
+                    self.note_loss(port);
+                    return Ok(());
+                }
+                Err(error) => last_error = Some(error),
             }
         }
-        if self.port_status(port).is_connected() {
-            warning!("USB port {port}: {last_error}");
+        if let Some(error) = last_error
+            && self.port_status(port).is_connected()
+        {
+            warning!("USB port {port}: {error}");
         }
         self.port(port).is_given_up = true;
         Ok(())
+    }
+
+    /// Has the port looked at again, at once or after a rest.
+    fn note_loss(&mut self, port: u8) {
+        self.port(port).has_changed = true;
+        if self.port(port).back_off.note_loss(time::now()) {
+            warning!("USB port {port}: the connection doesn't last");
+        }
     }
 
     /// Waits until the plug has settled. Returns false if it doesn't, or is out again.

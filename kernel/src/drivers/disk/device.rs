@@ -114,7 +114,10 @@ where
             let Some(command) = self.commands.flush(slot) else { return Ok(()) };
             let resets = self.queue.resets();
             let start = self.cache.lock().start_flush(resets);
-            self.queue.run(slot, command, FLUSH_TIME_LIMIT)?;
+            if let Err(error) = self.queue.run(slot, command, FLUSH_TIME_LIMIT) {
+                self.cache.lock().fail_flush(start);
+                return Err(error);
+            }
             let resets = self.queue.resets();
             let result = self.cache.lock().end_flush(start, resets);
             result.map_err(|WritesLost| BlockError::WritesLost)

@@ -22,7 +22,8 @@ pub fn matches(function: &FunctionInfo) -> bool {
 #[cfg(target_os = "none")]
 mod kernel_driver {
     use super::bring_up::{
-        DETECTION_TIME_LIMIT, DRIVE_TIME_LIMIT, DrivePort, IDENTIFY_TIME_LIMIT, reset_adapter,
+        DETECTION_TIME_LIMIT, DRIVE_TIME_LIMIT, DrivePort, IDENTIFY_TIME_LIMIT,
+        LEAST_IDENTIFY_TIME, reset_adapter,
     };
     use super::command::{AtaCommand, Command};
     use super::identify::DriveIdentity;
@@ -52,9 +53,6 @@ mod kernel_driver {
     /// The drive works on one command at a time. The others are prepared meanwhile.
     const SLOT_COUNT: usize = 4;
     static DISK_COUNT: AtomicU32 = AtomicU32::new(0);
-
-    /// For a drive whose turn comes after the common time has passed.
-    const LEAST_IDENTIFY_TIME: Duration = Duration::from_secs(2);
 
     /// What all ports of an adapter share.
     struct Adapter {
@@ -162,13 +160,12 @@ mod kernel_driver {
         adapter: &Adapter,
     ) -> Result<(), DriverError> {
         let Adapter { line, interrupts, width, .. } = *adapter;
-        let time_limit =
-            adapter.remaining(DRIVE_TIME_LIMIT + IDENTIFY_TIME_LIMIT).max(LEAST_IDENTIFY_TIME);
+        let time_limit = DRIVE_TIME_LIMIT + IDENTIFY_TIME_LIMIT;
         let count_before = line.count();
         port.start_commands();
-        let mut answer = port.identify(time_limit);
+        let mut answer = port.identify(adapter.remaining(time_limit).max(LEAST_IDENTIFY_TIME));
         if port.was_link_down() {
-            answer = port.reset_and_identify();
+            answer = port.reset_and_identify(adapter.remaining(time_limit));
         }
         let prepared = answer.and_then(|identity| {
             check_interrupts(name, interrupts, line, count_before);

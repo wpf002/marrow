@@ -8,6 +8,7 @@ use crate::drivers::disk::queue::DiskHardware;
 use crate::drivers::disk::requests::{Event, Recovery, RequestTarget};
 use crate::drivers::registers::{MappedRegisters, Registers};
 use crate::drivers::wait::{delay, wait_for};
+use crate::time;
 use core::time::Duration;
 
 /// The firmware gives the adapter up within the first time, or says that it is busy and then has
@@ -25,6 +26,8 @@ const LINK_RESET_TIME: Duration = Duration::from_millis(2);
 /// A hard disk that stands still has to spin up first.
 pub const DRIVE_TIME_LIMIT: Duration = Duration::from_secs(20);
 pub const IDENTIFY_TIME_LIMIT: Duration = Duration::from_secs(20);
+/// For a drive whose turn comes after the common time has passed.
+pub const LEAST_IDENTIFY_TIME: Duration = Duration::from_secs(2);
 /// A drive that starts up, or a loose plug, can connect again while it is identified.
 const MOST_CONNECTIONS: usize = 3;
 
@@ -149,7 +152,15 @@ impl Port<MappedRegisters> {
     }
 
     /// Resets a disk and identifies it. If it is connected again meanwhile, this starts over.
-    pub fn reset_and_identify(&mut self) -> Result<DriveIdentity, DriverError> {
+    pub fn reset_and_identify(
+        &mut self,
+        time_limit: Duration,
+    ) -> Result<DriveIdentity, DriverError> {
+        let start = time::now();
+        let remaining = || {
+            time_limit.saturating_sub(time::now().duration_since(start)).max(LEAST_IDENTIFY_TIME)
+        };
+        let mut last_error = DriverError::Failed("the connection to a drive doesn't last");
         for _ in 0..MOST_CONNECTIONS {
             let has_stopped = self.stop_commands().is_ok();
             self.abandon_command();
@@ -158,16 +169,23 @@ impl Port<MappedRegisters> {
                 // A port that hung on its drive can stop now.
                 self.stop_commands()?;
             }
-            if self.wait_for_drive(DRIVE_TIME_LIMIT)? != DriveKind::Ata {
-                return Err(DriverError::Failed("the drive is no disk any more"));
+            let result = match self.wait_for_drive(remaining()) {
+                Ok(DriveKind::Ata) => {
+                    self.start_commands();
+                    self.identify(remaining())
+                }
+                Ok(_) => Err(DriverError::Failed("the drive is no disk any more")),
+                Err(error) => Err(error),
+            };
+            self.acknowledge();
+            if !self.was_link_down() && self.link() == Link::Active {
+                return result;
             }
-            self.start_commands();
-            let identity = self.identify(IDENTIFY_TIME_LIMIT);
-            if !self.was_link_down() {
-                return identity;
+            if let Err(error) = result {
+                last_error = error;
             }
         }
-        Err(DriverError::Failed("the connection to a drive doesn't last"))
+        Err(last_error)
     }
 }
 
@@ -208,7 +226,7 @@ impl DrivePort {
             return Ok(Recovery::Resumed);
         }
         // Data for one disk must not go to another.
-        if self.port.reset_and_identify()? != self.identity {
+        if self.port.reset_and_identify(DRIVE_TIME_LIMIT + IDENTIFY_TIME_LIMIT)? != self.identity {
             return Err(DriverError::Failed("there is another drive now"));
         }
         Ok(Recovery::Reset)

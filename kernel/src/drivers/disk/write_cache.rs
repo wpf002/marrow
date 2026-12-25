@@ -48,6 +48,12 @@ impl WriteCache {
         if is_lost { Err(WritesLost) } else { Ok(()) }
     }
 
+    /// Call this when the flush has failed. The disk may have dropped what it couldn't store, and
+    /// the next flush wouldn't mention that.
+    pub fn fail_flush(&mut self, start: FlushStart) {
+        self.doubtful = self.doubtful.max(start.written);
+    }
+
     fn note_resets(&mut self, resets: u32) {
         if self.seen_resets != resets {
             self.seen_resets = resets;
@@ -108,6 +114,16 @@ mod tests {
         cache.note_write(0);
         assert_eq!(cache.end_flush(start, 0), Ok(()));
         assert_eq!(flush(&mut cache, 1, 1), Err(WritesLost));
+    }
+
+    #[test]
+    fn a_failed_flush_makes_the_next_one_report_a_loss() {
+        let mut cache = WriteCache::default();
+        cache.note_write(0);
+        let start = cache.start_flush(0);
+        cache.fail_flush(start);
+        assert_eq!(flush(&mut cache, 0, 0), Err(WritesLost));
+        assert_eq!(flush(&mut cache, 0, 0), Ok(()));
     }
 
     #[test]
