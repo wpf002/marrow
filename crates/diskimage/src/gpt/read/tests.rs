@@ -1,5 +1,6 @@
 use super::*;
-use crate::gpt::{self, BACKUP_BLOCKS, Partition};
+use crate::gpt::format::BACKUP_BLOCKS;
+use crate::gpt::write::{Partition, write};
 use crate::test_device::MemoryDevice;
 
 const SECTORS: usize = 300;
@@ -89,7 +90,7 @@ fn disk() -> Disk {
         partition(WANTED, 2, 100, 149),
         partition(WANTED, 3, 150, 199),
     ];
-    gpt::write(&mut device, Guid::new(9), &partitions).unwrap();
+    write(&mut device, Guid::new(9), &partitions).unwrap();
     Disk { bytes: device.bytes, sector_size: 512, unreadable: Vec::new() }
 }
 

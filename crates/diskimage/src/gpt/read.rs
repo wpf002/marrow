@@ -4,7 +4,7 @@ use core::fmt;
 
 use crc32::{Crc32, checksum};
 
-use super::{
+use super::format::{
     ENTRY_SIZE, Guid, HEADER_CRC_OFFSET, HEADER_REVISION, HEADER_SIZE, PRIMARY_HEADER_BLOCK,
     SIGNATURE,
 };
