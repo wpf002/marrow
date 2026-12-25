@@ -12,6 +12,13 @@ pub fn is_amd_cpu() -> bool {
     __cpuid(0).ebx == VENDOR_START
 }
 
+/// New memory that is never given back.
+pub fn map_buffer(byte_length: usize) -> &'static mut [u8] {
+    let start = system::map(byte_length as u64).expect("the memory is within the quota");
+    // SAFETY: the memory is new, zeroed and at least that long, and nothing else knows of it.
+    unsafe { core::slice::from_raw_parts_mut(start, byte_length) }
+}
+
 /// Mapped memory full of numbers that depend on a seed.
 pub struct Pattern {
     memory: *mut u64,

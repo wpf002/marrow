@@ -23,13 +23,19 @@ pub unsafe fn syscall(number: u64, arguments: [u64; 6]) -> u64 {
     result
 }
 
-/// Makes a call with up to three arguments, which is what every call takes.
+/// Makes a call with up to four arguments, which is the most that any takes.
 ///
 /// # Safety
 /// As for [`syscall`].
-unsafe fn call(call: Call, [first, second, third]: [u64; 3]) -> Result<u64, Error> {
+pub(crate) unsafe fn call<const COUNT: usize>(
+    call: Call,
+    arguments: [u64; COUNT],
+) -> Result<u64, Error> {
+    const { assert!(COUNT <= 4) };
+    let mut registers = [0; 6];
+    registers[..COUNT].copy_from_slice(&arguments);
     // SAFETY: the caller promises the same.
-    let result = unsafe { syscall(call as u64, [first, second, third, 0, 0, 0]) };
+    let result = unsafe { syscall(call as u64, registers) };
     match abi::decode_result(result) {
         Some(result) => result,
         None => panic!("{call:?} returned {result:#x}, which is no known error"),
@@ -105,6 +111,12 @@ pub unsafe fn unmap(address: *mut u8, byte_length: u64) -> Result<(), Error> {
 pub fn spawn(program: &str, argument: u64) -> Result<u64, Error> {
     // SAFETY: the kernel only reads the name.
     unsafe { call(Call::Spawn, [program.as_ptr() as u64, program.len() as u64, argument]) }
+}
+
+/// Starts the program in a file as a child of this one and returns its process id.
+pub fn spawn_file(path: &str, argument: u64) -> Result<u64, Error> {
+    // SAFETY: the kernel only reads the path.
+    unsafe { call(Call::SpawnFile, [path.as_ptr() as u64, path.len() as u64, argument]) }
 }
 
 /// Waits until a child has ended. Each child can be waited for once.

@@ -11,8 +11,10 @@ workspace = true
 abi = { path = "../crates/abi" }
 acpi = { version = "=5.2.0", default-features = false }
 bootinfo = { path = "../crates/bootinfo" }
+diskimage = { path = "../crates/diskimage" }
 elf = { path = "../crates/elf" }
 font = { path = "../crates/font" }
+marrowfs = { path = "../crates/marrowfs" }
 paging = { path = "../crates/paging" }
 usertests = { path = "../crates/usertests", optional = true }
 

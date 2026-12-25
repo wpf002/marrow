@@ -1,13 +1,13 @@
 //! What the log says about processes.
 
-use super::ProcessId;
+use super::{ProcessId, ProcessName};
 use crate::arch::exception::{ExceptionFrame, PAGE_FAULT, name};
 use core::fmt::{self, Write};
 
 /// Displays as the message for a process that an exception ended.
 pub struct Killed<'a> {
     pub process: ProcessId,
-    pub program: &'static str,
+    pub program: ProcessName,
     pub frame: &'a ExceptionFrame,
     /// Means something only for a page fault.
     pub cr2: u64,
@@ -50,7 +50,7 @@ mod tests {
 
     fn killed(frame: &ExceptionFrame) -> String {
         let process = ProcessId::from_number(12);
-        Killed { process, program: "hello", frame, cr2: 0x1000 }.to_string()
+        Killed { process, program: ProcessName::new(b"hello"), frame, cr2: 0x1000 }.to_string()
     }
 
     #[test]

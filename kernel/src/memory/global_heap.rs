@@ -8,7 +8,7 @@ use core::alloc::{GlobalAlloc, Layout};
 use core::ptr::{NonNull, null_mut, with_exposed_provenance_mut};
 
 /// The heap grows by at least this much, so that small allocations rarely map pages.
-const GROWTH_STEP: u64 = 1 << 20;
+pub(super) const GROWTH_STEP: u64 = 1 << 20;
 
 #[global_allocator]
 static KERNEL_HEAP: KernelHeap = KernelHeap {

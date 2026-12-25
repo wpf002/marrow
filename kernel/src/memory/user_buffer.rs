@@ -52,6 +52,12 @@ mod kernel_access {
             Ok(Self { address, byte_length })
         }
 
+        /// The first `byte_length` bytes, which must lie in the buffer.
+        pub fn start(&self, byte_length: usize) -> Self {
+            assert!(byte_length <= self.byte_length, "the buffer is shorter");
+            Self { address: self.address, byte_length }
+        }
+
         /// Fills `destination`, which must be as long as the buffer. After an error, any part of it
         /// may have changed.
         pub fn read(&self, destination: &mut [u8]) -> Result<(), Error> {
