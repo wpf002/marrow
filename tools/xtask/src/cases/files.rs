@@ -10,13 +10,11 @@ use std::time::Duration;
 use usertests::files::{ANSWERS_WANTED, SILENCE_WANTED, rounds};
 
 use super::{
-    BOOT_COMPLETE, DEFAULT_MEMORY, boot_case, check_boot, check_boot_with_damaged_program,
+    DEFAULT_MEMORY, boot_case, check_boot, check_boot_with_damaged_program,
     check_boot_without_root, check_case,
 };
 use crate::guest::Guest;
-use crate::harness::{
-    BootEnd, DISK_FILE, EarlierBoot, Expectation, SERIAL_FILE, TestCase, earlier_serial_file,
-};
+use crate::harness::{BootEnd, DISK_FILE, EarlierBoot, SERIAL_FILE, TestCase, earlier_serial_file};
 use crate::rig::Rig;
 use crate::serial;
 use root_disk::{
@@ -128,11 +126,7 @@ pub const ALL: &[TestCase] = &[
     TestCase {
         rig: Some(|directory| DamagedDisk::damaged_by(directory, erase_superblocks)),
         warnings: &["no root filesystem: can't mount sata0, partition 2: "],
-        expectation: Expectation::Completion {
-            line: BOOT_COMPLETE,
-            check: check_boot_without_root,
-        },
-        ..boot_case("boot-without-root", check_boot)
+        ..boot_case("boot-without-root", check_boot_without_root)
     },
 ];
 
