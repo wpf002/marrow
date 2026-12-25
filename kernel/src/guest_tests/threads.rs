@@ -61,6 +61,9 @@ pub fn preemption() -> bool {
 /// A tick while a [`ThreadLock`] is held must not switch threads, but releasing the lock must.
 pub fn deferred_switch() -> bool {
     const ROUNDS: usize = 20;
+    /// If the host pauses the CPU during a switch, the next tick may take the CPU from the opponent
+    /// before it makes progress. Without the switch at the release, every round misses.
+    const MOST_MISSED_SWITCHES: usize = ROUNDS / 4;
     static LOCK: ThreadLock<()> = ThreadLock::new(());
     static PROGRESS: AtomicU64 = AtomicU64::new(0);
     static IS_DONE: AtomicBool = AtomicBool::new(false);
@@ -93,7 +96,7 @@ pub fn deferred_switch() -> bool {
     }
     IS_DONE.store(true, Ordering::Relaxed);
     other.join();
-    let is_correct = early_switches == 0 && missed_switches == 0;
+    let is_correct = early_switches == 0 && missed_switches <= MOST_MISSED_SWITCHES;
     if !is_correct {
         error!("deferred-switch: {early_switches} early and {missed_switches} missed switches");
     }

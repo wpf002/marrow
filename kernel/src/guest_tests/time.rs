@@ -10,7 +10,10 @@ pub fn timer_rate() -> bool {
 
 /// The host may stop the CPU of a virtual machine at any time. Then ticks merge, and the two clocks
 /// are read some milliseconds apart. On a host with several times as much work as processors that
-/// spoils most windows, but not every one, while a wrong speed shows in all of them.
+/// spoils most windows, but not every one, so one good window is enough.
+///
+/// The best of many short windows has a tick more than the average, so a timer passes unless it is
+/// about 15% too slow. Merged ticks can hide one that is too fast, but only on such a host.
 fn measure_rate() -> Result<(), &'static str> {
     const SECOND: u64 = pm_timer::FREQUENCY;
     const LONG_WINDOWS: u32 = 5;
