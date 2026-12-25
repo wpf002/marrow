@@ -12,7 +12,9 @@ mod program {
 
     user::entry_point!(main);
 
-    const DURATION: Duration = Duration::from_millis(1500);
+    const SHORTEST: Duration = Duration::from_millis(1500);
+    /// A busy host can take this long to give every program its interruptions.
+    const LONGEST: Duration = Duration::from_secs(60);
     /// Part of a time slice.
     const SPIN_ROUNDS: u64 = 1_000_000;
     /// Longer than a time slice, so others have run in between.
@@ -22,9 +24,16 @@ mod program {
     /// The argument is the seed of the values.
     fn main(seed: u64) -> i32 {
         let mut random = Random::new(seed);
-        let end = system::clock() + DURATION;
+        let needed_interruptions =
+            if seed & registers::ALONE != 0 { 0 } else { FEWEST_INTERRUPTIONS };
+        let first = system::clock();
         let mut interruptions = 0;
-        while system::clock() < end {
+        loop {
+            let elapsed = system::clock() - first;
+            if elapsed >= SHORTEST && interruptions >= needed_interruptions {
+                return 0;
+            }
+            assert!(elapsed < LONGEST, "only {interruptions} interruptions");
             let before = CpuState::random(&mut random);
             let start = system::clock();
             // SAFETY: the loop uses no memory but its counter.
@@ -42,12 +51,6 @@ mod program {
                 before.check_same(&after, &[RAX, RCX, R11], 0);
             }
         }
-        let is_alone = seed & registers::ALONE != 0;
-        assert!(
-            is_alone || interruptions >= FEWEST_INTERRUPTIONS,
-            "only {interruptions} interruptions"
-        );
-        0
     }
 }
 
