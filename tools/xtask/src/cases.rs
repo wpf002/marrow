@@ -216,6 +216,19 @@ pub const ALL: &[TestCase] = &[
         },
     ),
     fault_case("thread-panic", ExpectedFault::Panic { message: "a thread gives up" }),
+    check_case(
+        "user-copy-race",
+        "user-copy-race",
+        "[info] test passed: user-copy-race",
+        DEFAULT_MEMORY,
+    ),
+    check_case(
+        "shared-kernel-half",
+        "shared-kernel-half",
+        "[info] test passed: shared-kernel-half",
+        DEFAULT_MEMORY,
+    ),
+    check_case("kernel-entry", "kernel-entry", "[info] test passed: kernel-entry", DEFAULT_MEMORY),
 ];
 
 /// A case whose guest test logs `passed` at the end.

@@ -9,6 +9,8 @@ mod faults;
 #[cfg(target_os = "none")]
 mod interrupts;
 #[cfg(target_os = "none")]
+mod process;
+#[cfg(target_os = "none")]
 mod registers;
 #[cfg(target_os = "none")]
 mod runner;

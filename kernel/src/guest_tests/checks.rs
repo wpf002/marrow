@@ -1,6 +1,6 @@
 //! Tests that inspect the running kernel and return.
 
-use crate::arch::mmu;
+use crate::arch::{control, mmu};
 use crate::memory::{self, stress};
 use crate::{arch, error};
 use bootinfo::layout;
@@ -31,6 +31,50 @@ pub fn cpu_tables() -> bool {
         ("tr", tr, 0x18),
         ("first PIC mask", masks[0].into(), 0xff),
         ("second PIC mask", masks[1].into(), 0xff),
+    ];
+    let mut all_hold = true;
+    for (name, actual, expected) in checks {
+        if actual != expected {
+            error!("cpu-tables: {name} is {actual:#x}, not {expected:#x}");
+            all_hold = false;
+        }
+    }
+    all_hold & has_known_control_state()
+}
+
+/// Checks the control state that decides what ring 3 can do. None of it may come from the firmware.
+fn has_known_control_state() -> bool {
+    /// PAE, FXSAVE, SSE exceptions, UMIP, SMEP and SMAP.
+    const CR4: u64 = 1 << 5 | 1 << 9 | 1 << 10 | 1 << 11 | 1 << 20 | 1 << 21;
+    const CR4_MACHINE_CHECK: u64 = 1 << 6;
+    /// Alignment mask, write protection, numeric error, task switched, emulation and monitoring.
+    const CR0_TESTED: u64 = 1 << 18 | 1 << 16 | 1 << 5 | 1 << 3 | 1 << 2 | 1 << 1;
+    const CR0: u64 = 1 << 16 | 1 << 5 | 1 << 3 | 1 << 1;
+    /// I/O privilege level, nested task and alignment check.
+    const FLAGS_TESTED: u64 = 1 << 18 | 1 << 14 | 3 << 12;
+    /// System calls, long mode enabled and active, no-execute.
+    const EFER: u64 = 1 << 0 | 1 << 8 | 1 << 10 | 1 << 11;
+    let (local_table, breakpoints, flags): (u16, u64, u64);
+    // SAFETY: reading these has no side effect.
+    unsafe {
+        asm!("sldt {:x}", "mov {}, dr7", "pushfq", "pop {}",
+            out(reg) local_table, out(reg) breakpoints, out(reg) flags, options(nomem));
+    }
+    // SAFETY: every x86_64 CPU has these registers, and reading them has no side effect.
+    let register = |number| unsafe { mmu::read_model_specific_register(number) };
+    let checks = [
+        ("cr4", mmu::read_cr4() & !CR4_MACHINE_CHECK, CR4),
+        ("cr0", mmu::read_cr0() & CR0_TESTED, CR0),
+        ("ldtr", local_table.into(), 0),
+        ("dr7", breakpoints, 0x400),
+        ("rflags", flags & FLAGS_TESTED, 0),
+        ("EFER", register(0xc000_0080), EFER),
+        ("STAR", register(0xc000_0081), 0x08 << 32),
+        ("SFMASK", register(control::SYSTEM_CALL_FLAG_MASK), control::CLEARED_FLAGS),
+        ("SYSENTER_CS", register(0x174), 0),
+        ("FS base", register(0xc000_0100), 0),
+        ("GS base", register(0xc000_0101), 0),
+        ("inactive GS base", register(0xc000_0102), 0),
     ];
     let mut all_hold = true;
     for (name, actual, expected) in checks {

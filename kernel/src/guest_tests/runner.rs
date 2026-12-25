@@ -1,6 +1,8 @@
 //! Selects and runs one test.
 
-use super::{checks, faults, fw_cfg, interrupts, threads, threads_load, threads_waiting, time};
+use super::{
+    checks, faults, fw_cfg, interrupts, process, threads, threads_load, threads_waiting, time,
+};
 use crate::log::{self, Level};
 use crate::{arch, error, info};
 
@@ -49,6 +51,9 @@ const TESTS: &[GuestTest] = &[
     GuestTest { name: "concurrency", body: Body::Check(threads_load::concurrency) },
     GuestTest { name: "thread-stack-overflow", body: Body::Fault(faults::overflow_thread_stack) },
     GuestTest { name: "thread-panic", body: Body::Fault(faults::panic_in_thread) },
+    GuestTest { name: "user-copy-race", body: Body::Check(process::user_copy_race) },
+    GuestTest { name: "shared-kernel-half", body: Body::Check(process::shared_kernel_half) },
+    GuestTest { name: "kernel-entry", body: Body::Check(process::kernel_entry) },
 ];
 
 /// True if the boot must act as if the firmware had no ACPI tables.
