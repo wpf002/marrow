@@ -53,12 +53,22 @@ pub unsafe fn run(boot_info: *const BootInfo) -> ! {
 
     // SAFETY: `memory::init` has checked `regions` and loaded the kernel's direct map, and this is
     // the only call.
-    if let Err(error) = unsafe { time::init(info.rsdp_address, regions) } {
+    if let Err(error) = unsafe { time::init(root_pointer(info), regions) } {
         error!("can't start the timer: {error}");
         arch::halt_forever();
     }
 
     finish()
+}
+
+#[cfg(feature = "guest-tests")]
+fn root_pointer(info: &BootInfo) -> u64 {
+    if crate::guest_tests::hides_acpi() { 0 } else { info.rsdp_address }
+}
+
+#[cfg(not(feature = "guest-tests"))]
+fn root_pointer(info: &BootInfo) -> u64 {
+    info.rsdp_address
 }
 
 /// Moves the exception stacks from the kernel image, where an overflow would run into other data,

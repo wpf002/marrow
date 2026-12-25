@@ -70,6 +70,22 @@ pub const ALL: &[TestCase] = &[
         is_timed: true,
         ..check_case("timer-rate", "timer-rate", "[info] test passed: timer-rate", DEFAULT_MEMORY)
     },
+    check_case("interrupts", "interrupts", "[info] test passed: interrupts", DEFAULT_MEMORY),
+    fault_case(
+        "fpu-use",
+        ExpectedFault::Exception {
+            description: &["exception 7 (device not available), error code 0x0"],
+            target: None,
+        },
+    ),
+    // QEMU can leave out the ACPI tables, but then its UEFI firmware hangs before it starts the
+    // loader. So the guest hides them from itself.
+    TestCase {
+        expectation: Expectation::Error {
+            line: "[error] can't start the timer: the firmware reported no ACPI root pointer",
+        },
+        ..check_case("no-acpi", "no-acpi", "", DEFAULT_MEMORY)
+    },
     fault_case(
         "page-fault",
         ExpectedFault::Exception {

@@ -234,3 +234,119 @@ mod mapped {
         current().is_some_and(|apic| apic.is_in_service(vector))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::{Cell, RefCell};
+    use std::collections::HashMap;
+
+    /// Entries keep what was last written. Everything else reads as zero unless it is set here.
+    #[derive(Default)]
+    struct FakeApic {
+        values: RefCell<HashMap<usize, u32>>,
+        writes: RefCell<Vec<(usize, u32)>>,
+        polls_until_sent: Cell<u32>,
+    }
+
+    impl FakeApic {
+        fn with(values: &[(usize, u32)]) -> Self {
+            let fake = Self::default();
+            fake.values.borrow_mut().extend(values.iter().copied());
+            fake
+        }
+
+        fn value(&self, offset: usize) -> Option<u32> {
+            self.values.borrow().get(&offset).copied()
+        }
+    }
+
+    impl Registers for &FakeApic {
+        fn read(&self, offset: usize) -> u32 {
+            if offset == INTERRUPT_COMMAND_LOW && self.polls_until_sent.get() > 0 {
+                self.polls_until_sent.set(self.polls_until_sent.get() - 1);
+                return DELIVERY_PENDING;
+            }
+            self.value(offset).unwrap_or(0)
+        }
+
+        fn write(&self, offset: usize, value: u32) {
+            self.values.borrow_mut().insert(offset, value);
+            self.writes.borrow_mut().push((offset, value));
+        }
+    }
+
+    const LINT1_ENTRY: usize = 0x360;
+    const NMI_DELIVERY: u32 = 0b100 << 8;
+    const EXTERNAL_DELIVERY: u32 = 0b111 << 8;
+
+    #[test]
+    fn enabling_masks_every_source_but_lint1() {
+        let fake = FakeApic::with(&[
+            (VERSION, 6 << 16 | 0x14),
+            (TASK_PRIORITY, 0x20),
+            (LINT0_ENTRY, EXTERNAL_DELIVERY),
+            (LINT1_ENTRY, NMI_DELIVERY),
+            (TIMER_ENTRY, PERIODIC | 0x20),
+        ]);
+        LocalApic::new(&fake).enable(0xff);
+        assert_eq!(fake.writes.borrow()[0], (SPURIOUS_INTERRUPT, 0x1ff));
+        assert_eq!(fake.value(TASK_PRIORITY), Some(0));
+        assert_eq!(fake.value(LINT0_ENTRY), Some(EXTERNAL_DELIVERY | MASKED));
+        assert_eq!(fake.value(TIMER_ENTRY), Some(PERIODIC | 0x20 | MASKED));
+        for entry in [ERROR_ENTRY, PERFORMANCE_ENTRY, THERMAL_ENTRY, MACHINE_CHECK_ENTRY] {
+            assert_eq!(fake.value(entry), Some(MASKED), "{entry:#x}");
+        }
+        assert_eq!(fake.value(LINT1_ENTRY), Some(NMI_DELIVERY));
+    }
+
+    #[test]
+    fn entries_that_the_apic_lacks_are_left_alone() {
+        for (highest_entry, present) in [(3, 0), (4, 1), (5, 2), (6, 3)] {
+            let fake = FakeApic::with(&[(VERSION, highest_entry << 16)]);
+            LocalApic::new(&fake).enable(0xff);
+            let written = OPTIONAL_ENTRIES.map(|(entry, _)| fake.value(entry).is_some());
+            assert_eq!(written, [present > 0, present > 1, present > 2]);
+        }
+    }
+
+    #[test]
+    fn the_timer_counts_down_silently_and_then_ticks() {
+        let fake = FakeApic::default();
+        let apic = LocalApic::new(&fake);
+        apic.start_countdown();
+        assert_eq!(fake.value(TIMER_ENTRY), Some(MASKED));
+        assert_eq!(fake.writes.borrow().last(), Some(&(INITIAL_COUNT, u32::MAX)));
+        apic.start_periodic_timer(0xe0, 625);
+        assert_eq!(fake.value(TIMER_ENTRY), Some(0x2_00e0));
+        assert_eq!(fake.value(DIVIDE_CONFIGURATION), Some(0b0011));
+        // Writing the initial count starts the timer, so it comes last.
+        assert_eq!(fake.writes.borrow().last(), Some(&(INITIAL_COUNT, 625)));
+    }
+
+    #[test]
+    fn in_service_bits_are_found_in_their_register() {
+        let fake = FakeApic::with(&[(0x110, 1 << 1), (0x170, 1 << 31)]);
+        let apic = LocalApic::new(&fake);
+        let in_service: Vec<u8> = (0..=255).filter(|&vector| apic.is_in_service(vector)).collect();
+        assert_eq!(in_service, [33, 255]);
+    }
+
+    #[test]
+    fn sending_waits_until_the_command_is_accepted() {
+        let fake = FakeApic::default();
+        fake.polls_until_sent.set(3);
+        assert!(LocalApic::new(&fake).send_to_self(0x50));
+        assert_eq!(*fake.writes.borrow(), [(INTERRUPT_COMMAND_LOW, 0x4_4050)]);
+        fake.polls_until_sent.set(u32::MAX);
+        assert!(!LocalApic::new(&fake).send_to_self(0x50));
+    }
+
+    #[test]
+    fn only_an_enabled_apic_in_the_old_mode_is_accepted() {
+        assert_eq!(decode_base(0xfee0_0900), Ok(0xfee0_0000));
+        assert_eq!(decode_base(0x000f_0000_0000_0800), Ok(0x000f_0000_0000_0000));
+        assert_eq!(decode_base(0xfee0_0100), Err(ApicError::Disabled));
+        assert_eq!(decode_base(0xfee0_0d00), Err(ApicError::X2ApicActive));
+    }
+}

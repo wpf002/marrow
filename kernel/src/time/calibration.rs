@@ -2,7 +2,8 @@
 //!
 //! In a virtual machine the host may stop the CPU between any two instructions. So a sample shows
 //! how long it took, only the quickest of several counts, and a window with none that was quick
-//! enough is measured again.
+//! enough is measured again. The result counts only if the window after it agrees, because the
+//! reference may go round unnoticed while the CPU is stopped.
 
 use super::TICKS_PER_SECOND;
 use super::pm_timer::{self, PmTimer, Register, Stuck};
@@ -20,12 +21,15 @@ pub trait Counters {
 
 const WINDOW_MILLISECONDS: u64 = 50;
 const WINDOW_COUNTS: u64 = pm_timer::FREQUENCY * WINDOW_MILLISECONDS / 1000;
-/// A longer window means that the CPU was stopped, maybe so long that a timer went round.
+/// A longer window means that the CPU was stopped for a while.
 const LONGEST_WINDOW_COUNTS: u64 = 4 * WINDOW_COUNTS;
 const WINDOW_ATTEMPTS: u32 = 10;
 const SAMPLE_ATTEMPTS: u32 = 16;
 /// Reading both samples may take this fraction of the window, which bounds the error of the result.
 const SAMPLE_FRACTION: u64 = 1000;
+/// Two windows agree if they differ by less than this fraction, which leaves room for the sampling
+/// error of both.
+const AGREEMENT_FRACTION: u64 = 250;
 
 const PLAUSIBLE_TIME_STAMP: RangeInclusive<u64> = 1_000_000..=10_000_000_000;
 /// Before the divisor. Gives the periodic timer at least 625 counts per tick.
@@ -40,7 +44,7 @@ const _: () = {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CalibrationError {
     ReferenceStuck,
-    /// The CPU was interrupted in every attempt.
+    /// No two windows in a row were good and agreed.
     Disturbed,
     /// Counts per second that no real counter has.
     TimeStampOutOfRange(u64),
@@ -51,7 +55,7 @@ impl fmt::Display for CalibrationError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::ReferenceStuck => write!(formatter, "the reference clock doesn't count"),
-            Self::Disturbed => write!(formatter, "the CPU stopped during every calibration"),
+            Self::Disturbed => write!(formatter, "the clocks don't agree on their speeds"),
             Self::TimeStampOutOfRange(frequency) => {
                 write!(formatter, "the time stamp counter can't run at {frequency} Hz")
             }
@@ -80,6 +84,11 @@ impl Frequencies {
     /// What the divided timer counts from one tick to the next.
     pub const fn apic_counts_per_tick(&self) -> u32 {
         (self.apic_timer / TIMER_DIVISOR / TICKS_PER_SECOND) as u32
+    }
+
+    fn agrees_with(&self, other: &Self) -> bool {
+        let is_close = |a: u64, b: u64| a.abs_diff(b) <= a / AGREEMENT_FRACTION;
+        is_close(self.time_stamp, other.time_stamp) && is_close(self.apic_timer, other.apic_timer)
     }
 }
 
@@ -115,10 +124,15 @@ pub fn calibrate(
     counters: &impl Counters,
     reference: &PmTimer<impl Register>,
 ) -> Result<Frequencies, CalibrationError> {
+    let mut previous: Option<Frequencies> = None;
     for _ in 0..WINDOW_ATTEMPTS {
-        if let Some(frequencies) = measure_window(counters, reference)? {
-            return check(frequencies);
+        let current = measure_window(counters, reference)?;
+        if let (Some(previous), Some(current)) = (previous, current)
+            && current.agrees_with(&previous)
+        {
+            return check(current);
         }
+        previous = current;
     }
     Err(CalibrationError::Disturbed)
 }
@@ -159,5 +173,143 @@ fn check(frequencies: Frequencies) -> Result<Frequencies, CalibrationError> {
         Err(CalibrationError::ApicTimerOutOfRange(apic_timer))
     } else {
         Ok(frequencies)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    const NANOSECONDS_PER_SECOND: u128 = 1_000_000_000;
+    const READ_NANOSECONDS: u64 = 700;
+
+    /// Three clocks that run off one simulated time, which every read advances.
+    struct Machine {
+        nanoseconds: Cell<u64>,
+        apic_start: Cell<u64>,
+        reads: Cell<u64>,
+        time_stamp_frequency: u64,
+        apic_frequency: u64,
+        /// The host stops the CPU for the given nanoseconds before each read that this picks.
+        stall: fn(read: u64) -> u64,
+    }
+
+    impl Machine {
+        fn new(time_stamp_frequency: u64, apic_frequency: u64, stall: fn(u64) -> u64) -> Self {
+            Self {
+                nanoseconds: Cell::new(3_000_000_000),
+                apic_start: Cell::new(0),
+                reads: Cell::new(0),
+                time_stamp_frequency,
+                apic_frequency,
+                stall,
+            }
+        }
+
+        fn advance(&self) -> u64 {
+            let read = self.reads.get();
+            self.reads.set(read + 1);
+            let now = self.nanoseconds.get() + READ_NANOSECONDS + (self.stall)(read);
+            self.nanoseconds.set(now);
+            now
+        }
+
+        fn calibrate(&self) -> Result<Frequencies, CalibrationError> {
+            calibrate(self, &PmTimer::new(self, false))
+        }
+    }
+
+    fn counts(nanoseconds: u64, frequency: u64) -> u64 {
+        (u128::from(nanoseconds) * u128::from(frequency) / NANOSECONDS_PER_SECOND) as u64
+    }
+
+    impl Counters for Machine {
+        fn time_stamp(&self) -> u64 {
+            counts(self.advance(), self.time_stamp_frequency)
+        }
+
+        fn apic_timer(&self) -> u32 {
+            let elapsed = self.advance() - self.apic_start.get();
+            u32::MAX - counts(elapsed, self.apic_frequency / TIMER_DIVISOR) as u32
+        }
+
+        fn restart_apic_timer(&self) {
+            self.apic_start.set(self.advance());
+        }
+    }
+
+    impl Register for &Machine {
+        fn read(&self) -> u32 {
+            counts(self.advance(), pm_timer::FREQUENCY) as u32
+        }
+    }
+
+    fn assert_close(measured: u64, actual: u64) {
+        let error = measured.abs_diff(actual);
+        assert!(error <= actual / 1000, "{measured} Hz instead of {actual} Hz");
+    }
+
+    #[test]
+    fn both_frequencies_are_found() {
+        for (time_stamp, apic) in [(2_899_999_317, 1_000_000_000), (24_000_000, 25_000_000)] {
+            let frequencies = Machine::new(time_stamp, apic, |_| 0).calibrate().unwrap();
+            assert_close(frequencies.time_stamp, time_stamp);
+            assert_close(frequencies.apic_timer, apic);
+        }
+        let frequencies = Frequencies { time_stamp: 1, apic_timer: 1_000_000_000 };
+        assert_eq!(frequencies.apic_counts_per_tick(), 625_000);
+    }
+
+    #[test]
+    fn stalls_do_not_change_the_result() {
+        const MILLISECOND: u64 = 1_000_000;
+        let stalls: [fn(u64) -> u64; 3] = [
+            // Most samples are disturbed.
+            |read| if read % 5 != 0 || read % 3 == 0 { 0 } else { 2 * MILLISECOND },
+            // Long enough for the reference to go round once and seem to have a normal window.
+            |read| if read == 1000 { 4_700 * MILLISECOND } else { 0 },
+            // The whole first window is useless.
+            |read| if read < 100 { MILLISECOND } else { 0 },
+        ];
+        for stall in stalls {
+            let frequencies = Machine::new(3_000_000_000, 100_000_000, stall).calibrate().unwrap();
+            assert_close(frequencies.time_stamp, 3_000_000_000);
+            assert_close(frequencies.apic_timer, 100_000_000);
+        }
+    }
+
+    #[test]
+    fn a_cpu_that_never_runs_undisturbed_is_an_error() {
+        let machine = Machine::new(1_000_000_000, 1_000_000_000, |_| 1_000_000);
+        assert_eq!(machine.calibrate(), Err(CalibrationError::Disturbed));
+    }
+
+    #[test]
+    fn a_stopped_reference_is_an_error() {
+        struct Stopped;
+        impl Register for Stopped {
+            fn read(&self) -> u32 {
+                u32::MAX
+            }
+        }
+        let machine = Machine::new(1_000_000_000, 1_000_000_000, |_| 0);
+        let result = calibrate(&machine, &PmTimer::new(Stopped, true));
+        assert_eq!(result, Err(CalibrationError::ReferenceStuck));
+    }
+
+    #[test]
+    fn implausible_frequencies_are_refused() {
+        let calibrate = |time_stamp, apic| Machine::new(time_stamp, apic, |_| 0).calibrate();
+        assert!(matches!(
+            calibrate(20_000_000_000, 1_000_000_000),
+            Err(CalibrationError::TimeStampOutOfRange(19_900_000_000..20_100_000_000))
+        ));
+        assert_eq!(
+            calibrate(1_000_000_000, 16),
+            Err(CalibrationError::ApicTimerOutOfRange(0)),
+            "a timer that doesn't count"
+        );
+        assert_eq!(calibrate(0, 1_000_000), Err(CalibrationError::TimeStampOutOfRange(0)));
     }
 }
