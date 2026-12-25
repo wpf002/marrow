@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "boot",
+    "crates/abi",
     "crates/bootinfo",
     "crates/diskimage",
     "crates/font",
