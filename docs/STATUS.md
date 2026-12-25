@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-24
+Last updated: 2026-12-25
 
 ## Done
 
@@ -9,10 +9,11 @@ Last updated: 2026-12-24
 - M2: GDT, TSS, IDT and exception reports, frame allocator, the kernel's own page tables, CPU protections, heap, guarded kernel stacks, guest tests with expected faults
 - M3: interrupt handling, local APIC timer, calibrated clock, locks safe against interrupts and preemption, kernel threads, preemptive scheduler, sleep and wait queues
 - M4: user mode, system calls, ELF loader shared with the boot loader, process isolation, checked access to user memory, FPU state per process, a minimal runtime and test programs in `user/`
+- M5: PCI Express, memory for DMA, MSI and MSI-X, PS/2 and USB keyboards, NVMe and SATA disks, virtio-net and Intel 82574L network cards
 
 ## In progress
 
-- Nothing. M5 is next.
+- Nothing. M6 is next.
 
 ## Blocked
 
@@ -20,7 +21,7 @@ Last updated: 2026-12-24
 
 ## Not started
 
-- M5 to M10
+- M6 to M10
 
 ## Known issues
 
@@ -39,10 +40,28 @@ Last updated: 2026-12-24
 | A machine without the ACPI power management timer stops with an error, because the clock has no other reference | M11 |
 | `task::exit` runs no destructors, so memory owned by values on the thread's stack is lost | Not planned. Returning from the entry function drops them |
 | `make run` discards guest disk writes | M6 |
+| Keyboards behind a USB hub, a dock or a monitor aren't found, nor those that lack the boot protocol | M9, with the USB mouse |
+| The only physical network card with a driver is the Intel 82574L. Laptops mostly have Intel I219, I225 or I226, or Realtek chips, and Wi-Fi. None of those works | M11, for the chip of the test laptop |
+| Disks behind Intel RST, VMD or another RAID mode aren't found. The firmware must be set to AHCI or NVMe | M11, in `docs/HARDWARE.md` |
+| Disks can't be added while the system runs. A SATA drive that is away for more than a second while a request needs it is given up until the next boot | Not planned |
+| NVMe drives that need memory of the host for good speed don't get it. There are no power states and no shutdown notice | M10, with shutting down |
+| SATA drives locked with a password are refused | Not planned |
+| Data is copied through DMA buffers byte by byte | M6, if the filesystem's speed needs it |
+| An xHCI controller that fails for good isn't started again, so its keyboards stay dead until the next boot | M11, if it happens |
+| No keyboard LEDs and no key repeat. The keypad always gives digits | M9 |
+| All SATA drives spin up at the same time | Not planned |
+| PCI devices whose BARs the firmware left without an address are skipped | M11 |
 | `crates/diskimage` handles 512-byte sectors only | M10 |
 
 Unverified:
 
+- Every driver on real hardware. All of them have run in QEMU only.
+- What QEMU can't show about disks: taking the controllers over from the firmware, drives that take seconds to spin up, adapters with 32-bit addresses, SATA drives with 4096-byte sectors, a fatal status of an NVMe controller, and a drive that is replaced or loses power while the system runs. The logic of the last one is unit tested.
+- The reset of a SATA link after silence. The `ahci-silence` case also passes without it, because stopping the port is enough in QEMU.
+- What QEMU can't show about USB: controllers with scratchpad pages, USB 3 links that fail, transactions that stall, a command that has to be aborted, and the port routing of Intel's 7 and 8 series.
+- The 82574L negotiating a link, and frames with a wrong checksum. QEMU's card has neither.
+- PS/2 controllers in laptops that answer the self test in an unusual way.
+- Disks without message interrupts. The polling itself is covered by the network case `virtio-net-without-interrupts`.
 - The time stamp counter keeping a constant rate on real CPUs. The kernel doesn't check for that feature, which emulated CPUs lack.
 - A boot on firmware without a MADT. OVMF needs ACPI itself, so the QEMU case hides the root pointer from the kernel, and unit tests cover missing and broken tables.
 - User mode on a real CPU. Two protections cover behaviour that QEMU doesn't have and have no test aimed at them: ending a program that is interrupted at a return address that isn't canonical, and clearing the x87 instruction pointers before a restore.
@@ -94,3 +113,21 @@ Unverified:
 | 2026-12-24 | The kernel allocates nothing on its heap for a process, and gives them no memory from the last 1024 free frames. Their kernel stacks may use about 512 of those | A failed heap allocation stops the kernel, so no program may cause one |
 | 2026-12-24 | `Log` takes one line of printable ASCII, and the console indents what doesn't fit in a row | A program can't forge kernel lines, as lines of the serial log, which the tests judge, or on the screen. A serial terminal that wraps lines can still show such text at the start of a row |
 | 2026-12-24 | User access is checked in the page tables and faults in the copy are caught as well | The check gives errors without a fault, and the second step holds if the mapping changes after it |
+| 2026-12-25 | The I/O APIC is used for the PS/2 keyboard only, and only if its interrupt is edge triggered | Everything else has messages or is polled. A level-triggered line would have to be masked until the driver has run |
+| 2026-12-25 | PCI's interrupt pins aren't used. MSI-X is preferred to MSI, with one vector for each device | Pins are shared and need the ACPI interpreter for their routing. Drivers poll if a device has no messages |
+| 2026-12-25 | Interrupt handlers only wake threads | Drivers can use locks that don't mask interrupts, and handlers stay short |
+| 2026-12-25 | `DmaBuffer` leaks when it is dropped, and freeing it is `unsafe` | A device that hasn't provably stopped may still write to it |
+| 2026-12-25 | Disk requests go through buffers of the driver | Callers can pass any memory. It costs a copy, which is small beside the disk |
+| 2026-12-25 | AHCI runs one command at a time | An error then belongs to that command, and no log has to be read from the drive |
+| 2026-12-25 | 30 s for a transfer, 60 s for a flush, two tries | A disk may have to spin up, and the ATA standard lets a flush take longer than 30 s |
+| 2026-12-25 | A boot waits at most 60 s for an NVMe controller, whatever it asks for | The register allows nine hours |
+| 2026-12-25 | A flush fails after a disk may have lost power with writes in its cache | The filesystem must know that writes which had succeeded can be missing. The driver can't repeat them |
+| 2026-12-25 | A SATA write counts only if the adapter says that all bytes were moved | The specification asks adapters to count. If a real one doesn't, writes fail visibly instead of losing data |
+| 2026-12-25 | The PS/2 controller is probed even if ACPI says that it is missing | That flag is often wrong. The probe has a time limit |
+| 2026-12-25 | The PS/2 driver starts after the USB drivers | Firmware may play a PS/2 keyboard for a USB one until the USB driver has taken over |
+| 2026-12-25 | One thread for each USB controller | Commands and enumeration run in order without locks. Keys wait for at most one device's setup |
+| 2026-12-25 | USB hubs left out of M5 | They need split transactions and an event endpoint of their own. Built-in keyboards are mostly PS/2 or at a port of the controller |
+| 2026-12-25 | The 82574L as the physical network card | QEMU emulates it and Intel publishes its datasheet, so the driver can be tested. It exists on PCI Express cards, not in laptops |
+| 2026-12-25 | Its link never goes to a power saving state | The specification update says that the card can hang there |
+| 2026-12-25 | Received frames wait in a queue of 256 behind the ring | The card gets its buffers back at once |
+| 2026-12-25 | All PCI buses are searched, not only those behind the first one | Finding the root buses otherwise needs the ACPI interpreter. Asking an empty bus is cheap |

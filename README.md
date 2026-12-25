@@ -37,7 +37,9 @@ cd marrow
 
 `make iso` writes a raw GPT disk image, not an ISO 9660 file. The image holds one FAT32 EFI system partition.
 
-`make test` leaves the serial log and the screenshot of each QEMU test in `build/test/<case>/`.
+`make test` leaves the serial log and the screenshot of each QEMU test in `build/test/<case>/`, and the images of the disks that the test used.
+
+`make run` starts a machine with a PS/2 keyboard, a SATA disk with the image, and QEMU's default network card.
 
 The QEMU commands use the UEFI firmware from Homebrew's QEMU. Set `MARROW_FIRMWARE` to the path of another x86_64 firmware image to use that instead.
 

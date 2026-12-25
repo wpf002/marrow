@@ -135,7 +135,7 @@ User code enters through `SYSCALL`. The number is in `rax`, arguments in `rdi`, 
 
 ### Drivers
 
-`drivers::init` runs once, on the thread `main`. It finds the PCI Express configuration space through the ACPI table MCFG and walks the buses behind every bridge. Each function goes to the first driver in `PCI_DRIVERS` that matches it. Without an MCFG there are no PCI devices.
+`drivers::init` runs once, on the thread `main`. It finds the PCI Express configuration space through the ACPI table MCFG and searches all buses that it names, because no bridge leads to the further root buses of some machines. Each function goes to the first driver in `PCI_DRIVERS` that matches it. Without an MCFG there are no PCI devices.
 
 - `PciDevice` stands for one function and belongs to its driver. It maps BARs, turns on memory access by the device, and routes interrupts.
 - `DmaBuffer` is physically contiguous memory for a device. Its contents are read and written with volatile accesses only, because the device can change them at any time. Dropping one leaks it. `release` frees it and is `unsafe`, because the caller must have stopped the device.
@@ -143,6 +143,33 @@ User code enters through `SYSCALL`. The number is in `rax`, arguments in `rdi`, 
 - Disks implement `BlockDevice` and network cards `NetworkDevice`. The rest of the kernel uses only these.
 
 What a device says is untrusted. Indexes, lengths, ids and offsets are read once, checked, and then used. There is no IOMMU, so a device that writes to memory it wasn't given can't be stopped.
+
+A device that fails while its driver sets it up is reported as a `[warning]`, cut off from memory and left out. The boot goes on.
+
+#### Keyboards
+
+All keyboards give one stream of `KeyEvent`s: a key code, whether it was pressed or released, the modifiers, and the character on the US layout. A key counts as down until every keyboard has released it. Unplugging a keyboard releases its keys. Up to 256 events wait for a reader.
+
+- PS/2: the driver looks for the controller even if the ACPI tables say that there is none, discards what the firmware left in it, and tests the controller and its first port. The controller translates to scan code set 1. Interrupts come through the I/O APIC. If they can't be routed there, or until the first one arrives, the driver polls.
+- USB: the xHCI driver has one thread for each controller, which runs commands, watches the ports and sets up devices one after another. It drives keyboards with the boot protocol at the controller's own ports, and leaves all other devices alone. A device's memory is freed once the controller has confirmed that its slot is disabled.
+
+#### Disks
+
+`disk/` holds what NVMe and AHCI share. A request copies its data through one of the slots of a controller, each a buffer of 128 KiB, so callers can pass any address and length in whole sectors. Longer requests are split.
+
+- NVMe: one pair of I/O queues with up to 16 commands at once. Each namespace with sectors of 512 or 4096 bytes and no metadata is a disk.
+- AHCI: one command at a time for each drive, and the others wait in software. Native command queuing isn't used.
+
+A waiting thread also takes in the answers for others, and the one that notices a fault recovers the device while the rest wait. A command without an answer in time makes the driver reset the device. Requests that the reset interrupts are repeated. One that is the reason for two resets fails, and a device that stays silent four times in a row is given up. A transfer that was disturbed on the cable is repeated once. What the disk itself refuses isn't repeated.
+
+`flush` returns once all earlier writes are safe. If the disk may have lost power before that, `flush` fails once with `WritesLost`. A SATA drive that was connected again gets no command until its identity has been compared with that of the drive before.
+
+#### Network cards
+
+Each card has one thread, which moves arrived frames from the card's ring into a queue of 256 frames. A slow reader therefore loses frames, which are counted, and never stops the card. Sending copies the frame into the ring and returns, or says that the ring is full. Frames shorter than 60 bytes are padded.
+
+- virtio-net: the modern PCI interface with one queue in each direction and no offloads.
+- Intel 82574L (`e1000e` in QEMU): legacy descriptors, one queue in each direction, and one MSI-X vector.
 
 ### Storage
 
@@ -159,6 +186,8 @@ The compositor is a user process that owns the framebuffer. Clients draw into sh
 A host tool, `tools/xtask`, boots a fresh copy of the disk image in headless QEMU with a time limit. It waits for a completion line on the serial log, captures the screen over QMP, and decodes the text by matching glyph cells. A test passes only if the expected serial and screen lines are present. A timeout, an early exit, an error or panic line from the loader or kernel, or a warning that the case doesn't expect is a failure.
 
 A case can add devices to its machine through a `Rig`, which also prepares their files, acts as their peer while the guest runs, and checks the files after QEMU has ended. A case can boot twice with the same disks.
+
+For disks the host compares the whole image with what the guest should have written. For network cards it is the peer at the other end of the cable, over a socket. Keys are injected over QMP. The cases whose names end in `-6g` take away all memory below 4 GiB before the drivers start, so every address that a device gets needs more than 32 bits.
 
 Tests that run inside the kernel are compiled only with the `guest-tests` feature, into a second kernel and disk image. The host names the test to run through QEMU's fw_cfg item `opt/org.marrowos/test`. The released image has none of this code. Tests of user mode start programs from `user/`, which are embedded only in that second kernel, and compare how each one ended with what it should have run into.
 
