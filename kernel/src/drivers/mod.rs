@@ -17,6 +17,7 @@ pub mod pci;
 pub mod ps2;
 pub mod registers;
 pub mod usb;
+pub mod virtio_net;
 
 #[cfg(target_os = "none")]
 pub mod wait;
@@ -35,6 +36,7 @@ mod kernel_drivers {
     use super::pci::{FunctionInfo, PciDevice, PciError};
     use super::ps2;
     use super::usb::xhci;
+    use super::virtio_net;
     use crate::acpi_tables::{DeviceHardware, IoApicLocation, TableReader, find_device_hardware};
     use crate::arch::apic;
     use crate::arch::io_apic::{self, IoApic, NoSuchInput, Polarity};
@@ -62,6 +64,11 @@ mod kernel_drivers {
     const PCI_DRIVERS: &[PciDriver] = &[
         PciDriver { name: "USB controller", matches: xhci::is_controller, attach: xhci::attach },
         PciDriver { name: "Intel 82574L", matches: e1000e::is_82574, attach: e1000e::attach },
+        PciDriver {
+            name: "virtio network card",
+            matches: virtio_net::is_network_card,
+            attach: virtio_net::attach,
+        },
     ];
 
     static BLOCK_DEVICES: SpinLock<Vec<Arc<dyn BlockDevice>>> = SpinLock::new(Vec::new());

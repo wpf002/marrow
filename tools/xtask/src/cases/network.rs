@@ -62,6 +62,30 @@ pub const ALL: &[TestCase] = &[
         |_| cable("e1000e", run_under_load),
         |evidence| check(evidence, "Intel 82574L", None),
     ),
+    case(
+        "virtio-net",
+        "network",
+        PASSED,
+        |_| cable("virtio-net-pci", run_all),
+        // The runts, and what is too long but fits into a buffer.
+        |evidence| check(evidence, "virtio", Some(19)),
+    ),
+    // Has only the modern interface, and queues of another size.
+    case(
+        "virtio-net-under-load",
+        "network-under-load",
+        UNDER_LOAD_PASSED,
+        |_| cable("virtio-net-pci-non-transitional,rx_queue_size=1024", run_under_load),
+        |evidence| check(evidence, "virtio", None),
+    ),
+    // Without MSI-X the driver has to look for frames itself.
+    case(
+        "virtio-net-without-interrupts",
+        "network-under-load",
+        UNDER_LOAD_PASSED,
+        |_| cable("virtio-net-pci,vectors=0", run_under_load),
+        |evidence| check(evidence, "virtio", None),
+    ),
 ];
 
 const fn case(
@@ -155,9 +179,10 @@ fn build_frame(receiver: [u8; 6], part: u8, number: u32) -> Vec<u8> {
 }
 
 /// Too short for a header or too long for Ethernet, and all for the guest's address.
+/// QEMU's virtio card never takes another frame after an empty one, so there is none.
 fn malformed_frames() -> Vec<Vec<u8>> {
     const LONG: [usize; 10] = [1515, 1516, 1518, 1519, 1522, 1523, 2048, 2049, 9000, 65535];
-    let short = (0..14).map(|length| GUEST.into_iter().chain([0; 8]).take(length).collect());
+    let short = (1..14).map(|length| GUEST.into_iter().chain([0; 8]).take(length).collect());
     let long = LONG.map(|length| {
         let mut frame = GUEST.to_vec();
         frame.resize(length, 0xee);
@@ -175,13 +200,17 @@ fn exchange_echoes(peer: &mut NetworkPeer, part: u8, count: u32) -> Result<(), S
     Ok(())
 }
 
+/// The firmware may have sent frames before it started the kernel. They come before the first echo.
 fn expect_frames(
     peer: &mut NetworkPeer,
     part: u8,
     numbers: std::ops::Range<u32>,
 ) -> Result<(), String> {
     for number in numbers {
-        let frame = peer.receive()?;
+        let mut frame = peer.receive()?;
+        while (part, number) == (ECHO, 0) && !frame[12..].starts_with(&ETHERNET_TYPE) {
+            frame = peer.receive()?;
+        }
         let mut expected = build_frame(HOST, part, number);
         expected.resize(expected.len().max(SMALLEST_FRAME), 0);
         if frame != expected {
