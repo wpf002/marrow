@@ -72,6 +72,8 @@ const TESTS: &[GuestTest] = &[
     GuestTest { name: "pci", body: Body::Check(drivers::pci) },
     GuestTest { name: "storage-write", body: Body::Check(storage::write_disks) },
     GuestTest { name: "storage-check", body: Body::Check(storage::check_disks) },
+    GuestTest { name: "storage-write-high", body: Body::Check(storage::write_disks_high) },
+    GuestTest { name: "storage-check-high", body: Body::Check(storage::check_disks_high) },
     GuestTest { name: "storage-load", body: Body::Check(storage::load) },
     GuestTest { name: "storage-errors", body: Body::Check(storage::errors) },
     GuestTest { name: "storage-silence", body: Body::Check(storage::silence) },
@@ -81,6 +83,15 @@ const TESTS: &[GuestTest] = &[
 pub fn hides_acpi() -> bool {
     let mut buffer = [0; LONGEST_TEST_NAME];
     fw_cfg::read_text(&FwCfgPorts, TEST_NAME_ITEM, &mut buffer) == Ok(TEST_WITHOUT_ACPI)
+}
+
+/// Must be called before the drivers allocate memory.
+pub fn prepare_memory() {
+    let mut buffer = [0; LONGEST_TEST_NAME];
+    let name = fw_cfg::read_text(&FwCfgPorts, TEST_NAME_ITEM, &mut buffer);
+    if name.is_ok_and(|name| storage::TESTS_WITH_HIGH_BUFFERS.contains(&name)) {
+        storage::use_up_low_memory();
+    }
 }
 
 /// Runs the test named by the host and stops the CPU.

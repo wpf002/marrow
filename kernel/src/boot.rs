@@ -69,6 +69,8 @@ pub unsafe fn run(boot_info: *const BootInfo) -> ! {
         error!("can't start threads: {error}");
         arch::halt_forever();
     }
+    #[cfg(feature = "guest-tests")]
+    crate::guest_tests::prepare_memory();
     // SAFETY: `memory::init` has accepted `regions`, and this is the only call.
     unsafe { drivers::init(root_pointer(info), regions) };
 

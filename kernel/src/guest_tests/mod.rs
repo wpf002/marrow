@@ -34,4 +34,4 @@ mod user_access;
 mod user_images;
 
 #[cfg(target_os = "none")]
-pub use runner::{hides_acpi, run};
+pub use runner::{hides_acpi, prepare_memory, run};

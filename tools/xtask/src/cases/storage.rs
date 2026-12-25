@@ -16,6 +16,7 @@ use crate::rig::Rig;
 const IMAGE_SIZE: u64 = 16 << 20;
 const BACKGROUND_SEED: u64 = 0;
 
+const CHECK_HIGH_PASSED: &str = "[info] test passed: storage-check-high";
 const CHECK_PASSED: &str = "[info] test passed: storage-check";
 const LOAD_PASSED: &str = "[info] test passed: storage-load";
 const ERRORS_PASSED: &str = "[info] test passed: storage-errors";
@@ -63,9 +64,8 @@ pub const ALL: &[TestCase] = &[
         ..persistence_case("nvme-4096")
     },
     TestCase {
-        memory: LARGE_MEMORY,
         rig: Some(|directory| persistence(directory, NVME)),
-        ..persistence_case("nvme-6g")
+        ..high_buffers_case("nvme-6g")
     },
     TestCase {
         rig: Some(|directory| {
@@ -93,9 +93,8 @@ pub const ALL: &[TestCase] = &[
     },
     TestCase { rig: Some(|directory| persistence(directory, AHCI)), ..persistence_case("ahci") },
     TestCase {
-        memory: LARGE_MEMORY,
         rig: Some(|directory| persistence(directory, AHCI)),
-        ..persistence_case("ahci-6g")
+        ..high_buffers_case("ahci-6g")
     },
     TestCase {
         rig: Some(|directory| {
@@ -122,6 +121,14 @@ const fn persistence_case(name: &'static str) -> TestCase {
     TestCase {
         first_boot: Some("storage-write"),
         ..check_case(name, "storage-check", CHECK_PASSED, DEFAULT_MEMORY)
+    }
+}
+
+/// The guest leaves no memory below 4 GiB to the drivers.
+const fn high_buffers_case(name: &'static str) -> TestCase {
+    TestCase {
+        first_boot: Some("storage-write-high"),
+        ..check_case(name, "storage-check-high", CHECK_HIGH_PASSED, LARGE_MEMORY)
     }
 }
 

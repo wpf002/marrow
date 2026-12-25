@@ -9,6 +9,8 @@ use super::user;
 use crate::drivers::block::{BlockDevice, BlockError, SectorSize};
 use crate::drivers::block_devices;
 use crate::drivers::disk::queue::TEST_TIME_LIMIT_MILLISECONDS;
+use crate::drivers::dma::{AddressWidth, DmaBuffer};
+use crate::memory;
 use crate::memory::random::Random;
 use crate::task;
 use crate::{error, info};
@@ -194,6 +196,36 @@ pub fn check_disks() -> bool {
                 && write(disk, first, count, seed)
                 && succeeds(disk, "flushing", 0, disk.flush())
         })
+}
+
+pub const TESTS_WITH_HIGH_BUFFERS: [&str; 2] = ["storage-write-high", "storage-check-high"];
+const LOW_MEMORY_END: u64 = 1 << 32;
+
+/// Takes all frames below 4 GiB for good, so that the drivers get their buffers above.
+pub fn use_up_low_memory() {
+    while let Some(frame) = memory::allocate_frame() {
+        if frame >= LOW_MEMORY_END {
+            // SAFETY: the frame was just allocated and never used.
+            unsafe { memory::free_frame(frame) };
+            return;
+        }
+    }
+}
+
+fn is_low_memory_used_up() -> bool {
+    let is_used_up = DmaBuffer::allocate(1, AddressWidth::Bits32).is_err();
+    if !is_used_up {
+        error!("storage: there is free memory below 4 GiB");
+    }
+    is_used_up
+}
+
+pub fn write_disks_high() -> bool {
+    is_low_memory_used_up() && write_disks()
+}
+
+pub fn check_disks_high() -> bool {
+    is_low_memory_used_up() && check_disks()
 }
 
 const LOAD_THREADS: u64 = 4;
