@@ -55,7 +55,7 @@ where
             "{}: {}, {} MiB",
             info.name,
             info.model,
-            u128::from(info.sector_count) * sector_size as u128 >> 20
+            (u128::from(info.sector_count) * sector_size as u128) >> 20
         );
         register_block_device(Arc::new(Self { info, queue, commands, largest_transfer }));
     }

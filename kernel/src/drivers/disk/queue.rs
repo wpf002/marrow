@@ -79,14 +79,11 @@ impl<Hardware: DiskHardware> RequestQueue<Hardware> {
         });
         let mut slot = free_slot.ok_or(BlockError::Unavailable)?;
         let result = action(&mut slot);
-        if self.table.lock().has_failed() {
-            // The device may still write to the slot, so it is lost.
-            drop(slot);
-            self.slot_waiters.wake_all();
-        } else {
+        // A failed device may still write to the slot, which is then lost.
+        if !self.table.lock().has_failed() {
             self.free_slots.lock().push(slot);
-            self.slot_waiters.wake_one();
         }
+        self.slot_waiters.wake_one();
         result
     }
 

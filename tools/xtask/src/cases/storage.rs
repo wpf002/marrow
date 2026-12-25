@@ -44,6 +44,12 @@ struct Model {
 
 const NVME: Model = Model { devices: &["nvme,serial=MARROWTEST-N"], sector_size: 512 };
 
+/// The adapter is that of the machine, which also has the image on it.
+const AHCI: Model = Model {
+    devices: &["ide-hd,bus=ide.1,serial=MARROWTEST-A,rerror=report,werror=report"],
+    sector_size: 512,
+};
+
 pub const ALL: &[TestCase] = &[
     TestCase { rig: Some(|directory| persistence(directory, NVME)), ..persistence_case("nvme") },
     TestCase {
@@ -84,6 +90,31 @@ pub const ALL: &[TestCase] = &[
         rig: Some(|directory| silence(directory, NVME)),
         warnings: &["nvme0: no answer, resetting the device", "nvme0: given up: too many resets"],
         ..check_case("nvme-silence", "storage-silence", SILENCE_PASSED, DEFAULT_MEMORY)
+    },
+    TestCase { rig: Some(|directory| persistence(directory, AHCI)), ..persistence_case("ahci") },
+    TestCase {
+        memory: LARGE_MEMORY,
+        rig: Some(|directory| persistence(directory, AHCI)),
+        ..persistence_case("ahci-6g")
+    },
+    TestCase {
+        rig: Some(|directory| {
+            let devices = &[
+                "ide-hd,bus=ide.1,serial=MARROWTEST-A1",
+                "ide-cd,bus=ide.2 -device ich9-ahci,id=second -device ide-hd,bus=second.3,serial=MARROWTEST-A2",
+            ];
+            Ok(Box::new(Disks::new(directory, Model { devices, sector_size: 512 }, load_seed)?))
+        }),
+        ..check_case("ahci-load", "storage-load", LOAD_PASSED, DEFAULT_MEMORY)
+    },
+    TestCase {
+        rig: Some(|directory| errors(directory, AHCI)),
+        ..check_case("ahci-errors", "storage-errors", ERRORS_PASSED, DEFAULT_MEMORY)
+    },
+    TestCase {
+        rig: Some(|directory| silence(directory, AHCI)),
+        warnings: &["sata1: no answer, resetting the device", "sata1: given up: too many resets"],
+        ..check_case("ahci-silence", "storage-silence", SILENCE_PASSED, DEFAULT_MEMORY)
     },
 ];
 

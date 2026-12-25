@@ -7,6 +7,7 @@
 //!
 //! What doesn't touch hardware also builds on the host, where it is unit tested.
 
+pub mod ahci;
 pub mod block;
 pub mod disk;
 pub mod dma;
@@ -26,10 +27,10 @@ mod kernel_drivers {
     use super::block::BlockDevice;
     use super::dma::OutOfDmaMemory;
     use super::network::NetworkDevice;
-    use super::nvme;
     use super::pci::config::MappedConfigSpace;
     use super::pci::enumerate::find_functions;
     use super::pci::{FunctionInfo, PciDevice, PciError};
+    use super::{ahci, nvme};
     use crate::acpi_tables::{DeviceHardware, IoApicLocation, TableReader, find_device_hardware};
     use crate::arch::apic;
     use crate::arch::io_apic::{self, IoApic, NoSuchInput, Polarity};
@@ -54,8 +55,10 @@ mod kernel_drivers {
         attach: fn(PciDevice) -> Result<(), DriverError>,
     }
 
-    const PCI_DRIVERS: &[PciDriver] =
-        &[PciDriver { name: "NVMe", matches: nvme::matches, attach: nvme::attach }];
+    const PCI_DRIVERS: &[PciDriver] = &[
+        PciDriver { name: "NVMe", matches: nvme::matches, attach: nvme::attach },
+        PciDriver { name: "AHCI", matches: ahci::matches, attach: ahci::attach },
+    ];
 
     static BLOCK_DEVICES: SpinLock<Vec<Arc<dyn BlockDevice>>> = SpinLock::new(Vec::new());
     static NETWORK_DEVICES: SpinLock<Vec<Arc<dyn NetworkDevice>>> = SpinLock::new(Vec::new());
