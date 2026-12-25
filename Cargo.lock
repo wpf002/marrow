@@ -73,8 +73,10 @@ dependencies = [
  "abi",
  "acpi",
  "bootinfo",
+ "diskimage",
  "elf",
  "font",
+ "marrowfs",
  "paging",
  "usertests",
 ]

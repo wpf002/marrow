@@ -10,10 +10,7 @@ Last updated: 2026-12-25
 - M3: interrupt handling, local APIC timer, calibrated clock, locks safe against interrupts and preemption, kernel threads, preemptive scheduler, sleep and wait queues
 - M4: user mode, system calls, ELF loader shared with the boot loader, process isolation, checked access to user memory, FPU state per process, a minimal runtime and test programs in `user/`
 - M5: PCI Express, memory for DMA, MSI and MSI-X, PS/2 and USB keyboards, NVMe and SATA disks, virtio-net and Intel 82574L network cards
-
-## In progress
-
-- M6: MarrowFS, the file system calls, and disks that survive a reboot
+- M6: MarrowFS, file system calls with descriptors for each process, a root volume on NVMe and SATA disks that survives reboots and losses of power, `hello` started from its file
 
 ## Blocked
 
@@ -21,7 +18,7 @@ Last updated: 2026-12-25
 
 ## Not started
 
-- M6 to M10
+- M7 to M10
 
 ## Known issues
 
@@ -39,14 +36,18 @@ Last updated: 2026-12-25
 | A machine whose firmware leaves the local APIC in x2APIC mode stops with an error | M11 |
 | A machine without the ACPI power management timer stops with an error, because the clock has no other reference | M11 |
 | `task::exit` runs no destructors, so memory owned by values on the thread's stack is lost | Not planned. Returning from the entry function drops them |
-| `make run` discards guest disk writes | M6 |
 | Keyboards behind a USB hub, a dock or a monitor aren't found, nor those that lack the boot protocol | M9, with the USB mouse |
 | The only physical network card with a driver is the Intel 82574L. Laptops mostly have Intel I219, I225 or I226, or Realtek chips, and Wi-Fi. None of those works | M11, for the chip of the test laptop |
 | Disks behind Intel RST, VMD or another RAID mode aren't found. The firmware must be set to AHCI or NVMe | M11, in `docs/HARDWARE.md` |
 | Disks can't be added while the system runs. A SATA drive that is away for more than a second while a request needs it is given up until the next boot | Not planned |
 | NVMe drives that need memory of the host for good speed don't get it. There are no power states and no shutdown notice | M10, with shutting down |
 | SATA drives locked with a password are refused | Not planned |
-| Data is copied through DMA buffers byte by byte | M6, if the filesystem's speed needs it |
+| A mount reads all trees of the volume, so its time grows with the amount of data | Not planned. It reads at most one block for each MiB |
+| Finding a name takes time proportional to the size of the directory | M7, if a directory gets that large |
+| A mount checks the trees but not the contents of directories and files. Damage there shows when they are read | Not planned. The installer and `xtask` can check a whole volume |
+| If the commit that runs every 5 seconds is the first to get `WritesLost`, only the log says so. The changes stay in memory and are written again, so a later `Sync` that returns `Ok` is right | Not planned |
+| A system started from a USB stick has no root volume, because there is no driver for USB storage | M11 |
+| Only the first partition with MarrowFS is tried. If its mount fails, there is no root | M10 |
 | An xHCI controller that fails for good isn't started again, so its keyboards stay dead until the next boot | M11, if it happens |
 | The count of a USB port that keeps losing its devices can start anew too early, if the driver was busy with another port for 300 ms or after a set-up was given up. The pauses then begin at 250 ms again | M9, with the USB mouse |
 | No keyboard LEDs and no key repeat. The keypad always gives digits | M9 |
@@ -56,6 +57,8 @@ Last updated: 2026-12-25
 
 Unverified:
 
+- Lost writes in QEMU. Killing QEMU doesn't lose writes that the host already accepted, so the cases `files-power-*` only show that a mount works after a stop at any moment. Writes that a disk had accepted but not flushed are dropped and reordered in the host tests of `crates/marrowfs` only.
+- MarrowFS on a real disk, and whether real disks keep what they confirmed with a flush.
 - Every driver on real hardware. All of them have run in QEMU only.
 - What QEMU can't show about disks: taking the controllers over from the firmware, drives that take seconds to spin up, adapters with 32-bit addresses, SATA drives with 4096-byte sectors, a fatal status of an NVMe controller, and a drive that is replaced or loses power while the system runs. The decisions of the driver in the last case are unit tested, and the reset itself runs in `ahci-silence`.
 - The reset of a SATA link after silence. The `ahci-silence` case also passes without it, because stopping the port is enough in QEMU.
@@ -140,3 +143,6 @@ Unverified:
 | 2026-12-25 | Open files can't be removed | Files without a name would need clean-up after a crash |
 | 2026-12-25 | The kernel refuses `.` and `..`, and has no working directory | The runtime of programs can handle both, and the kernel has less to check |
 | 2026-12-25 | No interface for several filesystems | There is only one. FAT32 may need one in M10 |
+| 2026-12-25 | DMA buffers are copied in words of 8 bytes | Measured with 16 MiB through the system calls in QEMU: copying took 38 to 47% of the time byte by byte, and 8 to 12% in words. Writes went from 19 to 41 MiB/s to 67 to 71 |
+| 2026-12-25 | Failing writes are tested with a disk inside the guest tests, not with QEMU's `blkdebug` | The guest test decides which write fails and when the disk works again |
+| 2026-12-25 | `hello` runs from its copy in the kernel only if there is no root volume | A machine without a disk still shows that user mode works. If the file can't be started, a warning says why |

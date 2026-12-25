@@ -1,6 +1,7 @@
 //! Kernel threads and the scheduler.
 
 pub mod scheduler;
+pub mod sleep_lock;
 pub mod table;
 
 #[cfg(target_os = "none")]

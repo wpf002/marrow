@@ -11,6 +11,10 @@
 //! pointer at [`layout::STACK_TOP`], and every other general register zero.
 #![cfg_attr(not(test), no_std)]
 
+mod files;
+
+pub use files::{FileKind, OpenFlags, Origin, RawDirectoryEntry, RawFileStatus};
+
 /// Where the parts of a process lie. Everything else in the lower half stays unmapped.
 pub mod layout {
     pub const PAGE_SIZE: u64 = 4096;
@@ -46,8 +50,22 @@ pub mod limits {
     pub const LOG_BYTES: usize = 200;
     /// Bytes in the name of a program.
     pub const NAME_BYTES: usize = 32;
+    /// Bytes in a path.
+    pub const PATH_BYTES: usize = 1024;
+    /// Bytes in the name of a file or directory.
+    pub const FILE_NAME_BYTES: usize = 112;
+    /// Files and directories that a process has open at one time.
+    pub const OPEN_FILES: usize = 32;
+    /// Bytes that one [`Call::Read`](super::Call::Read) or [`Call::Write`](super::Call::Write)
+    /// moves.
+    pub const TRANSFER_BYTES: usize = 64 * 1024;
 }
 
+/// Paths are absolute, UTF-8 and at most [`limits::PATH_BYTES`] long. Repeated slashes and one at the
+/// end are ignored. `.` and `..` are refused.
+///
+/// Changes to files are safe once a later [`Call::Sync`] has succeeded. Until then a loss of power
+/// can undo them, the latest ones first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u64)]
 pub enum Call {
@@ -75,10 +93,47 @@ pub enum Call {
     /// `(process_id, status)`: waits until that child has ended and writes its [`RawExitStatus`].
     /// Each child can be waited for once.
     Wait = 9,
+    /// `(path, path_length, flags)`: opens a file or directory with [`OpenFlags`] and returns the
+    /// lowest free descriptor. Descriptors belong to the process alone and are closed at its end.
+    Open = 10,
+    /// `(descriptor)`: makes the descriptor free again.
+    Close = 11,
+    /// `(descriptor, buffer, length)`: reads from the position on, moves it, and returns the number
+    /// of bytes. That is 0 at the end of the file. At most [`limits::TRANSFER_BYTES`] of the length
+    /// are used, and that part of the buffer must be valid even if the file ends before.
+    Read = 12,
+    /// `(descriptor, buffer, length)`: writes at the position, moves it, and returns the number of
+    /// bytes. That is the length or [`limits::TRANSFER_BYTES`], if that is less. A gap between the
+    /// end of the file and the position reads as zeros.
+    Write = 13,
+    /// `(descriptor, offset, origin)`: moves the position by a signed offset from an [`Origin`] and
+    /// returns it. It can lie past the end of the file, but not before the start. The only one for
+    /// a directory is offset 0 from the start, which lets [`Call::ReadDirectory`] start again.
+    Seek = 14,
+    /// `(path, path_length, status)`: writes the [`RawFileStatus`].
+    Status = 15,
+    /// `(descriptor, status)`: writes the [`RawFileStatus`].
+    StatusOfOpen = 16,
+    /// `(descriptor, entry)`: writes the next [`RawDirectoryEntry`] and returns 1, or returns 0
+    /// after the last. An entry that is there from the first call to the last is returned once.
+    ReadDirectory = 17,
+    /// `(path, path_length)`
+    MakeDirectory = 18,
+    /// `(path, path_length)`: removes a file or an empty directory that nobody has open.
+    Remove = 19,
+    /// `(old_path, old_length, new_path, new_length)`: moves a file or directory. A file replaces
+    /// a file that nobody has open. At every moment, and after a loss of power, the new path leads
+    /// to one of both files.
+    Rename = 20,
+    /// `()`: returns once all changes so far, by all processes, would survive a loss of power. After
+    /// an error they are still there, and a later call that succeeds covers them too.
+    Sync = 21,
+    /// `(path, path_length, argument)`: as [`Call::Spawn`], with the executable in that file.
+    SpawnFile = 22,
 }
 
 impl Call {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 23] = [
         Self::Exit,
         Self::Log,
         Self::Yield,
@@ -89,6 +144,19 @@ impl Call {
         Self::Unmap,
         Self::Spawn,
         Self::Wait,
+        Self::Open,
+        Self::Close,
+        Self::Read,
+        Self::Write,
+        Self::Seek,
+        Self::Status,
+        Self::StatusOfOpen,
+        Self::ReadDirectory,
+        Self::MakeDirectory,
+        Self::Remove,
+        Self::Rename,
+        Self::Sync,
+        Self::SpawnFile,
     ];
 
     pub fn from_number(number: u64) -> Option<Self> {
@@ -97,6 +165,10 @@ impl Call {
 }
 
 /// Why a call failed. A failed call has changed nothing.
+///
+/// Files are changed in memory first. A call that needs room there makes all earlier changes safe
+/// before it starts, and if that fails, returns the reason. So any call that changes a file can give
+/// the errors of [`Call::Sync`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(i64)]
 pub enum Error {
@@ -105,7 +177,7 @@ pub enum Error {
     BadAddress = -2,
     /// A length is zero or misaligned, or a range isn't one that the call accepts.
     InvalidArgument = -3,
-    /// A buffer is longer than the call accepts.
+    /// A buffer, a path or a name in it is longer than the call accepts.
     TooLong = -4,
     /// No program has this name.
     NoSuchProgram = -5,
@@ -116,10 +188,38 @@ pub enum Error {
     OutOfMemory = -8,
     /// The program's file isn't a valid executable.
     BadExecutable = -9,
+    /// Nothing is open under this descriptor, or it wasn't opened for this.
+    BadDescriptor = -10,
+    NotFound = -11,
+    AlreadyExists = -12,
+    /// A directory is needed, and this is a file.
+    NotDirectory = -13,
+    /// A file is needed, and this is a directory.
+    IsDirectory = -14,
+    DirectoryNotEmpty = -15,
+    /// The path is relative, has `.` or `..` in it, or holds control characters or bytes that aren't
+    /// UTF-8.
+    BadPath = -16,
+    /// The disk or the directory is full.
+    NoSpace = -17,
+    FileTooLarge = -18,
+    /// The file or directory is open, or it is the root.
+    Busy = -19,
+    /// The filesystem can't be changed.
+    ReadOnly = -20,
+    /// The disk failed at a request.
+    DiskFailed = -21,
+    /// The disk may have lost changes that it had accepted. The kernel still has them, and writes
+    /// them again with the next [`Call::Sync`].
+    WritesLost = -22,
+    /// The disk holds something that MarrowFS never writes.
+    Corrupted = -23,
+    /// There is no root filesystem.
+    NoFilesystem = -24,
 }
 
 impl Error {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 24] = [
         Self::UnknownCall,
         Self::BadAddress,
         Self::InvalidArgument,
@@ -129,6 +229,21 @@ impl Error {
         Self::LimitReached,
         Self::OutOfMemory,
         Self::BadExecutable,
+        Self::BadDescriptor,
+        Self::NotFound,
+        Self::AlreadyExists,
+        Self::NotDirectory,
+        Self::IsDirectory,
+        Self::DirectoryNotEmpty,
+        Self::BadPath,
+        Self::NoSpace,
+        Self::FileTooLarge,
+        Self::Busy,
+        Self::ReadOnly,
+        Self::DiskFailed,
+        Self::WritesLost,
+        Self::Corrupted,
+        Self::NoFilesystem,
     ];
 }
 
@@ -221,7 +336,7 @@ mod tests {
         for (number, call) in (0..).zip(Call::ALL) {
             assert_eq!(Call::from_number(number), Some(call));
         }
-        assert_eq!(Call::from_number(10), None);
+        assert_eq!(Call::from_number(23), None);
         assert_eq!(Call::from_number(1 << 32), None);
         assert_eq!(Call::from_number(u64::MAX), None);
     }
@@ -233,7 +348,7 @@ mod tests {
         }
         assert_eq!(encode_result(Err(Error::BadAddress)), 0xffff_ffff_ffff_fffe);
         assert_eq!(decode_result(1 << 63), None);
-        assert_eq!(decode_result(-10_i64 as u64), None);
+        assert_eq!(decode_result(-25_i64 as u64), None);
     }
 
     #[test]

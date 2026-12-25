@@ -31,6 +31,14 @@ name = "family"
 required-features = ["test-programs"]
 
 [[bin]]
+name = "file-calls"
+required-features = ["test-programs"]
+
+[[bin]]
+name = "files"
+required-features = ["test-programs"]
+
+[[bin]]
 name = "fresh"
 required-features = ["test-programs"]
 
@@ -43,6 +51,10 @@ name = "guard"
 required-features = ["test-programs"]
 
 [[bin]]
+name = "holder"
+required-features = ["test-programs"]
+
+[[bin]]
 name = "limits"
 required-features = ["test-programs"]
 
@@ -52,6 +64,10 @@ required-features = ["test-programs"]
 
 [[bin]]
 name = "registers"
+required-features = ["test-programs"]
+
+[[bin]]
+name = "rounds"
 required-features = ["test-programs"]
 
 [[bin]]

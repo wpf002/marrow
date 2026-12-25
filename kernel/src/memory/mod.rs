@@ -34,14 +34,15 @@ pub use kernel_memory::*;
 
 #[cfg(target_os = "none")]
 mod kernel_memory {
-    use super::MemoryError;
     use super::address_space::{AddressSpace, clear_frame};
     use super::memory_map::MemoryMap;
+    use super::{MemoryError, global_heap};
     use crate::arch::mmu::{self, MissingProtection};
     use crate::handoff::Handoff;
     use crate::info;
-    use crate::sync::SpinLock;
-    use bootinfo::layout::{DIRECT_MAP_BASE, DIRECT_MAP_CAPACITY};
+    use crate::sync::{SpinLock, ThreadLock};
+    use alloc::vec::Vec;
+    use bootinfo::layout::{DIRECT_MAP_BASE, DIRECT_MAP_CAPACITY, PAGE_SIZE};
     use core::sync::atomic::{AtomicU64, Ordering};
 
     /// Frames that processes can't get, so that the kernel can still grow its heap and start
@@ -128,6 +129,25 @@ mod kernel_memory {
         // SAFETY: the frame was free, so nothing else uses it.
         unsafe { clear_frame(frame) };
         Some(frame)
+    }
+
+    /// Returns zeros from the kernel's heap for something that a program asked for. `None` if that
+    /// could take memory which [`allocate_user_frame`] keeps for the kernel.
+    pub fn allocate_for_program(byte_length: usize) -> Option<Vec<u8>> {
+        /// What the heap can grow by beyond the length: the step in which it grows, and page tables.
+        const EXTRA_FRAMES: u64 = global_heap::GROWTH_STEP / PAGE_SIZE + 8;
+        /// Keeps other threads from taking frames after the check.
+        static CHECKING: ThreadLock<()> = ThreadLock::new(());
+        let checking = CHECKING.lock();
+        let needed = (byte_length as u64).div_ceil(PAGE_SIZE) + EXTRA_FRAMES;
+        if free_frame_count() <= RESERVED_FRAMES + needed {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(byte_length).ok()?;
+        drop(checking);
+        bytes.resize(byte_length, 0);
+        Some(bytes)
     }
 
     /// Returns the start of `frame_count` neighbouring frames, aligned to `alignment` bytes, which

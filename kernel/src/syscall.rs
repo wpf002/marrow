@@ -1,6 +1,8 @@
 //! System calls: one function for each, which checks its arguments first. [`abi::Call`] says what
 //! they do.
 
+mod files;
+
 use crate::log::{self, Level};
 use crate::memory::user_buffer::{UserBuffer, copy_from_user};
 use crate::process::log_lines::ProgramText;
@@ -16,7 +18,7 @@ type CallResult = Result<u64, Error>;
 /// Carries out a call of the current process, with interrupts enabled, and returns what the program
 /// finds in rax.
 pub fn dispatch(number: u64, arguments: [u64; 6]) -> u64 {
-    let [first, second, third, ..] = arguments;
+    let [first, second, third, fourth, ..] = arguments;
     let result = match Call::from_number(number) {
         Some(Call::Exit) => process::end(ExitStatus::Exited(first as u32 as i32)),
         Some(Call::Log) => write_log(first, second),
@@ -30,6 +32,19 @@ pub fn dispatch(number: u64, arguments: [u64; 6]) -> u64 {
         }
         Some(Call::Spawn) => spawn(first, second, third),
         Some(Call::Wait) => wait(first, second),
+        Some(Call::Open) => files::open(first, second, third),
+        Some(Call::Close) => files::close(first),
+        Some(Call::Read) => files::read(first, second, third),
+        Some(Call::Write) => files::write(first, second, third),
+        Some(Call::Seek) => files::seek(first, second, third),
+        Some(Call::Status) => files::status(first, second, third),
+        Some(Call::StatusOfOpen) => files::status_of_open(first, second),
+        Some(Call::ReadDirectory) => files::read_directory(first, second),
+        Some(Call::MakeDirectory) => files::make_directory(first, second),
+        Some(Call::Remove) => files::remove(first, second),
+        Some(Call::Rename) => files::rename(first, second, third, fourth),
+        Some(Call::Sync) => files::sync(),
+        Some(Call::SpawnFile) => files::spawn_file(first, second, third),
         None => Err(Error::UnknownCall),
     };
     abi::encode_result(result)
@@ -71,8 +86,14 @@ fn spawn(name: u64, name_length: u64, argument: u64) -> CallResult {
     let name = read_bytes(name, name_length, &mut storage)?;
     let name = str::from_utf8(name).map_err(|_| Error::NoSuchProgram)?;
     let parent = Parent::Process(process::current());
-    let child = process::spawn_child(parent, name, argument).map_err(|error| match error {
+    started(process::spawn_child(parent, name, argument))
+}
+
+/// What the parent gets after a start.
+fn started(child: Result<ProcessId, SpawnError>) -> CallResult {
+    let child = child.map_err(|error| match error {
         SpawnError::NoSuchProgram => Error::NoSuchProgram,
+        SpawnError::File(error) => error,
         SpawnError::Executable(_) => Error::BadExecutable,
         SpawnError::TooManyPages | SpawnError::LimitReached => Error::LimitReached,
         SpawnError::OutOfMemory => Error::OutOfMemory,

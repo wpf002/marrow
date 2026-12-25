@@ -1,8 +1,11 @@
 //! Which processes there are, and who may wait for them.
 
+use super::ProcessName;
+use crate::fs::open_files::OpenFiles;
 use abi::ExitStatus;
 use abi::limits::CHILDREN;
 use core::fmt;
+use marrowfs::NodeId;
 
 /// Processes in total, counting those that nobody has waited for.
 pub const CAPACITY: usize = 64;
@@ -45,13 +48,15 @@ pub enum ChildState {
 
 struct Process<Space, Thread> {
     id: ProcessId,
-    name: &'static str,
+    name: ProcessName,
     /// `None` once the parent has ended.
     parent: Option<Parent>,
     /// `None` until the start, while the process changes it, and after the end.
     space: Option<Space>,
     /// `None` until the start.
     thread: Option<Thread>,
+    /// Empty after the end.
+    open_files: OpenFiles,
     /// `None` until the end.
     status: Option<ExitStatus>,
 }
@@ -66,7 +71,7 @@ impl<Space, Thread> ProcessTable<Space, Thread> {
 
     /// Adds a process that [`Self::start`] or [`Self::cancel`] must follow. `None` if the table is
     /// full or the parent has too many children.
-    pub fn reserve(&mut self, parent: Parent, name: &'static str) -> Option<ProcessId> {
+    pub fn reserve(&mut self, parent: Parent, name: ProcessName) -> Option<ProcessId> {
         let has_room = match parent {
             Parent::Kernel => true,
             Parent::Process(_) => self.child_count(parent) < CHILDREN,
@@ -80,6 +85,7 @@ impl<Space, Thread> ProcessTable<Space, Thread> {
             parent: Some(parent),
             space: None,
             thread: None,
+            open_files: OpenFiles::EMPTY,
             status: None,
         });
         Some(id)
@@ -99,7 +105,7 @@ impl<Space, Thread> ProcessTable<Space, Thread> {
         self.remove(|process| process.id == id);
     }
 
-    pub fn name(&self, id: ProcessId) -> &'static str {
+    pub fn name(&self, id: ProcessId) -> ProcessName {
         let process = self.entries.iter().flatten().find(|process| process.id == id);
         process.expect("a running process has an entry").name
     }
@@ -113,7 +119,16 @@ impl<Space, Thread> ProcessTable<Space, Thread> {
         self.get_mut(id).space = Some(space);
     }
 
-    /// Records the end of a process. Drops it if nobody can wait for it, and makes its running
+    pub fn open_files(&mut self, id: ProcessId) -> &mut OpenFiles {
+        &mut self.get_mut(id).open_files
+    }
+
+    /// Whether any process has the file or directory open.
+    pub fn is_open(&self, node: NodeId) -> bool {
+        self.entries.iter().flatten().any(|process| process.open_files.contains(node))
+    }
+
+    /// Records the end of a process and closes its files. Drops it if nobody can wait for it, and makes its running
     /// children orphans. But if a child has ended that wasn't waited for, only drops that child and
     /// returns its thread. Then the caller must wait for the thread and call this again.
     pub fn finish(&mut self, id: ProcessId, status: ExitStatus) -> Option<Thread> {
@@ -128,7 +143,9 @@ impl<Space, Thread> ProcessTable<Space, Thread> {
                 process.parent = None;
             }
         }
-        self.get_mut(id).status = Some(status);
+        let process = self.get_mut(id);
+        process.status = Some(status);
+        process.open_files = OpenFiles::EMPTY;
         self.remove(|process| process.id == id && process.parent.is_none());
         None
     }
@@ -171,12 +188,16 @@ impl<Space, Thread> ProcessTable<Space, Thread> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fs::path::Path;
+    use crate::fs::test_disk::TestDisk;
+    use abi::OpenFlags;
 
     const DONE: ExitStatus = ExitStatus::Exited(7);
+    const NAME: ProcessName = ProcessName::EMPTY;
 
     /// Threads are named by the number of their process.
     fn start(table: &mut ProcessTable<(), u64>, parent: Parent) -> ProcessId {
-        let id = table.reserve(parent, "test").unwrap();
+        let id = table.reserve(parent, NAME).unwrap();
         table.start(id, (), id.get());
         id
     }
@@ -221,29 +242,48 @@ mod tests {
     }
 
     #[test]
+    fn files_are_closed_when_a_process_ends_and_not_when_it_is_waited_for() {
+        let (_, mut root) = TestDisk::with_filesystem();
+        let path = Path::parse(b"/f").unwrap();
+        let file = root.open(path, OpenFlags::WRITE | OpenFlags::CREATE).unwrap();
+        let mut table = ProcessTable::EMPTY;
+        let parent = start(&mut table, Parent::Kernel);
+        let [first, second] = [(); 2].map(|()| start(&mut table, Parent::Process(parent)));
+        for id in [first, second] {
+            assert!(!table.open_files(id).contains(file.node), "children inherit nothing");
+            table.open_files(id).insert(file).unwrap();
+        }
+        table.finish(first, DONE);
+        assert!(table.is_open(file.node));
+        table.finish(second, DONE);
+        assert!(!table.is_open(file.node));
+        assert_eq!(table.count(), 3, "nobody has waited yet");
+    }
+
+    #[test]
     fn only_processes_have_a_limit_of_children() {
         let mut table: ProcessTable<(), u64> = ProcessTable::EMPTY;
         let parent = start(&mut table, Parent::Kernel);
         let as_parent = Parent::Process(parent);
         let children: Vec<_> = (0..CHILDREN).map(|_| start(&mut table, as_parent)).collect();
-        assert_eq!(table.reserve(as_parent, "test"), None);
+        assert_eq!(table.reserve(as_parent, NAME), None);
         table.finish(children[0], DONE);
-        assert_eq!(table.reserve(as_parent, "test"), None, "it wasn't waited for");
+        assert_eq!(table.reserve(as_parent, NAME), None, "it wasn't waited for");
         table.release(as_parent, children[0]);
-        let next = table.reserve(as_parent, "test").unwrap();
+        let next = table.reserve(as_parent, NAME).unwrap();
         table.cancel(next);
         while table.count() < CAPACITY {
             start(&mut table, Parent::Kernel);
         }
-        assert_eq!(table.reserve(as_parent, "test"), None);
-        assert_eq!(table.reserve(Parent::Kernel, "test"), None);
+        assert_eq!(table.reserve(as_parent, NAME), None);
+        assert_eq!(table.reserve(Parent::Kernel, NAME), None);
     }
 
     #[test]
     fn ids_start_at_one_and_are_never_used_again() {
         let mut table: ProcessTable<(), u64> = ProcessTable::EMPTY;
         for expected in 1..200 {
-            let id = table.reserve(Parent::Kernel, "test").unwrap();
+            let id = table.reserve(Parent::Kernel, NAME).unwrap();
             assert_eq!(id.get(), expected);
             table.cancel(id);
         }

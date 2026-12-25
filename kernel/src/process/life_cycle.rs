@@ -4,20 +4,29 @@
 //! table isn't locked meanwhile. An address space is freed by its own thread after that has gone back
 //! to the kernel's page tables.
 
-use super::ProcessId;
 use super::log_lines::Killed;
 use super::table::{ChildState, Parent, ProcessTable};
+use super::{ProcessId, ProcessName};
 use crate::arch::exception::ExceptionFrame;
 use crate::arch::{self, user};
+use crate::fs::open_files::OpenFiles;
+use crate::fs::path::Path;
 use crate::memory::user_space::{OutOfMemory, UserSpace};
 use crate::sync::{SpinLock, ThreadLock};
+use crate::task::sleep_lock::SleepLock;
 use crate::task::{self, JoinHandle, WaitQueue};
-use crate::{info, programs};
-use abi::ExitStatus;
+use crate::{fs, info, memory, programs};
 use abi::layout::{IMAGE_END, IMAGE_START, PAGE_SIZE, STACK_TOP};
 use abi::limits::IMAGE_PAGES;
+use abi::{Error, ExitStatus};
 use core::fmt;
 use elf::{ElfError, Image};
+use marrowfs::NodeId;
+
+/// An executable has its headers in the first page. After them, each page of its segments takes at
+/// most a page of the file.
+const LARGEST_FILE: u64 = (1 + IMAGE_PAGES) * PAGE_SIZE;
+const THREAD_NAME: &str = "program";
 
 static PROCESSES: SpinLock<ProcessTable<UserSpace, JoinHandle>> =
     SpinLock::new(ProcessTable::EMPTY);
@@ -25,10 +34,14 @@ static PROCESSES: SpinLock<ProcessTable<UserSpace, JoinHandle>> =
 static ENDINGS: WaitQueue = WaitQueue::new();
 /// Keeps a new thread from running before the table has its handle.
 static STARTING: ThreadLock<()> = ThreadLock::new(());
+/// Only one file at a time is in the memory of the kernel.
+static LOADING: SleepLock<()> = SleepLock::new(());
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SpawnError {
     NoSuchProgram,
+    /// The file with the program can't be read.
+    File(Error),
     Executable(ElfError),
     TooManyPages,
     /// There are too many processes, or the parent has too many children.
@@ -40,6 +53,7 @@ impl fmt::Display for SpawnError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NoSuchProgram => write!(formatter, "there is no program with this name"),
+            Self::File(error) => write!(formatter, "can't read the file: {error:?}"),
             Self::Executable(error) => write!(formatter, "{error}"),
             Self::TooManyPages => write!(formatter, "the program needs too many pages"),
             Self::LimitReached => write!(formatter, "there are too many processes"),
@@ -60,12 +74,19 @@ pub fn spawn(program: &str, argument: u64) -> Result<ProcessId, SpawnError> {
 }
 
 /// Starts an executable from memory as a child of the kernel. `file` isn't used after the return.
-pub fn spawn_image(
-    name: &'static str,
-    file: &[u8],
-    argument: u64,
-) -> Result<ProcessId, SpawnError> {
-    spawn_file(Parent::Kernel, name, file, argument)
+pub fn spawn_image(name: &str, file: &[u8], argument: u64) -> Result<ProcessId, SpawnError> {
+    spawn_executable(Parent::Kernel, name, file, argument)
+}
+
+/// Starts the executable in a file of the root filesystem.
+pub fn spawn_file(parent: Parent, path: Path, argument: u64) -> Result<ProcessId, SpawnError> {
+    let _loading = LOADING.lock();
+    let file = fs::with_root(|root| {
+        root.read_program(path, LARGEST_FILE as usize, memory::allocate_for_program)
+    });
+    let file = file.map_err(SpawnError::File)?;
+    let name = path.split_last().map_or("", |(_, name)| name.as_str());
+    spawn_executable(parent, name, &file, argument)
 }
 
 pub(crate) fn spawn_child(
@@ -74,12 +95,12 @@ pub(crate) fn spawn_child(
     argument: u64,
 ) -> Result<ProcessId, SpawnError> {
     let program = programs::find(program).ok_or(SpawnError::NoSuchProgram)?;
-    spawn_file(parent, program.name, program.file, argument)
+    spawn_executable(parent, program.name, program.file, argument)
 }
 
-fn spawn_file(
+fn spawn_executable(
     parent: Parent,
-    name: &'static str,
+    name: &str,
     file: &[u8],
     argument: u64,
 ) -> Result<ProcessId, SpawnError> {
@@ -89,22 +110,18 @@ fn spawn_file(
     if page_count > IMAGE_PAGES {
         return Err(SpawnError::TooManyPages);
     }
+    let name = ProcessName::new(name.as_bytes());
     let id = PROCESSES.lock().reserve(parent, name).ok_or(SpawnError::LimitReached)?;
-    start(id, name, &image, argument).inspect_err(|_| PROCESSES.lock().cancel(id))?;
+    start(id, &image, argument).inspect_err(|_| PROCESSES.lock().cancel(id))?;
     Ok(id)
 }
 
-fn start(
-    id: ProcessId,
-    name: &'static str,
-    image: &Image,
-    argument: u64,
-) -> Result<(), SpawnError> {
+fn start(id: ProcessId, image: &Image, argument: u64) -> Result<(), SpawnError> {
     let mut space = UserSpace::new()?;
     space.load(image)?;
     let (root, entry) = (space.root(), image.entry);
     let _starting = STARTING.lock();
-    let thread = task::spawn(name, move || run(id, root, entry, argument))
+    let thread = task::spawn(THREAD_NAME, move || run(id, root, entry, argument))
         .map_err(|_| SpawnError::OutOfMemory)?;
     PROCESSES.lock().start(id, space, thread);
     Ok(())
@@ -128,7 +145,7 @@ pub(crate) fn current() -> ProcessId {
 }
 
 /// The name of the program that the current process runs.
-pub(crate) fn current_program() -> &'static str {
+pub(crate) fn current_program() -> ProcessName {
     PROCESSES.lock().name(current())
 }
 
@@ -139,6 +156,18 @@ pub(crate) fn with_current_space<Value>(action: impl FnOnce(&mut UserSpace) -> V
     let value = action(&mut space);
     PROCESSES.lock().return_space(id, space);
     value
+}
+
+/// Lets the current process use its table of open files. `action` must be quick, because interrupts
+/// are masked.
+pub(crate) fn with_open_files<Value>(action: impl FnOnce(&mut OpenFiles) -> Value) -> Value {
+    let id = current();
+    action(PROCESSES.lock().open_files(id))
+}
+
+/// Whether any process has the file or directory open.
+pub(crate) fn is_open(node: NodeId) -> bool {
+    PROCESSES.lock().is_open(node)
 }
 
 /// Ends the current process.

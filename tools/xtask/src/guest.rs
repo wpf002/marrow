@@ -55,6 +55,19 @@ impl Guest {
         .map_err(|error| format!("waiting for {expected:?}: {error}"))
     }
 
+    /// Waits until at least `count` lines on serial contain `text`. Any failure line ends the wait as
+    /// an error.
+    pub fn wait_for_lines_with(&mut self, text: &str, count: usize) -> Result<(), String> {
+        self.wait(|lines| match serial::first_failure(lines) {
+            Some(failure) => Progress::Failed(failure.to_owned()),
+            None if lines.iter().filter(|line| line.contains(text)).count() >= count => {
+                Progress::Done
+            }
+            None => Progress::Running,
+        })
+        .map_err(|error| format!("waiting for {count} lines with {text:?}: {error}"))
+    }
+
     /// Waits until `progress` calls the finished lines of the serial log done.
     pub fn wait(&mut self, progress: impl Fn(&[String]) -> Progress) -> Result<(), String> {
         let mut deadline = Instant::now() + self.time_limit;

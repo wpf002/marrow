@@ -10,6 +10,8 @@ pub mod text;
 #[cfg(all(target_os = "none", feature = "test-programs"))]
 pub mod cpu_state;
 #[cfg(target_os = "none")]
+pub mod files;
+#[cfg(target_os = "none")]
 mod runtime;
 #[cfg(target_os = "none")]
 pub mod system;

@@ -1,8 +1,11 @@
 //! The cases for what all drivers build on, and for machines without devices.
 
-use super::{DEFAULT_MEMORY, boot_case, check_boot, check_case};
+use super::{DEFAULT_MEMORY, boot_case, check_boot_without_root, check_case};
 use crate::harness::TestCase;
 use crate::rig::Devices;
+
+/// The firmware can use the disk with the image, but the kernel can't.
+const NO_ROOT_WARNING: &str = "no root filesystem: no disk has a partition for it";
 
 pub const ALL: &[TestCase] = &[
     TestCase {
@@ -23,12 +26,14 @@ pub const ALL: &[TestCase] = &[
     TestCase {
         machine: "q35,i8042=off,sata=off,usb=off",
         image_interface: "virtio",
-        ..boot_case("boot-without-devices", check_boot)
+        warnings: &[NO_ROOT_WARNING],
+        ..boot_case("boot-without-devices", check_boot_without_root)
     },
     // This machine has no PCI Express, so the kernel can't see any PCI device.
     TestCase {
         machine: "pc,i8042=off",
+        warnings: &[NO_ROOT_WARNING],
         required_line: Some("[info] no PCI Express configuration space, so no PCI devices"),
-        ..boot_case("boot-without-pci-express", check_boot)
+        ..boot_case("boot-without-pci-express", check_boot_without_root)
     },
 ];

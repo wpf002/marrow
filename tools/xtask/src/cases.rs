@@ -1,6 +1,7 @@
 //! The QEMU test cases. Each one boots a fresh copy of an image.
 
 mod devices;
+mod files;
 mod input;
 mod network;
 mod storage;
@@ -23,6 +24,8 @@ const KERNEL_PREFIX: &str = "[info] ";
 const SCREEN_TITLE: &str = concat!("MarrowOS ", env!("CARGO_PKG_VERSION"));
 /// The program that the kernel starts during boot is the first process.
 const HELLO_LINE: &str = "[user] 1 hello: Hello from user space";
+/// Follows once the kernel has started it from the root filesystem, not from its own image.
+const PROGRAM_FILE_LINE: &str = "[info] process 1 runs /bin/hello from the root filesystem";
 const SCREEN_COMPLETE: &str = "Boot Complete";
 
 const MEMORY_LINE_START: &str = "[info] memory ";
@@ -56,6 +59,7 @@ pub fn all() -> impl Iterator<Item = &'static TestCase> {
         .chain(user::ALL)
         .chain(devices::ALL)
         .chain(storage::ALL)
+        .chain(files::ALL)
         .chain(input::ALL)
         .chain(network::ALL)
 }
@@ -248,7 +252,7 @@ const fn boot_case(name: &'static str, check: fn(&Evidence) -> Result<(), String
         memory: DEFAULT_MEMORY,
         image_interface: DEFAULT_IMAGE_INTERFACE,
         rig: None,
-        first_boot: None,
+        earlier_boots: &[],
         time_limit: TIME_LIMIT,
         is_timed: false,
         nmi_after: None,
@@ -300,6 +304,20 @@ fn usable_mib(line: &str) -> Option<u64> {
 }
 
 fn check_boot(evidence: &Evidence) -> Result<(), String> {
+    check_boot_lines(evidence, &[(PROGRAM_FILE_LINE, 1), (HELLO_LINE, 1)])
+}
+
+/// The kernel has the program in its own image for this case.
+fn check_boot_without_root(evidence: &Evidence) -> Result<(), String> {
+    check_boot_lines(evidence, &[(PROGRAM_FILE_LINE, 0), (HELLO_LINE, 1)])
+}
+
+fn check_boot_with_damaged_program(evidence: &Evidence) -> Result<(), String> {
+    check_boot_lines(evidence, &[(PROGRAM_FILE_LINE, 0), (HELLO_LINE, 0)])
+}
+
+/// Each of the lines must be on serial as often as its number says.
+fn check_boot_lines(evidence: &Evidence, expected: &[(&str, usize)]) -> Result<(), String> {
     for prefix in [LOADER_PREFIX, KERNEL_PREFIX] {
         if !evidence.serial.iter().any(|line| line.starts_with(prefix)) {
             return Err(format!("no serial line starts with {prefix:?}"));
@@ -308,9 +326,11 @@ fn check_boot(evidence: &Evidence) -> Result<(), String> {
     if !evidence.serial.iter().any(|line| line == ALL_PROTECTIONS) {
         return Err(format!("no serial line is {ALL_PROTECTIONS:?}"));
     }
-    let hello_count = evidence.serial.iter().filter(|line| *line == HELLO_LINE).count();
-    if hello_count != 1 {
-        return Err(format!("{hello_count} serial lines are {HELLO_LINE:?}, not one"));
+    for &(expected, expected_count) in expected {
+        let count = evidence.serial.iter().filter(|line| *line == expected).count();
+        if count != expected_count {
+            return Err(format!("{count} serial lines are {expected:?}, not {expected_count}"));
+        }
     }
     let last_line = evidence.serial.iter().rfind(|line| !line.is_empty());
     if last_line.is_none_or(|line| line != BOOT_COMPLETE) {
@@ -355,11 +375,12 @@ mod tests {
         Evidence { serial: owned(serial), screen: owned(screen) }
     }
 
-    const SERIAL: [&str; 6] = [
+    const SERIAL: [&str; 7] = [
         "BdsDxe: starting",
         "[loader] start",
         "[info] kernel",
         "[info] protections: WP NXE SMEP SMAP UMIP",
+        "[info] process 1 runs /bin/hello from the root filesystem",
         "[user] 1 hello: Hello from user space",
         "[info] boot complete",
     ];
@@ -379,10 +400,26 @@ mod tests {
         assert!(error(&SERIAL[..2], &screen).contains("\"[info] \""));
         assert!(error(&SERIAL[..3], &screen).contains("protections"));
         assert!(error(&SERIAL[..4], &screen).contains("0 serial lines are"));
-        assert!(error(&SERIAL[..5], &screen).contains("last serial line"));
+        assert!(error(&SERIAL[..5], &screen).contains("0 serial lines are"));
+        assert!(error(&SERIAL[..6], &screen).contains("last serial line"));
         assert!(error(&SERIAL, &[]).contains("no text rows"));
         assert!(error(&SERIAL, &["MarrowOS 0.1", "Boot Complete"]).contains("screen line 1"));
         assert!(error(&SERIAL, &["MarrowOS 0.1.0", "Boot Complete."]).contains("after the first"));
+    }
+
+    #[test]
+    fn a_boot_without_the_file_must_not_claim_to_have_it() {
+        let screen = ["MarrowOS 0.1.0", "Boot Complete"];
+        let with_file = evidence(&SERIAL, &screen);
+        let mut serial = SERIAL.to_vec();
+        serial.remove(4);
+        let with_own_program = evidence(&serial, &screen);
+        serial.remove(4);
+        let without_program = evidence(&serial, &screen);
+        assert!(check_boot_without_root(&with_file).is_err());
+        assert_eq!(check_boot_without_root(&with_own_program), Ok(()));
+        assert!(check_boot_with_damaged_program(&with_own_program).is_err());
+        assert_eq!(check_boot_with_damaged_program(&without_program), Ok(()));
     }
 
     #[test]

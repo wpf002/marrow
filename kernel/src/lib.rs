@@ -9,6 +9,7 @@ pub mod arch;
 pub mod console;
 pub mod drivers;
 pub mod framebuffer;
+pub mod fs;
 #[cfg(any(test, feature = "guest-tests"))]
 pub mod guest_tests;
 pub mod handoff;

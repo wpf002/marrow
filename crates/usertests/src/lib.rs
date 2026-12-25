@@ -1,21 +1,26 @@
 //! What the kernel's guest tests, the test programs in `user/` and the host agree on.
 #![cfg_attr(not(test), no_std)]
 
+pub mod files;
 mod violation;
 
 pub use violation::{Access, Fault, Kind, Violation};
 
 /// The programs that only a kernel with the guest tests holds, besides those of the released one.
-pub const TEST_PROGRAMS: [&str; 12] = [
+pub const TEST_PROGRAMS: [&str; 16] = [
     "entry",
     "exiter",
     "family",
+    "file-calls",
+    "files",
     "fresh",
     "fuzz",
     "guard",
+    "holder",
     "limits",
     "pointers",
     "registers",
+    "rounds",
     "spinner",
     "storm",
     "violator",
@@ -124,6 +129,6 @@ pub const PLANTED_NAME: &str = "hello";
 
 /// `fuzz` takes the seed as its argument.
 pub mod fuzz {
-    pub const CALLS_PER_PROCESS: u32 = 10_000;
+    pub const CALLS_PER_PROCESS: u32 = 20_000;
     pub const EXIT_CODE: i32 = 55;
 }
