@@ -1,11 +1,12 @@
-//! Kernel log on the serial port and, once attached, the screen.
+//! Kernel log on the serial port and, once attached, the screen. Interrupt handlers must not log,
+//! because the code they interrupt may hold the outputs. They can only panic.
 
 use crate::arch;
 use crate::arch::exception::Exception;
 use crate::console::{CellBuffer, Console, MAX_COLUMNS, MAX_ROWS, ScreenTooSmall};
 use crate::framebuffer::{Framebuffer, InvalidFramebuffer};
 use crate::serial::{Registers, Uart, UartAbsent};
-use crate::sync::SpinLock;
+use crate::sync::{SpinLock, ThreadLock};
 use bootinfo::FramebufferInfo;
 use core::fmt::{self, Write};
 use core::panic::PanicInfo;
@@ -79,7 +80,8 @@ impl Write for Outputs {
     }
 }
 
-static OUTPUTS: SpinLock<Outputs> = SpinLock::new(Outputs { serial: None, screen: None });
+/// A line takes milliseconds on a real UART, so interrupts stay enabled while this is held.
+static OUTPUTS: ThreadLock<Outputs> = ThreadLock::new(Outputs { serial: None, screen: None });
 static SCREEN_CELLS: SpinLock<CellBuffer> = SpinLock::new([0; MAX_COLUMNS * MAX_ROWS]);
 
 /// What a panic needs to draw on the screen while the interrupted code holds [`OUTPUTS`].
