@@ -9,10 +9,55 @@ workspace = true
 
 [dependencies]
 abi = { path = "../crates/abi" }
+usertests = { path = "../crates/usertests", optional = true }
 
 [build-dependencies]
 abi = { path = "../crates/abi" }
 
 [features]
 # Builds the programs that the guest tests start.
-test-programs = []
+test-programs = ["dep:usertests"]
+
+[[bin]]
+name = "entry"
+required-features = ["test-programs"]
+
+[[bin]]
+name = "exiter"
+required-features = ["test-programs"]
+
+[[bin]]
+name = "family"
+required-features = ["test-programs"]
+
+[[bin]]
+name = "fresh"
+required-features = ["test-programs"]
+
+[[bin]]
+name = "fuzz"
+required-features = ["test-programs"]
+
+[[bin]]
+name = "guard"
+required-features = ["test-programs"]
+
+[[bin]]
+name = "limits"
+required-features = ["test-programs"]
+
+[[bin]]
+name = "pointers"
+required-features = ["test-programs"]
+
+[[bin]]
+name = "registers"
+required-features = ["test-programs"]
+
+[[bin]]
+name = "spinner"
+required-features = ["test-programs"]
+
+[[bin]]
+name = "violator"
+required-features = ["test-programs"]

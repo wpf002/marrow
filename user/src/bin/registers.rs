@@ -1,0 +1,49 @@
+//! Keeps values of its own in every register, while it is preempted and while it makes calls.
+#![cfg_attr(target_os = "none", no_std, no_main)]
+
+#[cfg(target_os = "none")]
+mod program {
+    use abi::Call;
+    use core::time::Duration;
+    use user::cpu_state::{CpuState, Event, R11, RAX, RCX, SPIN_FLAGS, observe};
+    use user::random::Random;
+    use user::system;
+
+    user::entry_point!(main);
+
+    const DURATION: Duration = Duration::from_millis(1500);
+    /// Part of a time slice.
+    const SPIN_ROUNDS: u64 = 1_000_000;
+    /// Longer than a time slice, so others have run in between.
+    const INTERRUPTED: Duration = Duration::from_millis(15);
+    const FEWEST_INTERRUPTIONS: u32 = 5;
+
+    /// The argument is the seed of the values.
+    fn main(seed: u64) -> i32 {
+        let mut random = Random::new(seed);
+        let end = system::clock() + DURATION;
+        let mut interruptions = 0;
+        while system::clock() < end {
+            let before = CpuState::random(&mut random);
+            let start = system::clock();
+            // SAFETY: the loop uses no memory but its counter.
+            let after = unsafe { observe(&before, Event::Spin(SPIN_ROUNDS)) };
+            if system::clock() - start >= INTERRUPTED {
+                interruptions += 1;
+            }
+            before.check_same(&after, &[], SPIN_FLAGS);
+
+            for call in [Call::Yield, Call::ProcessId] {
+                let mut before = CpuState::random(&mut random);
+                before.general[RAX] = call as u64;
+                // SAFETY: neither call uses memory.
+                let after = unsafe { observe(&before, Event::Call) };
+                before.check_same(&after, &[RAX, RCX, R11], 0);
+            }
+        }
+        assert!(interruptions >= FEWEST_INTERRUPTIONS, "only {interruptions} interruptions");
+        0
+    }
+}
+
+user::host_main!();

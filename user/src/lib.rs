@@ -3,12 +3,18 @@
 //! A program is a file in `src/bin`. On the host only a `main` that refuses to run is left of it.
 #![cfg_attr(not(test), no_std)]
 
+#[cfg(feature = "test-programs")]
+pub mod random;
 pub mod text;
 
+#[cfg(all(target_os = "none", feature = "test-programs"))]
+pub mod cpu_state;
 #[cfg(target_os = "none")]
 mod runtime;
 #[cfg(target_os = "none")]
 pub mod system;
+#[cfg(all(target_os = "none", feature = "test-programs"))]
+pub mod testing;
 
 #[cfg(target_os = "none")]
 pub use runtime::{PANIC_EXIT_CODE, run};

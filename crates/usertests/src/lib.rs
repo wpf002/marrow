@@ -1,5 +1,104 @@
 //! What the kernel's guest tests, the test programs in `user/` and the host agree on.
 #![cfg_attr(not(test), no_std)]
 
+mod violation;
+
+pub use violation::{Access, Fault, Kind, Violation};
+
 /// The programs that only a kernel with the guest tests holds, besides those of the released one.
-pub const TEST_PROGRAMS: [&str; 0] = [];
+pub const TEST_PROGRAMS: [&str; 11] = [
+    "entry",
+    "exiter",
+    "family",
+    "fresh",
+    "fuzz",
+    "guard",
+    "limits",
+    "pointers",
+    "registers",
+    "spinner",
+    "violator",
+];
+
+/// Arguments of `exiter`, which sleeps and then exits.
+pub mod exiter {
+    /// As the number of milliseconds: sleep until the clock ends.
+    pub const FOREVER: u32 = u32::MAX;
+
+    pub const fn argument(milliseconds: u32, code: i32) -> u64 {
+        (milliseconds as u64) << 32 | code as u32 as u64
+    }
+
+    /// The milliseconds and the code.
+    pub const fn from_argument(argument: u64) -> (u32, i32) {
+        ((argument >> 32) as u32, argument as i32)
+    }
+}
+
+/// Arguments of `family`, which starts programs. Except for the first, it ends without waiting for
+/// its children.
+pub mod family {
+    /// Has every bit pattern that a truncated or sign-extended argument would lose.
+    pub const CHECK_CALLS: u64 = 0x8123_4567_89ab_cdef;
+    /// `STRANGER | id`: wait for the process with that id, which must not be a child.
+    pub const STRANGER: u64 = 1 << 40;
+    pub const LEAVE_RUNNING_CHILDREN: u64 = 1;
+    pub const LEAVE_ENDED_CHILDREN: u64 = 2;
+    /// Ends by an exception while children run.
+    pub const DIE_WITH_CHILDREN: u64 = 3;
+    /// Exits while a grandchild and its parent run.
+    pub const LEAVE_GRANDCHILDREN: u64 = 4;
+    pub const CHILD_COUNT: usize = 3;
+}
+
+/// Arguments of `entry`.
+pub mod entry {
+    /// Compares all registers around every call.
+    pub const CHECK_CALLS: u64 = 0;
+    /// Makes a call with the trap flag set.
+    pub const SINGLE_STEP: u64 = 1;
+}
+
+/// Arguments of `guard`, which keeps data while its child commits violations. Any other argument is
+/// one [`Violation`].
+pub mod guard {
+    pub const ALL_KINDS: u64 = 0;
+    /// Also what is only a violation if the CPU has UMIP.
+    pub const ALL_KINDS_WITH_UMIP: u64 = 4;
+}
+
+/// Arguments of `limits`.
+pub mod limits {
+    pub const MEMORY: u64 = 0;
+    pub const CHILDREN: u64 = 1;
+    /// Maps memory, uses it and exits with it.
+    pub const LEAVE_MEMORY: u64 = 2;
+    /// Uses up all processes with children that never end, which others start as well.
+    pub const FILL_PROCESS_TABLE: u64 = 3;
+    pub const FILLER: u64 = 4;
+    /// The program did what it was asked to and will never end.
+    pub const TABLE_IS_FULL: &str = "the process table is full";
+}
+
+/// Arguments of `spinner`, which computes without calls.
+pub mod spinner {
+    /// Any other argument is the number of rounds to spin before it exits.
+    pub const FOREVER: u64 = 0;
+    pub const STARTED: &str = "spinning";
+    /// In `r15` while it spins.
+    pub const PATTERN: u64 = 0x5b17_7e57_0dd5_ba11;
+    pub const EXIT_CODE: i32 = 77;
+}
+
+/// The text of `pointers` that lies across two pages.
+pub const PAGE_CROSSING_TEXT: &str = "this text crosses a page";
+/// `pointers` logs all bytes in lines of this length.
+pub const BYTES_PER_LINE: usize = 64;
+/// The name that `pointers` uses at a kernel address. A kernel that reads it there finds a program.
+pub const PLANTED_NAME: &str = "hello";
+
+/// `fuzz` takes the seed as its argument.
+pub mod fuzz {
+    pub const CALLS_PER_PROCESS: u32 = 10_000;
+    pub const EXIT_CODE: i32 = 55;
+}
