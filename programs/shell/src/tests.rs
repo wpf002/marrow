@@ -1,8 +1,9 @@
 //! Tests of the language from the text to the words.
 
 use crate::expansion::{Environment, TooLong};
-use crate::lexer::{COMMAND_BYTES, Lexer, Tokens};
-use crate::parser::{Condition, MOST_STAGES, Pipelines, Redirection, check};
+use crate::grammar::{COMMAND_BYTES, MOST_STAGES};
+use crate::lexer::{Lexer, Tokens};
+use crate::parser::{Condition, Pipelines, Redirection, check};
 use crate::syntax_error::SyntaxError;
 use random::Random;
 use std::fmt::Write;

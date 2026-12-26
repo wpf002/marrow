@@ -1,7 +1,6 @@
 //! What can be wrong with a command line.
 
-use crate::lexer::{COMMAND_BYTES, Operator};
-use crate::parser::MOST_STAGES;
+use crate::grammar::{COMMAND_BYTES, MOST_STAGES, Operator};
 use core::fmt;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

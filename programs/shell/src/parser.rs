@@ -3,12 +3,10 @@
 //! [`check`] goes through all of them before the first one runs. They are parsed again one by one
 //! when their turn comes, so only one of them is in memory at a time.
 
-use crate::lexer::{Operator, Piece, Span, Token, Tokens, name_length};
+use crate::grammar::{MOST_STAGES, Operator};
+use crate::lexer::{Piece, Span, Token, Tokens, name_length};
 use crate::syntax_error::SyntaxError;
 use alloc::vec::Vec;
-
-/// Commands in one pipeline. A process can't have more children.
-pub const MOST_STAGES: usize = 16;
 
 /// Under which condition a pipeline runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -4,6 +4,7 @@
 extern crate alloc;
 
 pub mod expansion;
+pub mod grammar;
 pub mod invocation;
 pub mod lexer;
 pub mod parser;

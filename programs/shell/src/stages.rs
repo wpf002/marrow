@@ -9,7 +9,7 @@ use user::message::describe;
 use user::process::{Command, Group, Pipe};
 use user::streams::{Stream, standard};
 
-use crate::lexer::Operator;
+use crate::grammar::Operator;
 
 const STREAMS: [Stream; 3] = [Stream::Input, Stream::Output, Stream::Error];
 const COMMAND_DIRECTORY: &str = "/bin/";
