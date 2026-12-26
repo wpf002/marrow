@@ -75,6 +75,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "init"
+version = "0.1.0"
+dependencies = [
+ "abi",
+ "user",
+]
+
+[[package]]
 name = "kernel"
 version = "0.1.0"
 dependencies = [
@@ -152,6 +160,16 @@ dependencies = [
 [[package]]
 name = "random"
 version = "0.1.0"
+
+[[package]]
+name = "shell"
+version = "0.1.0"
+dependencies = [
+ "abi",
+ "random",
+ "user",
+ "utilities",
+]
 
 [[package]]
 name = "syn"
@@ -233,6 +251,14 @@ dependencies = [
 [[package]]
 name = "usertests"
 version = "0.1.0"
+
+[[package]]
+name = "utilities"
+version = "0.1.0"
+dependencies = [
+ "abi",
+ "user",
+]
 
 [[package]]
 name = "xtask"

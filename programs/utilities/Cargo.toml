@@ -1,0 +1,98 @@
+[package]
+name = "utilities"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+build = "../../user/build.rs"
+# The programs are in folders by what they work on, which cargo doesn't search.
+autobins = false
+
+[lints]
+workspace = true
+
+[dependencies]
+abi = { path = "../../crates/abi" }
+user = { path = "../../user" }
+
+[build-dependencies]
+abi = { path = "../../crates/abi" }
+
+[[bin]]
+name = "cat"
+path = "src/bin/files/cat.rs"
+
+[[bin]]
+name = "cp"
+path = "src/bin/files/cp.rs"
+
+[[bin]]
+name = "echo"
+path = "src/bin/text/echo.rs"
+
+[[bin]]
+name = "grep"
+path = "src/bin/text/grep.rs"
+
+[[bin]]
+name = "head"
+path = "src/bin/text/head.rs"
+
+[[bin]]
+name = "help"
+path = "src/bin/system/help.rs"
+
+[[bin]]
+name = "hexdump"
+path = "src/bin/text/hexdump.rs"
+
+[[bin]]
+name = "kill"
+path = "src/bin/system/kill.rs"
+
+[[bin]]
+name = "ls"
+path = "src/bin/files/ls.rs"
+
+[[bin]]
+name = "mkdir"
+path = "src/bin/files/mkdir.rs"
+
+[[bin]]
+name = "mv"
+path = "src/bin/files/mv.rs"
+
+[[bin]]
+name = "ps"
+path = "src/bin/system/ps.rs"
+
+[[bin]]
+name = "pwd"
+path = "src/bin/files/pwd.rs"
+
+[[bin]]
+name = "rm"
+path = "src/bin/files/rm.rs"
+
+[[bin]]
+name = "sleep"
+path = "src/bin/system/sleep.rs"
+
+[[bin]]
+name = "sort"
+path = "src/bin/text/sort.rs"
+
+[[bin]]
+name = "sync"
+path = "src/bin/files/sync.rs"
+
+[[bin]]
+name = "tail"
+path = "src/bin/text/tail.rs"
+
+[[bin]]
+name = "wc"
+path = "src/bin/text/wc.rs"
+
+[[bin]]
+name = "yes"
+path = "src/bin/text/yes.rs"
