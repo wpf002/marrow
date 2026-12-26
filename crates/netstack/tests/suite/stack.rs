@@ -244,12 +244,14 @@ fn nothing_is_believed_that_nobody_asked_for() {
     assert_eq!(stack.next_frame(now, &mut frame), Some(42));
     assert_eq!((frame[21], &frame[22..32]), (2, &[2, 0, 0, 0, 0, 1, 10, 0, 0, 1][..]));
     assert_eq!(send(stack, socket, peer, b"x"), Ok(true));
-    // The address is wanted, but the request for it isn't out yet.
-    stack.receive_frame(&arp_frame(2, PEER, OWN), now);
     assert_eq!(stack.next_frame(now, &mut frame), Some(42));
     assert_eq!((frame[21], &frame[..6]), (1, &[0xff; 6][..]));
     stack.receive_frame(&arp_frame(2, NOBODY, OWN), now);
     assert_eq!(stack.next_frame(now, &mut frame), None);
+    // A reply that comes too late counts for as little, and the stack asks again.
+    let now = now + milliseconds(2000);
+    stack.receive_frame(&arp_frame(2, PEER, OWN), now);
+    assert_eq!(stack.next_frame(now, &mut frame), Some(42));
     stack.receive_frame(&arp_frame(2, PEER, OWN), now);
     assert_eq!(stack.next_frame(now, &mut frame), Some(43));
 
