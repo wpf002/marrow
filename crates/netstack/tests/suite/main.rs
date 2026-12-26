@@ -2,7 +2,9 @@
 
 mod dhcp;
 mod dns;
+mod hostile;
 mod link;
 mod packets;
+mod peer;
 mod stack;
 mod transfers;
