@@ -6,6 +6,7 @@ mod input;
 mod network;
 mod processes;
 mod shell;
+mod sockets;
 mod storage;
 mod user;
 
@@ -67,6 +68,7 @@ pub fn all() -> impl Iterator<Item = &'static TestCase> {
         .chain(input::ALL)
         .chain(network::ALL)
         .chain(shell::all())
+        .chain(sockets::all())
 }
 
 const KERNEL_CASES: &[TestCase] = &[

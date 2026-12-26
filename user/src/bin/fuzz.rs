@@ -110,6 +110,8 @@ mod program {
         random: Random,
         children: [u64; KNOWN_CHILDREN],
         last_mapping: u64,
+        /// The descriptor of the last listener at [`LISTENING`], unless something else has it by now.
+        listener: u64,
         successes: [u32; CALL_COUNT],
         failures: [u32; CALL_COUNT],
         unknown: u32,
@@ -131,6 +133,7 @@ mod program {
             random: Random::new(seed),
             children: [0; KNOWN_CHILDREN],
             last_mapping: 0,
+            listener: 0,
             successes: [0; CALL_COUNT],
             failures: [0; CALL_COUNT],
             unknown: 0,
@@ -376,7 +379,7 @@ mod program {
                     *second = self.random.below(20);
                 }
                 Some(Call::Accept | Call::SocketAddresses) => {
-                    [*first, *second] = [descriptor, scratch];
+                    [*first, *second] = [self.pick([descriptor, self.listener]), scratch];
                 }
                 Some(Call::OpenDatagram) => {
                     let port = self.pick([0, LISTENING.to_bits()]);
@@ -532,6 +535,17 @@ mod program {
                     // SAFETY: the call uses no memory.
                     let limited = unsafe { system::call(Call::SetTimeout, [value, 0]) };
                     assert_eq!(limited, Ok(0));
+                    if call == Call::Listen && first == LISTENING.to_bits() {
+                        self.listener = value;
+                        // Leaves something to accept, even if the connection is closed by then.
+                        let arguments = [LISTENING.to_bits(), LONGEST_NETWORK_WAIT];
+                        // SAFETY: as above.
+                        if let Ok(connection) = unsafe { system::call(Call::Connect, arguments) } {
+                            // SAFETY: as above.
+                            let closed = unsafe { system::call(Call::Close, [connection]) };
+                            assert_eq!(closed, Ok(0));
+                        }
+                    }
                 }
                 Call::SendTo => assert_eq!(value, third),
                 Call::ReceiveFrom => assert!(value <= third),

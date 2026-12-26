@@ -65,6 +65,39 @@ impl Session {
         Ok(session)
     }
 
+    /// Waits for the first prompt and for a line of the kernel, which can come before or after it.
+    pub fn start_beside_log(guest: &mut Guest, line: &str) -> Result<Self, String> {
+        guest.wait_for_line(line)?;
+        let prompt = format!("\n{FIRST_PROMPT}");
+        let is_there = |raw: &[u8]| without_carriage_returns(raw).contains(&prompt);
+        guest.wait_for_output(
+            |raw| if is_there(raw) { Progress::Done } else { Progress::Running },
+        )?;
+        let mut session =
+            Self { input: guest.connect_serial()?, position: 0, last_id: String::new() };
+        // Everything up to the answer to an empty line is over.
+        session.send(b"\r")?;
+        session.expect_end(guest, &format!("{FIRST_PROMPT}\n{FIRST_PROMPT}")).map(|_| session)
+    }
+
+    /// Types a command and waits for the next prompt. Returns the output, which must have each of the
+    /// parts. The kernel's own lines can be in between.
+    pub fn command(
+        &mut self,
+        guest: &mut Guest,
+        line: &str,
+        parts: &[&str],
+    ) -> Result<String, String> {
+        self.send(format!("{line}\r").as_bytes())?;
+        let output = self
+            .expect_end(guest, &format!("\n{FIRST_PROMPT}"))
+            .map_err(|error| format!("after {line:?}: {error}"))?;
+        match parts.iter().find(|part| !output.contains(**part)) {
+            None => Ok(output),
+            Some(part) => Err(format!("after {line:?}: no {part:?} in\n{}", quote(&output))),
+        }
+    }
+
     /// Types each line of the transcript that follows a prompt. The output must be exactly the
     /// transcript. Its last line is a prompt without the space at its end.
     pub fn play(&mut self, guest: &mut Guest, transcript: &str) -> Result<(), String> {
