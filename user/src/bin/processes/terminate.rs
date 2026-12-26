@@ -40,8 +40,9 @@ fn states_can_be_ended() {
         None,
         EmptyPipe,
         Pipe,
+        Terminal,
     }
-    let roles: [(&[&str], Streams); 7] = [
+    let roles: [(&[&str], Streams); 9] = [
         (&["sleep"], Streams::None),
         (&["spin"], Streams::None),
         (&["wait"], Streams::None),
@@ -49,6 +50,9 @@ fn states_can_be_ended() {
         (&["copy"], Streams::EmptyPipe),
         (&["flood"], Streams::Pipe),
         (&["disk"], Streams::None),
+        (&["read"], Streams::Terminal),
+        // The kernel shows nothing meanwhile, so this fills the terminal's buffer.
+        (&["flood"], Streams::Terminal),
     ];
     for (role, streams) in roles {
         // The later times end it while it starts or just after.
@@ -58,6 +62,7 @@ fn states_can_be_ended() {
                 Streams::None => [NONE; 3],
                 Streams::EmptyPipe => [pipe.reader.descriptor() as u32, NONE, NONE],
                 Streams::Pipe => [NONE, pipe.writer.descriptor() as u32, NONE],
+                Streams::Terminal => [0, 1, 2],
             };
             let child = start(role, descriptors);
             if !delay.is_zero() {

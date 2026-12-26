@@ -10,14 +10,18 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::time::Duration;
 use terminal::{Decoder, Key};
-use usertests::processes::{LAST_LINE, SHOWN, TYPED, scenario};
+use usertests::processes::{LAST_LINE, SHOWN, TYPED, long_output, scenario};
 
 /// Between two presses of a key that only works once the program is ready.
 const PRESS_INTERVAL: Duration = Duration::from_millis(30);
 
 pub fn terminal() -> bool {
     with_program(|| {
-        lines_are_edited() && reads_are_interrupted() && children_are_interrupted() && background()
+        lines_are_edited()
+            && reads_are_interrupted()
+            && children_are_interrupted()
+            && background()
+            && long_output_is_shown()
     })
 }
 
@@ -99,4 +103,28 @@ fn background() -> bool {
     press(Key::Interrupt);
     shown();
     ends_with(program, SUCCESS)
+}
+
+/// A writer that found the terminal's buffer full goes on when there is room.
+fn long_output_is_shown() -> bool {
+    let Some(program) = start_at_terminal(scenario::TERMINAL_WRITER, false) else { return false };
+    let mut text = Vec::new();
+    while process::is_running(program) {
+        task::sleep(PRESS_INTERVAL);
+        text.extend(shown());
+    }
+    text.extend(shown());
+    let is_complete = text.iter().copied().eq(long_output());
+    if !is_complete {
+        error!("process-terminal: {} bytes of the long output were shown", text.len());
+    }
+    is_complete && ends_with(program, SUCCESS)
+}
+
+/// Ends programs in every state, among them some that wait for the terminal.
+pub fn states_can_be_ended() -> bool {
+    let has_succeeded = start_at_terminal(scenario::TERMINATE, false)
+        .is_some_and(|program| ends_with(program, SUCCESS));
+    shown();
+    has_succeeded
 }

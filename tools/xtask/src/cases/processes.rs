@@ -1,6 +1,7 @@
 //! The cases for descriptors, pipes, arguments, the terminal and the ends of processes.
 
 use super::user::{check_no_kills, old_cpu_case, user_case};
+use crate::evidence::Evidence;
 use crate::harness::TestCase;
 
 const CALLS_PASSED: &str = "[info] test passed: process-calls";
@@ -16,6 +17,20 @@ pub const ALL: &[TestCase] = &[
     user_case("process-terminal", "[info] test passed: process-terminal", check_no_kills),
     TestCase {
         is_timed: true,
-        ..user_case("process-share", "[info] test passed: process-share", check_no_kills)
+        ..user_case("process-share", "[info] test passed: process-share", check_writers)
     },
 ];
+
+/// The programs beside the measured one must have written all the time, or the measurement means
+/// nothing.
+fn check_writers(evidence: &Evidence) -> Result<(), String> {
+    /// The terminal's buffer holds about a hundred.
+    const LEAST_LINES: usize = 300;
+    for (writer, part) in [("terminal", "abcdefghijklmnopqrstuvwxyz"), ("log", "xxxxxxxxxx")] {
+        let count = evidence.serial.iter().filter(|line| line.contains(part)).count();
+        if count < LEAST_LINES {
+            return Err(format!("only {count} lines were written to the {writer}"));
+        }
+    }
+    check_no_kills(evidence)
+}

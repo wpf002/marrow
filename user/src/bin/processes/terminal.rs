@@ -4,10 +4,11 @@ use crate::program::{NONE, SUCCESS, command, expect_end, failed_with, start};
 use crate::stream::Stream;
 use abi::layout::STACK_BOTTOM;
 use abi::{Call, Error, ExitStatus, FileKind, Origin, RawFileStatus};
+use alloc::vec::Vec;
 use core::time::Duration;
 use user::process::{Group, terminate};
 use user::system::{self, call, read_line};
-use usertests::processes::LAST_LINE;
+use usertests::processes::{LAST_LINE, long_output};
 
 const TERMINAL: Stream = Stream(0);
 
@@ -82,6 +83,12 @@ pub fn hand_over() {
             Err(error) => assert_eq!(error, Error::Interrupted),
         }
     }
+}
+
+/// More than the terminal keeps, so the writer has to wait until the kernel has shown some.
+pub fn write_much() {
+    let text: Vec<u8> = long_output().collect();
+    Stream(1).write_all(&text).expect("the terminal takes text");
 }
 
 /// Programs in other groups can write, but neither read nor take the foreground.

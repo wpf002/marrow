@@ -94,7 +94,7 @@ fn pipes_without_memory() -> bool {
 }
 
 pub fn terminate() -> bool {
-    with_program(|| strangers_are_safe() && play(scenario::TERMINATE) && bomb_ends())
+    with_program(|| strangers_are_safe() && keys::states_can_be_ended() && bomb_ends())
 }
 
 /// A process of another session, which `Terminate` must not reach.

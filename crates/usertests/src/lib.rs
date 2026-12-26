@@ -122,6 +122,7 @@ pub mod processes {
         pub const TERMINAL_BACKGROUND: u64 = 11;
         pub const SHARE_OF_TERMINAL: u64 = 12;
         pub const SHARE_OF_LOG: u64 = 13;
+        pub const TERMINAL_WRITER: u64 = 14;
     }
 
     /// The keys that `TERMINAL_LINES` needs, in an order that its reads follow.
@@ -132,6 +133,15 @@ pub mod processes {
         second\x08\x08\x08\x08\x08\x08first\x1b\nabcdefg\nkept\n\nend\n";
     /// Ends `TERMINAL_CHILDREN`.
     pub const LAST_LINE: &str = "over";
+    /// What [`scenario::TERMINAL_WRITER`] writes, many times what the terminal keeps.
+    pub fn long_output() -> impl Iterator<Item = u8> {
+        const LENGTH: usize = 100_000;
+        const LINE: usize = 64;
+        (0..LENGTH).map(|index| match index % LINE {
+            0 => b'\n',
+            _ => b'!' + (index / 7 % 90) as u8,
+        })
+    }
 }
 
 /// Arguments of `spinner`, which computes without calls.

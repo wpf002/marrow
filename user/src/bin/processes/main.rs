@@ -70,6 +70,7 @@ mod program {
             scenario::TERMINAL_BACKGROUND => terminal::stay_in_background(),
             scenario::SHARE_OF_TERMINAL => share::beside("flood"),
             scenario::SHARE_OF_LOG => share::beside("log"),
+            scenario::TERMINAL_WRITER => terminal::write_much(),
             stranger if stranger & scenario::TERMINATE_STRANGER != 0 => {
                 terminate::end_stranger(stranger);
             }
