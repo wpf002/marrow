@@ -19,6 +19,7 @@ members = [
     "crates/terminal",
     "crates/usertests",
     "kernel",
+    "programs/accounts",
     "programs/init",
     "programs/shell",
     "programs/utilities",
