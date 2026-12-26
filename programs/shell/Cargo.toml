@@ -1,0 +1,24 @@
+[package]
+name = "shell"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+build = "../../user/build.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+abi = { path = "../../crates/abi" }
+user = { path = "../../user" }
+utilities = { path = "../utilities" }
+
+[build-dependencies]
+abi = { path = "../../crates/abi" }
+
+[dev-dependencies]
+random = { path = "../../crates/random" }
+
+[[bin]]
+name = "sh"
+path = "src/main.rs"

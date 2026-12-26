@@ -119,7 +119,7 @@ pub const ALL: &[TestCase] = &[
 
 const fn persistence_case(name: &'static str) -> TestCase {
     TestCase {
-        earlier_boots: &[EarlierBoot { guest_test: "storage-write", end: BootEnd::Passed }],
+        earlier_boots: &[EarlierBoot::Test { guest_test: "storage-write", end: BootEnd::Passed }],
         ..check_case(name, "storage-check", CHECK_PASSED, DEFAULT_MEMORY)
     }
 }
@@ -127,7 +127,10 @@ const fn persistence_case(name: &'static str) -> TestCase {
 /// The guest leaves no memory below 4 GiB to the drivers.
 const fn high_buffers_case(name: &'static str) -> TestCase {
     TestCase {
-        earlier_boots: &[EarlierBoot { guest_test: "storage-write-high", end: BootEnd::Passed }],
+        earlier_boots: &[EarlierBoot::Test {
+            guest_test: "storage-write-high",
+            end: BootEnd::Passed,
+        }],
         ..check_case(name, "storage-check-high", CHECK_HIGH_PASSED, LARGE_MEMORY)
     }
 }

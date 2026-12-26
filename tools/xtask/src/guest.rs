@@ -1,10 +1,14 @@
 //! A running machine and what its serial log says about the guest's progress.
 
-use std::fs;
+pub mod session;
+
+use std::io::{self, Read};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::ChildStdin;
-use std::thread;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
+use std::{env, fs, process, thread};
 
 use crate::qemu::Machine;
 use crate::{qmp, serial};
@@ -27,17 +31,62 @@ pub enum Progress {
     Failed(String),
 }
 
-/// QEMU has ended once this is dropped.
+/// The path of a socket, which is removed when this is dropped. It isn't among the files of the case,
+/// because the operating system allows only about 100 characters.
+pub struct SocketPath(PathBuf);
+
+impl SocketPath {
+    pub fn new() -> Self {
+        static COUNT: AtomicUsize = AtomicUsize::new(0);
+        let number = COUNT.fetch_add(1, Ordering::Relaxed);
+        Self(env::temp_dir().join(format!("marrow-{}-{number}.sock", process::id())))
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for SocketPath {
+    fn drop(&mut self) {
+        if let Err(error) = fs::remove_file(&self.0)
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            eprintln!("cannot remove {}: {error}", self.0.display());
+        }
+    }
+}
+
+/// QEMU has ended once this is dropped. The fields are dropped in the order written here.
 pub struct Guest {
     machine: Machine,
+    serial_socket: SocketPath,
     serial_log: PathBuf,
     /// For each wait.
     time_limit: Duration,
 }
 
 impl Guest {
-    pub fn new(machine: Machine, serial_log: &Path, time_limit: Duration) -> Self {
-        Self { machine, serial_log: serial_log.to_owned(), time_limit }
+    pub fn new(
+        machine: Machine,
+        serial_log: &Path,
+        serial_socket: SocketPath,
+        time_limit: Duration,
+    ) -> Self {
+        Self { machine, serial_socket, serial_log: serial_log.to_owned(), time_limit }
+    }
+
+    /// Connects to the serial port. What is written to the stream arrives there as typed.
+    pub fn connect_serial(&self) -> Result<UnixStream, String> {
+        let describe = |error: io::Error| format!("cannot connect to the serial port: {error}");
+        let input = UnixStream::connect(self.serial_socket.path()).map_err(describe)?;
+        let mut output = input.try_clone().map_err(describe)?;
+        // The log has the output already. QEMU would stop the guest if nobody took this copy.
+        thread::spawn(move || {
+            let mut buffer = [0; 4096];
+            while output.read(&mut buffer).is_ok_and(|count| count > 0) {}
+        });
+        Ok(input)
     }
 
     pub fn qmp(&mut self) -> Result<&mut qmp::Client<ChildStdin>, String> {
@@ -70,6 +119,14 @@ impl Guest {
 
     /// Waits until `progress` calls the finished lines of the serial log done.
     pub fn wait(&mut self, progress: impl Fn(&[String]) -> Progress) -> Result<(), String> {
+        self.wait_for_output(|raw| progress(&serial::finished_lines(raw)))
+    }
+
+    /// Waits until `progress` calls the raw serial log done.
+    pub fn wait_for_output(
+        &mut self,
+        mut progress: impl FnMut(&[u8]) -> Progress,
+    ) -> Result<(), String> {
         let mut deadline = Instant::now() + self.time_limit;
         let mut is_reporting = false;
         loop {
@@ -77,7 +134,7 @@ impl Guest {
             let exit_status = self.machine.exit_status()?;
             let raw = fs::read(&self.serial_log)
                 .map_err(|error| format!("cannot read {}: {error}", self.serial_log.display()))?;
-            let progress = progress(&serial::finished_lines(&raw));
+            let progress = progress(&raw);
             if let Progress::Failed(failure) = progress {
                 thread::sleep(FAILURE_GRACE);
                 return Err(format!("the guest reported {failure:?}"));
@@ -116,7 +173,7 @@ mod tests {
 
     /// Waits on a stand-in process whose serial log already holds `log`.
     fn wait(name: &str, script: &str, log: &str) -> Result<(), String> {
-        let directory = std::env::temp_dir().join(format!("xtask-{}-{name}", std::process::id()));
+        let directory = env::temp_dir().join(format!("xtask-{}-{name}", process::id()));
         fs::create_dir_all(&directory).unwrap();
         let serial_log = directory.join("serial.log");
         fs::write(&serial_log, log).unwrap();
@@ -124,7 +181,8 @@ mod tests {
         command.args(["-c", script]);
         let errors = File::create(directory.join("qemu.log")).unwrap();
         let machine = Machine::start(command, errors).unwrap();
-        let mut guest = Guest::new(machine, &serial_log, Duration::from_millis(300));
+        let mut guest =
+            Guest::new(machine, &serial_log, SocketPath::new(), Duration::from_millis(300));
         let result = guest.wait_for_line("[info] boot complete");
         drop(guest);
         fs::remove_dir_all(&directory).unwrap();

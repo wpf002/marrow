@@ -1,6 +1,7 @@
 //! The cases for what all drivers build on, and for machines without devices.
 
-use super::{DEFAULT_MEMORY, boot_case, check_boot_without_root, check_case};
+use super::shell::{NO_ROOT_ERROR, boot_without_init};
+use super::{DEFAULT_MEMORY, check_case};
 use crate::harness::TestCase;
 use crate::rig::Devices;
 
@@ -27,13 +28,13 @@ pub const ALL: &[TestCase] = &[
         machine: "q35,i8042=off,sata=off,usb=off",
         image_interface: "virtio",
         warnings: &[NO_ROOT_WARNING],
-        ..boot_case("boot-without-devices", check_boot_without_root)
+        ..boot_without_init("boot-without-devices", NO_ROOT_ERROR)
     },
     // This machine has no PCI Express, so the kernel can't see any PCI device.
     TestCase {
         machine: "pc,i8042=off",
         warnings: &[NO_ROOT_WARNING],
         required_line: Some("[info] no PCI Express configuration space, so no PCI devices"),
-        ..boot_case("boot-without-pci-express", check_boot_without_root)
+        ..boot_without_init("boot-without-pci-express", NO_ROOT_ERROR)
     },
 ];

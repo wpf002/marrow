@@ -1,0 +1,8 @@
+/$ ls -l notes
+file       8  list
+file       6  renamed
+/$ cat notes/list notes/renamed
+one
+two
+three
+/$

@@ -1,7 +1,7 @@
 //! The cases for the root filesystem. The machine's own image is the disk under test. The host
 //! prepares it before the machine starts, and looks into it afterwards.
 
-mod root_disk;
+pub(super) mod root_disk;
 
 use std::fs;
 use std::path::Path;
@@ -9,30 +9,24 @@ use std::time::Duration;
 
 use usertests::files::{ANSWERS_WANTED, SILENCE_WANTED, rounds};
 
-use super::{
-    DEFAULT_MEMORY, boot_case, check_boot, check_boot_with_bad_program,
-    check_boot_with_damaged_program, check_boot_without_root, check_case,
-};
+use super::{DEFAULT_MEMORY, check_case};
 use crate::guest::Guest;
 use crate::harness::{BootEnd, DISK_FILE, EarlierBoot, SERIAL_FILE, TestCase, earlier_serial_file};
 use crate::rig::Rig;
 use crate::serial;
 use root_disk::{
-    Root, break_program, break_volume, check_failing_files, check_tree, erase_superblocks,
-    open_checked, read_partition, replace_program_start,
+    Root, break_volume, check_failing_files, check_tree, open_checked, read_partition,
 };
 
 /// Leaves the drive with the image to the NVMe disk below.
-const NVME_INTERFACE: &str = "none,id=image";
-const NVME_DEVICE: &[&str] = &["-device", "nvme,serial=MARROWROOT,drive=image,bootindex=0"];
+pub(super) const NVME_INTERFACE: &str = "none,id=image";
+pub(super) const NVME_DEVICE: &[&str] =
+    &["-device", "nvme,serial=MARROWROOT,drive=image,bootindex=0"];
 const NVME_DRIVE: &str = "image";
 /// How QEMU names the default drive of a machine.
 const AHCI_DRIVE: &str = "ide0-hd0";
 
-const JUMP_TO_ITSELF: [u8; 2] = [0xeb, 0xfe];
-const UNDEFINED_INSTRUCTION: [u8; 2] = [0x0f, 0x0b];
-
-const DAMAGE_WARNING: &str = "the root filesystem is damaged and can only be read: ";
+pub(super) const DAMAGE_WARNING: &str = "the root filesystem is damaged and can only be read: ";
 
 /// The regular commit is the first to flush after the reset, because it waits while the program does.
 const LOSS_WARNING: &str = "changes to files aren't safe yet: the disk failed: writes may have been \
@@ -107,50 +101,14 @@ pub const ALL: &[TestCase] = &[
         )
     },
     TestCase {
-        rig: Some(|directory| DamagedDisk::damaged_by(directory, break_volume)),
+        rig: Some(|directory| DamagedDisk::damaged_by(directory, break_volume, |_| Ok(()))),
         warnings: &[DAMAGE_WARNING],
         ..consistent_case("files-damage", "[info] test passed: files-damage")
-    },
-    TestCase {
-        rig: Some(|directory| RootDisk::on_nvme(directory, |_, _| Ok(()))),
-        image_interface: NVME_INTERFACE,
-        ..boot_case("boot-nvme", check_boot)
-    },
-    TestCase {
-        rig: Some(|directory| DamagedDisk::damaged_by(directory, break_volume)),
-        warnings: &[DAMAGE_WARNING],
-        ..boot_case("boot-damaged-root", check_boot)
-    },
-    TestCase {
-        rig: Some(|directory| DamagedDisk::damaged_by(directory, break_program)),
-        warnings: &["can't start /bin/hello: can't read the file: Corrupted"],
-        ..boot_case("boot-damaged-program", check_boot_with_damaged_program)
-    },
-    TestCase {
-        rig: Some(|directory| {
-            replace_program_start(&directory.join(DISK_FILE), &JUMP_TO_ITSELF)?;
-            RootDisk::on_ahci(directory, |_, _| Ok(()))
-        }),
-        warnings: &["/bin/hello still runs, the boot goes on without it"],
-        ..boot_case("boot-endless-program", check_boot_with_bad_program)
-    },
-    TestCase {
-        rig: Some(|directory| {
-            replace_program_start(&directory.join(DISK_FILE), &UNDEFINED_INSTRUCTION)?;
-            RootDisk::on_ahci(directory, |_, _| Ok(()))
-        }),
-        warnings: &["/bin/hello ended with Some(Killed { vector: 6 })"],
-        ..boot_case("boot-crashing-program", check_boot_with_bad_program)
-    },
-    TestCase {
-        rig: Some(|directory| DamagedDisk::damaged_by(directory, erase_superblocks)),
-        warnings: &["no root filesystem: can't mount sata0, partition 2: "],
-        ..boot_case("boot-without-root", check_boot_without_root)
     },
 ];
 
 const PERSISTENCE: TestCase = TestCase {
-    earlier_boots: &[EarlierBoot { guest_test: "files-write", end: BootEnd::Passed }],
+    earlier_boots: &[EarlierBoot::Test { guest_test: "files-write", end: BootEnd::Passed }],
     ..check_case("files-ahci", "files-check", "[info] test passed: files-check", DEFAULT_MEMORY)
 };
 
@@ -175,7 +133,7 @@ const POWER_LOSS: TestCase = TestCase {
 const fn power_loss(count: usize, delay_milliseconds: u64) -> EarlierBoot {
     let delay = Duration::from_millis(delay_milliseconds);
     let end = BootEnd::PowerLoss { text: rounds::SAFE_PREFIX, count, delay };
-    EarlierBoot { guest_test: "files-rounds", end }
+    EarlierBoot::Test { guest_test: "files-rounds", end }
 }
 
 /// A case that runs the guest test of the same name. The volume must be consistent at the end.
@@ -187,17 +145,17 @@ const fn consistent_case(name: &'static str, passed: &'static str) -> TestCase {
 }
 
 /// Gets the volume, which is consistent, and the directory of the case with its logs.
-type Verify = fn(&mut Root, &Path) -> Result<(), String>;
+pub(super) type Verify = fn(&mut Root, &Path) -> Result<(), String>;
 
-struct RootDisk {
-    directory: Box<Path>,
-    arguments: &'static [&'static str],
-    exercise: fn(&mut Guest) -> Result<(), String>,
-    verify: Verify,
+pub(super) struct RootDisk {
+    pub(super) directory: Box<Path>,
+    pub(super) arguments: &'static [&'static str],
+    pub(super) exercise: fn(&mut Guest) -> Result<(), String>,
+    pub(super) verify: Verify,
 }
 
 impl RootDisk {
-    fn new(directory: &Path, verify: Verify) -> Self {
+    pub(super) fn new(directory: &Path, verify: Verify) -> Self {
         Self { directory: directory.into(), arguments: &[], exercise: |_| Ok(()), verify }
     }
 
@@ -226,26 +184,32 @@ impl Rig for RootDisk {
 }
 
 /// The host has damaged the root partition, so the guest must leave it as it is.
-struct DamagedDisk {
+pub(super) struct DamagedDisk {
     image: Box<Path>,
     partition: Vec<u8>,
+    exercise: fn(&mut Guest) -> Result<(), String>,
 }
 
 impl DamagedDisk {
-    fn damaged_by(
+    pub(super) fn damaged_by(
         directory: &Path,
         damage: fn(&Path) -> Result<(), String>,
+        exercise: fn(&mut Guest) -> Result<(), String>,
     ) -> Result<Box<dyn Rig>, String> {
         let image = directory.join(DISK_FILE);
         damage(&image)?;
         let partition = read_partition(&image)?;
-        Ok(Box::new(Self { image: image.into(), partition }))
+        Ok(Box::new(Self { image: image.into(), partition, exercise }))
     }
 }
 
 impl Rig for DamagedDisk {
     fn arguments(&self) -> Result<Vec<String>, String> {
         Ok(Vec::new())
+    }
+
+    fn exercise(&mut self, guest: &mut Guest) -> Result<(), String> {
+        (self.exercise)(guest)
     }
 
     fn verify(&mut self) -> Result<(), String> {

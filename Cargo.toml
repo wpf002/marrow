@@ -15,6 +15,9 @@ members = [
     "crates/terminal",
     "crates/usertests",
     "kernel",
+    "programs/init",
+    "programs/shell",
+    "programs/utilities",
     "tools/xtask",
     "user",
 ]

@@ -6,6 +6,11 @@ LOADER := target/x86_64-unknown-uefi/release/boot.efi
 PROGRAMS := target/x86_64-unknown-none/release
 KERNEL := $(PROGRAMS)/kernel
 IMAGE  := build/marrow.img
+PROGRAM_PACKAGES := --package user --package init --package shell --package utilities
+# What goes into /bin of both images: every program that the manifests of these packages name.
+BIN_PROGRAMS := init $(shell sed -n '/^\[\[bin\]\]/{n;s/^name = "\(.*\)"/\1/p;}' \
+	programs/shell/Cargo.toml programs/utilities/Cargo.toml)
+BIN_ARGUMENTS := $(foreach program,$(BIN_PROGRAMS),--program "$(PROGRAMS)/$(program)")
 # What `make run` boots. It keeps what the system writes.
 RUN_DISK := build/run.img
 
@@ -28,21 +33,20 @@ build: programs ## Compile the loader, the user programs and the kernel in relea
 		cargo build --release --package kernel --target x86_64-unknown-none
 
 programs:
-	cargo build --release --package user --target x86_64-unknown-none
+	cargo build --release $(PROGRAM_PACKAGES) --target x86_64-unknown-none
 
 guest-test-programs:
-	cargo build --release --package user --target x86_64-unknown-none \
+	cargo build --release $(PROGRAM_PACKAGES) --target x86_64-unknown-none \
 		--features test-programs --target-dir "$(GUEST_TEST_TARGET)"
 
 iso: build ## Write the bootable disk image build/marrow.img
-	cargo xtask image --loader "$(LOADER)" --kernel "$(KERNEL)" \
-		--program "$(PROGRAMS)/hello" --out "$(IMAGE)"
+	cargo xtask image --loader "$(LOADER)" --kernel "$(KERNEL)" $(BIN_ARGUMENTS) --out "$(IMAGE)"
 
 guest-test-iso: build guest-test-programs ## Write the disk image that contains the guest tests
 	MARROW_PROGRAMS="$(CURDIR)/$(GUEST_TEST_PROGRAMS)" \
 		cargo build --release --package kernel --target x86_64-unknown-none \
 		--features guest-tests --target-dir "$(GUEST_TEST_TARGET)"
-	cargo xtask image --loader "$(LOADER)" --kernel "$(GUEST_TEST_KERNEL)" \
+	cargo xtask image --loader "$(LOADER)" --kernel "$(GUEST_TEST_KERNEL)" $(BIN_ARGUMENTS) \
 		--program "$(PROGRAMS)/hello" --out "$(GUEST_TEST_IMAGE)"
 
 # Finding the marker in the other kernel shows that the search works.
@@ -67,7 +71,7 @@ check: programs guest-test-programs ## Check formatting and lints for host and t
 	cargo fmt --all --check
 	cargo clippy --workspace --all-targets -- -D warnings
 	cargo clippy --package boot --target x86_64-unknown-uefi -- -D warnings
-	cargo clippy --package user --target x86_64-unknown-none -- -D warnings
+	cargo clippy $(PROGRAM_PACKAGES) --target x86_64-unknown-none -- -D warnings
 	cargo clippy --package user --target x86_64-unknown-none --features test-programs -- -D warnings
 	MARROW_PROGRAMS="$(CURDIR)/$(PROGRAMS)" \
 		cargo clippy --package kernel --target x86_64-unknown-none -- -D warnings

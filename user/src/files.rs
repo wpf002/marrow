@@ -1,4 +1,4 @@
-//! Files and directories. Paths are absolute.
+//! Files and directories as the kernel offers them. Paths are absolute.
 
 use crate::system::call;
 use abi::{Call, Error, FileKind, OpenFlags, Origin, RawDirectoryEntry, RawFileStatus};
@@ -40,6 +40,11 @@ impl File {
         // SAFETY: the kernel only reads the path.
         let descriptor = unsafe { call(Call::Open, arguments) }?;
         Ok(Self { descriptor })
+    }
+
+    /// Takes over an open descriptor.
+    pub(crate) fn from_descriptor(descriptor: u32) -> Self {
+        Self { descriptor: descriptor.into() }
     }
 
     /// Opens an existing file for reading.

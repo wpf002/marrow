@@ -26,9 +26,9 @@ const KEYS_UNDER_LOAD_PASSED: &str = "[info] test passed: keys-under-load";
 const BURST: usize = 5;
 
 /// QEMU's name, the kernel's name, and what the key types without and with shift.
-type Key = (&'static str, &'static str, Option<(char, char)>);
+pub(super) type Key = (&'static str, &'static str, Option<(char, char)>);
 
-const KEYS: &[Key] = &[
+pub(super) const KEYS: &[Key] = &[
     ("a", "A", Some(('a', 'A'))),
     ("e", "E", Some(('e', 'E'))),
     ("h", "H", Some(('h', 'H'))),
