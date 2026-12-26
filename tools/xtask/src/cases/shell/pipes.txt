@@ -14,4 +14,16 @@ y
 /$ yes b | head -n 3000 > many; echo a >> many; sort many | head -n 2
 a
 b
+/$ yes | sort; echo $?
+sort: standard input: out of memory
+1
+/$ sort long; tail -n 1 long; grep a long; echo $?
+sort: long: out of memory
+tail: long: out of memory
+grep: long: out of memory
+2
+/$ cat long | wc; sh long; echo $?
+0 1 5000000
+sh: long: line 1: can't read: out of memory
+1
 /$

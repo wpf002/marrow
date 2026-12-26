@@ -188,6 +188,10 @@ pub fn sort(context: &mut Context, options: &Options) -> Result<(), OutputFailed
             lines.end_line(start)?;
         }
     })?;
+    // Part of the lines in order would look like all of them.
+    if context.has_failed() {
+        return Ok(());
+    }
     lines.sort(Order {
         is_numeric: options.has('n'),
         is_reversed: options.has('r'),

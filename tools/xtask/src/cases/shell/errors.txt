@@ -10,6 +10,10 @@ sh: /bin: is a directory
 /$ echo text > file; ./file; echo $?
 sh: ./file: not a program
 126
+/$ ./crash; echo $?
+[info] process <id> (crash) killed: exception 6 (invalid opcode), error code 0x0, rip 0x0000000000400000
+sh: ./crash: crashed: invalid instruction
+134
 /$ ''; echo $?; .. ; echo $?
 sh: : command not found
 127
@@ -45,6 +49,9 @@ all
 cat: missing: not found
 text
 cat: missing: not found
+1
+/$ sort file missing; echo $?
+sort: missing: not found
 1
 /$ cat file/x /bin ''
 cat: file/x: not a directory
@@ -154,12 +161,17 @@ sh: standard input: line 1: syntax error: the quotes aren't closed
 2
 sh: /bin/ls: line 1: the line isn't UTF-8 text
 2
-/$ sh -c 'A=aaaaaaaaaaaaaaaa; A=$A$A$A$A$A$A$A$A; A=$A$A$A$A$A$A$A$A; A=$A$A$A$A$A$A$A$A; echo x > a; echo $A >> a; A=$A$A$A$A$A; echo $?; wc a'
+/$ A=aaaaaaaaaaaaaaaa; A=$A$A$A$A$A$A$A$A; A=$A$A$A$A$A$A$A$A
+/$ A=$A$A$A$A$A$A$A$A; echo $A > a; wc a
+1 1 8193 a
+/$ A=$A$A$A$A$A; echo $?
 sh: the words or variables take too much room
 1
-2 2 8195 a
-/$ sh -c 'A=aaaaaaaaaaaaaaaa; A=$A$A$A$A$A$A$A$A; A=$A$A$A$A$A$A$A$A; A=$A$A$A$A$A$A$A$A; echo $A $A $A $A | wc'
+/$ echo $A $A $A $A; echo $?
 sh: the words or variables take too much room
-/$ rm file script a; ls
+1
+/$ echo $A $A $A | wc
+1 3 24579
+/$ rm file script a crash; ls
 bin
 /$
