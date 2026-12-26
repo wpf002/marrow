@@ -18,11 +18,13 @@ mod outbox;
 mod random;
 mod rate;
 mod stack;
+mod tcp;
 mod udp;
 mod wire;
 
 pub use changes::Changes;
-pub use stack::{DatagramId, Stack};
+pub use stack::{ConnectionId, DatagramId, ListenerId, Stack};
+pub use tcp::Step;
 
 /// A frame with a full packet of IPv4, without its checksum.
 pub const LARGEST_FRAME: usize = ethernet::HEADER_BYTES + ipv4::LARGEST_PACKET;

@@ -2,18 +2,19 @@
 
 use core::time::Duration;
 
-use abi::{Address, Error, SocketAddress};
+use abi::{Address, Error, SocketAddress, limits};
 
 use crate::arp::{self, Lookup};
 use crate::ethernet::{self, HardwareAddress, Protocol};
 use crate::outbox::{Hop, Owner};
+use crate::tcp::Reset;
 use crate::{LARGEST_FRAME, ipv4, udp};
 
 use super::Stack;
 use super::receive::Origin;
 
 /// Where the next frame may come from. They take turns, so that none can keep the others waiting.
-const SOURCES: usize = 2;
+const SOURCES: usize = 3;
 /// Packets that wait for the same hardware address.
 const WAITING_PACKETS: usize = 3;
 
@@ -28,14 +29,19 @@ impl Stack {
     /// Runs what is due and writes the next frame for the card. `None` if there is nothing to send.
     pub fn next_frame(&mut self, now: Duration, frame: &mut [u8; LARGEST_FRAME]) -> Option<usize> {
         self.run_timers(now);
-        let hardware = self.hardware.filter(|_| self.is_link_up)?;
         let (header, target) = frame.split_at_mut(ethernet::HEADER_BYTES);
+        let Some(hardware) = self.hardware.filter(|_| self.is_link_up) else {
+            // Without a link the segments are lost, and the connections find out in their time.
+            self.next_segment(now, target);
+            return None;
+        };
         let first = self.turn;
         let payload = (first..first + SOURCES)
             .find_map(|source| {
                 let payload = match source % SOURCES {
                     0 => self.next_arp_packet(hardware, now, target),
-                    _ => self.next_waiting_packet(now, target),
+                    1 => self.next_waiting_packet(now, target),
+                    _ => self.next_segment(now, target),
                 };
                 self.turn = (source + 1) % SOURCES;
                 payload
@@ -80,6 +86,53 @@ impl Stack {
         None
     }
 
+    /// Connections send in turn.
+    fn next_segment(&mut self, now: Duration, target: &mut [u8]) -> Option<Payload> {
+        let first = self.connection_turn;
+        for index in (first..first + limits::CONNECTIONS).map(|index| index % limits::CONNECTIONS) {
+            let Some((local, peer)) = self.tcp.sender(index) else { continue };
+            let destination = match self.route(peer.address) {
+                Ok(Hop::Loopback) => continue,
+                Ok(hop) => self.find_hardware(hop, now),
+                Err(_) => {
+                    self.tcp.lose(index, now, target);
+                    continue;
+                }
+            };
+            match destination {
+                Lookup::Found(destination) => {
+                    self.connection_turn = index + 1;
+                    let length = self.write_segment(index, (local, peer), now, target)?;
+                    return Some(Payload { destination, protocol: Protocol::Ipv4, length });
+                }
+                Lookup::Failed => self.tcp.miss(index, now, target, &mut self.changes),
+                Lookup::Waiting | Lookup::Unknown => {}
+            }
+        }
+        None
+    }
+
+    /// Writes the packet with the next segment of a connection.
+    fn write_segment(
+        &mut self,
+        index: usize,
+        (local, peer): (SocketAddress, SocketAddress),
+        now: Duration,
+        target: &mut [u8],
+    ) -> Option<usize> {
+        let (header, payload) = target.split_first_chunk_mut::<{ ipv4::HEADER_BYTES }>()?;
+        let length = self.tcp.send(index, now, payload)?;
+        self.identification = self.identification.wrapping_add(1);
+        let fields = ipv4::Header {
+            source: local.address,
+            destination: peer.address,
+            protocol: ipv4::TCP,
+            identification: self.identification,
+        };
+        *header = ipv4::header(fields, length);
+        Some(ipv4::HEADER_BYTES + length)
+    }
+
     /// `Unknown` for the loopback, which has no hardware.
     fn find_hardware(&mut self, hop: Hop, now: Duration) -> Lookup {
         match hop {
@@ -108,7 +161,15 @@ impl Stack {
     pub fn deliver_loopback(&mut self, now: Duration) -> bool {
         self.run_timers(now);
         let mut packet = core::mem::take(&mut self.loopback_packet);
-        let length = self.next_loopback_packet(&mut packet);
+        // Connections and other senders take turns.
+        self.is_loopback_turn = !self.is_loopback_turn;
+        let length = if self.is_loopback_turn {
+            self.next_loopback_segment(now, &mut packet)
+                .or_else(|| self.next_loopback_packet(&mut packet))
+        } else {
+            self.next_loopback_packet(&mut packet)
+                .or_else(|| self.next_loopback_segment(now, &mut packet))
+        };
         if let Some(bytes) = length.and_then(|length| packet.get(..length)) {
             self.receive_packet(bytes, Origin::Loopback, now);
         }
@@ -124,8 +185,33 @@ impl Stack {
         Some(length)
     }
 
+    fn next_loopback_segment(&mut self, now: Duration, target: &mut [u8]) -> Option<usize> {
+        let first = self.loopback_connection_turn;
+        let mut indexes =
+            (first..first + limits::CONNECTIONS).map(|index| index % limits::CONNECTIONS);
+        let (index, addresses) = indexes.find_map(|index| {
+            let addresses = self.tcp.sender(index)?;
+            self.is_own(addresses.1.address).then_some((index, addresses))
+        })?;
+        self.loopback_connection_turn = index + 1;
+        self.write_segment(index, addresses, now, target)
+    }
+
     fn run_timers(&mut self, now: Duration) {
         self.arp.run_timers(now);
+        self.change_connections(|connection| connection.run_timers(now));
+    }
+
+    /// A reset that has no room is lost, like one on the way.
+    pub(super) fn send_reset(&mut self, reset: Reset) {
+        let Ok(hop) = self.route(reset.peer.address) else { return };
+        let bytes = reset.to_bytes();
+        let addresses = (reset.local.address, reset.peer.address, ipv4::TCP);
+        let queued = self.queue_packet(Owner::Control, hop, addresses, bytes.len(), |payload| {
+            payload.copy_from_slice(&bytes);
+            Ok(())
+        });
+        self.dropped += u64::from(queued != Ok(true));
     }
 
     /// When `next_frame` or `deliver_loopback` has work next. Not after `now` if it has some
@@ -133,7 +219,11 @@ impl Stack {
     pub fn next_deadline(&self, now: Duration) -> Option<Duration> {
         let has_packet = self.outbox.entries().iter().any(|entry| self.can_go(entry.hop, now));
         let arp = self.arp.next_deadline(now).filter(|_| self.has_link());
-        [has_packet.then_some(now), arp].into_iter().flatten().min()
+        let has_segment = (0..limits::CONNECTIONS)
+            .filter_map(|index| self.tcp.sender(index))
+            .any(|(_, peer)| self.route(peer.address).map_or(true, |hop| self.can_go(hop, now)));
+        let is_ready = has_packet || has_segment;
+        [is_ready.then_some(now), arp, self.tcp.next_deadline()].into_iter().flatten().min()
     }
 
     /// Whether a packet can be sent now, or is known not to arrive.

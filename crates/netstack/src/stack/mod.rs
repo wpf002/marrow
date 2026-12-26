@@ -1,5 +1,6 @@
 //! Puts the protocols together.
 
+mod connections;
 mod receive;
 mod send;
 mod sockets;
@@ -21,8 +22,10 @@ use crate::ipv4::{LARGEST_PACKET, Network};
 use crate::outbox::{Hop, Outbox, Owner};
 use crate::random::Generator;
 use crate::rate::RateLimit;
+use crate::tcp;
 use crate::wire::{LOOPBACK, UNSPECIFIED, is_host, is_loopback};
 
+pub use connections::{ConnectionId, ListenerId};
 pub use sockets::DatagramId;
 
 /// The addresses that the card works with.
@@ -44,14 +47,20 @@ pub struct Stack {
     arp: arp::Resolver,
     outbox: Outbox,
     sockets: Sockets,
+    tcp: tcp::Table,
     /// Of the next packet of IPv4.
     identification: u16,
     /// For errors of ICMP that the stack sends.
     errors: RateLimit,
     /// Which source of frames is asked first.
     turn: usize,
+    /// Which connection is asked first, for the card and for the loopback.
+    connection_turn: usize,
+    loopback_connection_turn: usize,
     /// Holds the packet of the loopback that is being handled.
     loopback_packet: Vec<u8>,
+    /// Whether a connection goes before the waiting packets of the loopback.
+    is_loopback_turn: bool,
     frames_sent: u64,
     frames_received: u64,
     dropped: u64,
@@ -72,9 +81,13 @@ impl Stack {
             arp: arp::Resolver::new(),
             outbox: Outbox::new(),
             sockets: Sockets::new(),
+            tcp: tcp::Table::new(),
             errors: RateLimit::default(),
             turn: 0,
+            connection_turn: 0,
+            loopback_connection_turn: 0,
             loopback_packet: vec![0; LARGEST_PACKET],
+            is_loopback_turn: false,
             frames_sent: 0,
             frames_received: 0,
             dropped: 0,
@@ -91,13 +104,19 @@ impl Stack {
         self.hardware = Some(hardware_address);
     }
 
-    pub fn set_link(&mut self, is_up: bool, _now: Duration) {
+    pub fn set_link(&mut self, is_up: bool, now: Duration) {
         if self.is_link_up == is_up {
             return;
         }
         self.is_link_up = is_up;
         self.arp.clear();
         self.discard_outgoing();
+        if is_up {
+            self.change_connections(|connection| {
+                connection.hurry(now);
+                None
+            });
+        }
     }
 
     /// Changes how the card gets its address. If the address changes, the connections and sockets
@@ -139,6 +158,7 @@ impl Stack {
                     self.changes.datagrams.insert(index);
                 }
             }
+            self.tcp.cut_off(address, &mut self.changes);
         }
     }
 
@@ -164,8 +184,10 @@ impl Stack {
             frames_sent: self.frames_sent,
             frames_received: self.frames_received,
             dropped: self.dropped,
+            connections: self.tcp.connection_count() as u32,
+            listeners: self.tcp.listener_count() as u32,
+            half_open: self.tcp.half_open_count() as u32,
             datagram_sockets: self.sockets.iter().count() as u32,
-            ..RawNetworkStatus::default()
         }
     }
 

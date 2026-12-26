@@ -17,12 +17,22 @@ impl Indexes {
 /// What has changed since the last look. Each number is the index of an id.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Changes {
+    pub(crate) connections: Indexes,
+    pub(crate) listeners: Indexes,
     pub(crate) datagrams: Indexes,
 }
 
 impl Changes {
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
+    }
+
+    pub fn connections(&self) -> impl Iterator<Item = usize> + use<> {
+        self.connections.iter()
+    }
+
+    pub fn listeners(&self) -> impl Iterator<Item = usize> + use<> {
+        self.listeners.iter()
     }
 
     pub fn datagrams(&self) -> impl Iterator<Item = usize> + use<> {

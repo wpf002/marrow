@@ -1,5 +1,7 @@
 //! Random numbers from ChaCha20 (RFC 8439).
 
+use abi::SocketAddress;
+
 const CONSTANTS: [u32; 4] = [0x6170_7865, 0x3320_646e, 0x7962_2d32, 0x6b20_6574];
 const KEY_BYTES: usize = 32;
 const DOUBLE_ROUNDS: usize = 10;
@@ -79,6 +81,23 @@ impl Generator {
     pub fn next_u16(&mut self) -> u16 {
         self.next_u32() as u16
     }
+
+    pub fn next_function(&mut self) -> KeyedFunction {
+        KeyedFunction { key: self.next_words() }
+    }
+}
+
+/// Gives each pair of addresses a number of its own that nobody can guess who doesn't know the key.
+pub(crate) struct KeyedFunction {
+    key: Key,
+}
+
+impl KeyedFunction {
+    pub fn number(&self, local: SocketAddress, peer: SocketAddress) -> u32 {
+        let ports = u32::from(local.port) << 16 | u32::from(peer.port);
+        let nonce = [u32::from_be_bytes(local.address), u32::from_be_bytes(peer.address), ports];
+        block(&self.key, 0, nonce)[0]
+    }
 }
 
 #[cfg(test)]
@@ -132,5 +151,18 @@ mod tests {
             assert!(all[index + 1..].iter().all(|second| first != second));
         }
         assert_eq!(numbers(1, &long), numbers(1, &long));
+    }
+
+    #[test]
+    fn a_keyed_function_tells_all_parts_of_the_addresses_apart() {
+        let function = Generator::new([7; 32]).next_function();
+        let local = SocketAddress::new([10, 0, 0, 1], 80);
+        let peer = SocketAddress::new([10, 0, 0, 2], 5000);
+        let number = function.number(local, peer);
+        assert_eq!(number, function.number(local, peer));
+        assert_ne!(number, function.number(peer, local));
+        assert_ne!(number, function.number(SocketAddress { port: 81, ..local }, peer));
+        assert_ne!(number, function.number(local, SocketAddress { port: 5001, ..peer }));
+        assert_ne!(number, Generator::new([8; 32]).next_function().number(local, peer));
     }
 }

@@ -9,6 +9,7 @@ pub(crate) const HEADER_BYTES: usize = 20;
 pub(crate) const LARGEST_PACKET: usize = 1500;
 
 pub(crate) const ICMP: u8 = 1;
+pub(crate) const TCP: u8 = 6;
 pub(crate) const UDP: u8 = 17;
 
 const VERSION: u8 = 4;

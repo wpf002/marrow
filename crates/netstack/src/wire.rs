@@ -10,6 +10,10 @@ pub(crate) fn read_u16(bytes: &[u8], at: usize) -> Option<u16> {
     read(bytes, at).map(u16::from_be_bytes)
 }
 
+pub(crate) fn read_u32(bytes: &[u8], at: usize) -> Option<u32> {
+    read(bytes, at).map(u32::from_be_bytes)
+}
+
 pub(crate) const UNSPECIFIED: Address = [0; 4];
 pub(crate) const BROADCAST: Address = [255; 4];
 pub(crate) const LOOPBACK: Address = [127, 0, 0, 1];

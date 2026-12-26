@@ -9,8 +9,9 @@ use crate::ethernet::{self, Protocol};
 use crate::icmp::{self, Direction, Failure, Message};
 use crate::ipv4::{self, Packet};
 use crate::outbox::Owner;
+use crate::tcp::{self, Sequence};
 use crate::udp;
-use crate::wire::{is_host, read_u16};
+use crate::wire::{is_host, read_u16, read_u32};
 
 use super::Stack;
 
@@ -101,8 +102,21 @@ impl Stack {
         match packet.protocol {
             ipv4::ICMP => self.receive_icmp(packet, is_broadcast),
             ipv4::UDP => self.receive_udp(packet, bytes, is_broadcast, now),
+            ipv4::TCP if !is_broadcast => self.receive_segment(packet, now),
             _ => Ok(()),
         }
+    }
+
+    fn receive_segment(&mut self, packet: &Packet<'_>, now: Duration) -> Handled {
+        let segment = tcp::parse(packet.payload, packet.source, packet.destination)
+            .ok_or(Refusal::Dropped)?;
+        let local = SocketAddress::new(packet.destination, segment.header.destination_port);
+        let peer = SocketAddress::new(packet.source, segment.header.source_port);
+        let (generator, changes) = (&mut self.generator, &mut self.changes);
+        if let Some(reset) = self.tcp.receive(&segment, (local, peer), now, generator, changes) {
+            self.send_reset(reset);
+        }
+        Ok(())
     }
 
     fn receive_icmp(&mut self, packet: &Packet<'_>, is_broadcast: bool) -> Handled {
@@ -151,8 +165,9 @@ impl Stack {
             Failure::Unreachable => Error::Unreachable,
         };
         let (kind, places) = match quoted.protocol {
-            ipv4::UDP => (DatagramKind::Udp, [0, 2]),
-            ipv4::ICMP => (DatagramKind::Echo, [4, 6]),
+            ipv4::UDP => (Some(DatagramKind::Udp), [0, 2]),
+            ipv4::ICMP => (Some(DatagramKind::Echo), [4, 6]),
+            ipv4::TCP => (None, [0, 2]),
             _ => return,
         };
         let [Some(local), Some(peer)] = places.map(|place| read_u16(quoted.payload, place)) else {
@@ -160,6 +175,13 @@ impl Stack {
         };
         let local = SocketAddress::new(quoted.source, local);
         let peer = SocketAddress::new(quoted.destination, peer);
+        let Some(kind) = kind else {
+            if let Some(sequence) = read_u32(quoted.payload, 4) {
+                let addresses = (local, peer);
+                self.tcp.receive_failure(addresses, Sequence(sequence), error, &mut self.changes);
+            }
+            return;
+        };
         if let Some((index, socket)) = self.sockets.find(kind, local)
             && socket.has_sent_to(peer)
         {

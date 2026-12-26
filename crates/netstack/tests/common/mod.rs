@@ -77,17 +77,20 @@ impl Link {
 
     fn put(&mut self, sender: usize, frame: &[u8]) {
         self.sent.push((sender, self.now, frame.to_vec()));
-        let copies = 1 + usize::from(self.happens(self.faults.repeated));
+        // ARP has no checksum and gives up after three requests, so it gets through.
+        let is_arp = frame[12..14] == [8, 6];
+        let faults = if is_arp { Faults::default() } else { self.faults };
+        let copies = 1 + usize::from(self.happens(faults.repeated));
         for _ in 0..copies {
-            if self.happens(self.faults.lost) {
+            if self.happens(faults.lost) {
                 continue;
             }
             let mut frame = frame.to_vec();
-            if self.happens(self.faults.damaged) {
+            if self.happens(faults.damaged) {
                 let place = self.random.below(frame.len() as u64) as usize;
                 frame[place] ^= 1 << self.random.below(8);
             }
-            let delay = milliseconds(self.random.below(self.faults.delay + 1));
+            let delay = milliseconds(self.random.below(faults.delay + 1));
             let number = self.travelling.last_key_value().map_or(0, |(key, _)| key.1) + 1;
             let number = number + self.random.next_number() % 1000 * 1_000_000;
             self.travelling.insert((self.now + delay, number), (1 - sender, frame));
