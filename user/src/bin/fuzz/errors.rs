@@ -39,6 +39,40 @@ pub const fn is_possible(call: Call, error: Error) -> bool {
                 | Error::OutOfMemory
         ),
         Call::Wait => matches!(error, Error::BadAddress | Error::NoSuchChild),
+        Call::SpawnFile => {
+            is_possible_for_path(error)
+                || matches!(
+                    error,
+                    Error::IsDirectory
+                        | Error::BadExecutable
+                        | Error::LimitReached
+                        | Error::OutOfMemory
+                )
+        }
+        Call::Start => {
+            is_possible(Call::SpawnFile, error)
+                || matches!(
+                    error,
+                    Error::InvalidArgument
+                        | Error::BadDescriptor
+                        | Error::NotTerminal
+                        | Error::NotPermitted
+                )
+        }
+        Call::WaitAny => matches!(error, Error::BadAddress | Error::NoSuchChild),
+        Call::Terminate => matches!(error, Error::NoSuchProcess | Error::NotPermitted),
+        Call::Pipe => {
+            matches!(error, Error::BadAddress | Error::LimitReached | Error::OutOfMemory)
+        }
+        Call::ReadLine => matches!(error, Error::BadDescriptor | Error::NotTerminal),
+        Call::NextProcess => matches!(error, Error::BadAddress),
+        Call::Exit | Call::Yield | Call::Sleep | Call::ProcessId | Call::Clock => false,
+        _ => is_possible_for_file_call(call, error) || is_possible_for_network_call(call, error),
+    }
+}
+
+const fn is_possible_for_file_call(call: Call, error: Error) -> bool {
+    match call {
         Call::Open => {
             is_possible_for_path(error)
                 || matches!(
@@ -88,35 +122,7 @@ pub const fn is_possible(call: Call, error: Error) -> bool {
                 )
         }
         Call::Sync => matches!(error, Error::NoFilesystem),
-        Call::SpawnFile => {
-            is_possible_for_path(error)
-                || matches!(
-                    error,
-                    Error::IsDirectory
-                        | Error::BadExecutable
-                        | Error::LimitReached
-                        | Error::OutOfMemory
-                )
-        }
-        Call::Start => {
-            is_possible(Call::SpawnFile, error)
-                || matches!(
-                    error,
-                    Error::InvalidArgument
-                        | Error::BadDescriptor
-                        | Error::NotTerminal
-                        | Error::NotPermitted
-                )
-        }
-        Call::WaitAny => matches!(error, Error::BadAddress | Error::NoSuchChild),
-        Call::Terminate => matches!(error, Error::NoSuchProcess | Error::NotPermitted),
-        Call::Pipe => {
-            matches!(error, Error::BadAddress | Error::LimitReached | Error::OutOfMemory)
-        }
-        Call::ReadLine => matches!(error, Error::BadDescriptor | Error::NotTerminal),
-        Call::NextProcess => matches!(error, Error::BadAddress),
-        Call::Exit | Call::Yield | Call::Sleep | Call::ProcessId | Call::Clock => false,
-        _ => is_possible_for_network_call(call, error),
+        _ => false,
     }
 }
 
