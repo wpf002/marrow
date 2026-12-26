@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use crate::link::{Faults, Link, OWN, PEER, milliseconds, seconds};
-use abi::SocketAddress;
+use abi::{Error, SocketAddress};
 use netstack::{ConnectionId, ListenerId, Stack, Step};
 use random::Random;
 
@@ -192,6 +192,37 @@ fn bad_links_lose_no_byte_and_no_connection() {
         let mut ends = open(&mut link, 1, PEER, sizes);
         let pauses = (seed % 3 > 0).then(|| Random::new(u64::from(seed) + 1));
         transfer(&mut link, &mut ends, pauses);
+        close(&mut link, &ends);
+    }
+}
+
+#[test]
+fn a_connection_survives_a_link_that_is_gone_for_less_than_two_minutes() {
+    for gone in [10, 110, 130] {
+        let mut link = Link::new(3);
+        let mut ends = open(&mut link, 1, PEER, [200_000, 0]);
+        let now = link.now();
+        ends[0].write(&mut link.stacks[0], now, usize::MAX);
+        link.settle();
+        for stack in &mut link.stacks {
+            stack.set_link(false, now);
+        }
+        ends[0].read(&mut link.stacks[0], now, 1);
+        ends[1].read(&mut link.stacks[1], now, usize::MAX);
+        ends[0].write(&mut link.stacks[0], now, usize::MAX);
+        link.run(seconds(gone));
+        let now = link.now();
+        for stack in &mut link.stacks {
+            stack.set_link(true, now);
+        }
+        if gone > 120 {
+            let step = link.stacks[0].read(ends[0].id, 1, now, |_| Ok(()));
+            assert_eq!(step, Err(Error::TimedOut));
+            continue;
+        }
+        transfer(&mut link, &mut ends, None);
+        let time = link.now() - now;
+        assert!(time < seconds(10), "{time:?} after {gone} seconds");
         close(&mut link, &ends);
     }
 }

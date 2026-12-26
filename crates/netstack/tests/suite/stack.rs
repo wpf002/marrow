@@ -1,6 +1,7 @@
 //! Sockets, ARP and ICMP over a link between two stacks.
 
 use crate::link::{Link, OWN, PEER, milliseconds, seconds, static_configuration};
+use crate::packets::{arp_frame, checksum, ipv4_frame, repair, sent_frames, udp_frame};
 use abi::{DatagramKind, Error, RawNetworkConfiguration, SocketAddress};
 use netstack::{DatagramId, Stack};
 
@@ -224,4 +225,113 @@ fn configurations_are_checked_and_applied() {
     assert_eq!(stack.configure(&off, now), Ok(()));
     assert_eq!(send(stack, free, peer, b""), Err(Error::NoNetwork));
     assert_eq!(stack.next_deadline(now), None);
+}
+
+#[test]
+fn nothing_is_believed_that_nobody_asked_for() {
+    let mut link = Link::new(8);
+    let now = link.now();
+    let stack = &mut link.stacks[0];
+    let socket = open(stack, [0; 4], 7);
+    let peer = SocketAddress::new(PEER, 7);
+    // A reply without a request, an announcement, and a request teach the stack nothing.
+    stack.receive_frame(&arp_frame(2, PEER, OWN), now);
+    stack.receive_frame(&arp_frame(1, PEER, PEER), now);
+    stack.receive_frame(&arp_frame(1, PEER, OWN), now);
+    let mut frame = [0; netstack::LARGEST_FRAME];
+    assert_eq!(stack.next_frame(now, &mut frame), Some(42));
+    assert_eq!((frame[21], &frame[22..32]), (2, &[2, 0, 0, 0, 0, 1, 10, 0, 0, 1][..]));
+    assert_eq!(send(stack, socket, peer, b"x"), Ok(true));
+    assert_eq!(stack.next_frame(now, &mut frame), Some(42));
+    assert_eq!((frame[21], &frame[..6]), (1, &[0xff; 6][..]));
+    stack.receive_frame(&arp_frame(2, NOBODY, OWN), now);
+    assert_eq!(stack.next_frame(now, &mut frame), None);
+    stack.receive_frame(&arp_frame(2, PEER, OWN), now);
+    assert_eq!(stack.next_frame(now, &mut frame), Some(43));
+
+    // Errors about a datagram that was sent, about one to another port, and from another socket.
+    let sent = frame[14..42].to_vec();
+    for (place, is_real) in [(23, false), (21, false), (19, false), (0, true)] {
+        let mut quoted = sent.clone();
+        quoted[place] ^= u8::from(!is_real);
+        let mut error = [&[3, 3, 0, 0, 0, 0, 0, 0], &quoted[..]].concat();
+        let sum = checksum(&[&error]);
+        error[2..4].copy_from_slice(&sum);
+        stack.receive_frame(&ipv4_frame(PEER, OWN, 1, &error), now);
+        assert_eq!(stack.can_receive(socket), is_real);
+    }
+}
+
+#[test]
+fn packets_that_must_not_be_answered_are_not() {
+    let mut link = Link::new(9);
+    let now = link.now();
+    let stack = &mut link.stacks[0];
+    let mut echo = [8, 0, 0, 0, 0, 1, 0, 1];
+    let sum = checksum(&[&echo]);
+    echo[2..4].copy_from_slice(&sum);
+    let mut answers = |frame: &[u8]| {
+        stack.receive_frame(frame, now);
+        // An answer first asks for the address of the peer.
+        let is_answered = stack.next_deadline(now) == Some(now);
+        assert!(!is_answered || sent_frames(stack, now).len() == 1);
+        stack.set_link(false, now);
+        stack.set_link(true, now);
+        is_answered
+    };
+    assert!(answers(&ipv4_frame(PEER, OWN, 1, &echo)));
+    let mut fragment = ipv4_frame(PEER, OWN, 1, &echo);
+    fragment[20] = 0x20;
+    repair(&mut fragment);
+    let from_group = ipv4_frame([224, 0, 0, 1], OWN, 1, &echo);
+    let quiet = [
+        fragment,
+        from_group,
+        ipv4_frame(OWN, OWN, 1, &echo),
+        ipv4_frame([127, 0, 0, 1], OWN, 1, &echo),
+        ipv4_frame(PEER, [127, 0, 0, 1], 1, &echo),
+        ipv4_frame([10, 0, 0, 255], OWN, 1, &echo),
+        ipv4_frame(PEER, [10, 0, 0, 255], 1, &echo),
+        ipv4_frame(PEER, [255; 4], 1, &echo),
+        ipv4_frame(PEER, NOBODY, 1, &echo),
+        udp_frame((PEER, 5), ([255; 4], 5), b"x"),
+    ];
+    for (index, frame) in quiet.iter().enumerate() {
+        assert!(!answers(frame), "frame {index}");
+    }
+    let count = (0..60).filter(|_| answers(&udp_frame((PEER, 5), (OWN, 5), b"x"))).count();
+    assert_eq!(count, 50);
+    assert_eq!(link.stacks[0].status(now).dropped, 5);
+}
+
+#[test]
+fn listeners_share_a_port_only_with_different_addresses() {
+    let mut link = Link::new(10);
+    let now = link.now();
+    let stack = &mut link.stacks[0];
+    let listen =
+        |stack: &mut Stack, address, port| stack.listen(SocketAddress::new(address, port), 1);
+    let own = listen(stack, OWN, 80).unwrap();
+    let local = listen(stack, [127, 0, 0, 1], 80).unwrap();
+    assert_eq!(listen(stack, [0; 4], 80), Err(Error::AddressInUse));
+    assert_eq!(listen(stack, PEER, 81), Err(Error::AddressInUse));
+    stack.connect(SocketAddress::new(OWN, 80), now).unwrap();
+    link.run(milliseconds(1));
+    let stack = &mut link.stacks[0];
+    assert!(!stack.can_accept(local) && stack.can_accept(own));
+    assert_eq!(stack.take_changes().listeners().collect::<Vec<_>>(), [own.index()]);
+    for port in 2..abi::limits::LISTENERS {
+        assert!(listen(stack, [0; 4], 100 + port as u16).is_ok());
+    }
+    assert_eq!(listen(stack, [0; 4], 99), Err(Error::LimitReached));
+    for (peer, error) in [
+        (SocketAddress::new([0; 4], 1), Error::InvalidArgument),
+        (SocketAddress::new(PEER, 0), Error::InvalidArgument),
+        (SocketAddress::new([10, 0, 0, 255], 1), Error::Unreachable),
+        (SocketAddress::new([8; 4], 1), Error::Unreachable),
+    ] {
+        assert_eq!(stack.connect(peer, now), Err(error));
+    }
+    stack.set_link(false, now);
+    assert_eq!(stack.connect(SocketAddress::new(PEER, 1), now), Err(Error::NoNetwork));
 }
