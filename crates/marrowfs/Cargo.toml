@@ -10,3 +10,6 @@ workspace = true
 
 [dependencies]
 crc32 = { path = "../crc32" }
+
+[dev-dependencies]
+usertests = { path = "../usertests" }

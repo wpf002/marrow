@@ -4,6 +4,7 @@ mod basics;
 mod crash;
 mod disk;
 mod failures;
+mod first_version;
 mod hostile;
 mod image;
 mod model;

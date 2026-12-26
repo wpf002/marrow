@@ -96,6 +96,7 @@ const TESTS: &[GuestTest] = &[
     GuestTest { name: "files-check", body: Body::Check(files::check) },
     GuestTest { name: "files-rounds", body: Body::Check(files::write_rounds) },
     GuestTest { name: "files-rounds-check", body: Body::Check(files::check_rounds) },
+    GuestTest { name: "files-first-version", body: Body::Check(files::first_version) },
     GuestTest { name: "files-calls", body: Body::Check(files::calls) },
     GuestTest { name: "files-full", body: Body::Check(files::fill) },
     GuestTest { name: "files-errors", body: Body::Check(files::errors) },

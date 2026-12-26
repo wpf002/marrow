@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use marrowfs::{BLOCK_SIZE, Error, Kind, Options, Volume};
 
 use crate::disk::{Disk, Event, Fault, SECTOR_SIZE, Write};
+use crate::first_version;
 use crate::image::number;
 use crate::model::{Model, Operation, Pair, compare, mount};
 use crate::random::Random;
@@ -220,6 +221,22 @@ fn small_files_and_directories_survive() {
         }
     }
     record(Disk::formatted(BLOCKS), Model::empty(), SMALL_CACHE, &operations).try_all();
+}
+
+/// Its first commit also changes the version.
+#[test]
+fn a_volume_of_the_first_version_survives() {
+    let operations = [
+        Operation::file("/new"),
+        Operation::write("/new", 0, data(1, 5000)),
+        Operation::Sync,
+        Operation::write("/many/39", 1, data(2, 9000)),
+        Operation::remove("/text"),
+        Operation::Sync,
+    ];
+    let recording = record(first_version::disk(), first_version::model(), SMALL_CACHE, &operations);
+    assert_eq!(recording.synced.len(), 2);
+    recording.try_all();
 }
 
 #[test]

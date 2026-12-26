@@ -10,10 +10,11 @@ use super::{BOOT_COMPLETE, TIME_LIMIT};
 use crate::desktop::Desktop;
 use crate::guest::Guest;
 use crate::guest::session::Session;
-use crate::harness::{Expectation, Startup, TestCase};
+use crate::harness::{DISK_FILE, Expectation, Startup, TestCase};
 use crate::qemu::{DEFAULT_CPU, DEFAULT_IMAGE_INTERFACE, DEFAULT_MACHINE};
 use crate::qmp::MouseButton;
 use crate::rig::{BuildRig, Rig};
+use crate::root_volume;
 
 const NAME: &str = "ada";
 /// Made up for these tests. The accounts exist only on the disposable disks of the cases.
@@ -89,6 +90,11 @@ const fn case(name: &'static str, rig: BuildRig) -> TestCase {
 pub const ALL: &[TestCase] = &[
     case("desktop-first-boot-ps2", |directory| person(directory, &[], first_boot)),
     case("desktop-first-boot-usb", |directory| person(directory, USB_INPUT, first_boot)),
+    case("desktop-old-disk", |directory| {
+        let image = directory.join(DISK_FILE);
+        root_volume::downgrade(&image)?;
+        person(directory, &[], use_old_disk)
+    }),
     case("desktop-mouse-replug", |directory| {
         person(directory, &["-device", "qemu-xhci", "-device", USB_MOUSE], replug_mouse)
     }),
@@ -160,6 +166,18 @@ fn check_password_is_nowhere_on_serial(desktop: &mut Desktop) -> Result<(), Stri
         Some(line) => Err(format!("the password is on serial: {line:?}")),
         None => Ok(()),
     }
+}
+
+/// The files on a disk from before there were users belong to the system.
+fn use_old_disk(desktop: &mut Desktop) -> Result<(), String> {
+    create_first_user(desktop)?;
+    open(desktop, "Terminal")?;
+    desktop.wait_for("/home/ada$")?;
+    desktop.enter("cat /text")?;
+    desktop.wait_for("written before files had owners")?;
+    desktop.enter("rm /text")?;
+    desktop.wait_for("not permitted")?;
+    Ok(())
 }
 
 fn first_boot(desktop: &mut Desktop) -> Result<(), String> {

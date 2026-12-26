@@ -2,6 +2,7 @@
 #![cfg_attr(not(test), no_std)]
 
 pub mod files;
+pub mod first_version;
 mod violation;
 
 pub use violation::{Access, Fault, Kind, Violation};

@@ -13,9 +13,11 @@ use super::{DEFAULT_MEMORY, check_case};
 use crate::guest::Guest;
 use crate::harness::{BootEnd, DISK_FILE, EarlierBoot, SERIAL_FILE, TestCase, earlier_serial_file};
 use crate::rig::Rig;
+use crate::root_volume::replace_by_first_version;
 use crate::serial;
 use root_disk::{
-    Root, break_volume, check_failing_files, check_tree, open_checked, read_partition,
+    Root, break_volume, check_failing_files, check_first_version, check_tree, open_checked,
+    read_partition,
 };
 
 /// Leaves the drive with the image to the NVMe disk below.
@@ -52,6 +54,17 @@ pub const ALL: &[TestCase] = &[
         rig: Some(|directory| RootDisk::on_nvme(directory, |_, logs| check_rounds(logs))),
         image_interface: NVME_INTERFACE,
         ..POWER_LOSS
+    },
+    TestCase {
+        earlier_boots: &[EarlierBoot::Test {
+            guest_test: "files-first-version",
+            end: BootEnd::Passed,
+        }],
+        rig: Some(|directory| {
+            replace_by_first_version(&directory.join(DISK_FILE))?;
+            RootDisk::on_ahci(directory, |root, _| check_first_version(root))
+        }),
+        ..consistent_case("files-first-version", "[info] test passed: files-first-version")
     },
     consistent_case("files-calls", "[info] test passed: files-calls"),
     consistent_case("files-full", "[info] test passed: files-full"),

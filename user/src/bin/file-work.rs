@@ -3,7 +3,7 @@
 
 #[cfg(target_os = "none")]
 mod program {
-    use abi::{Error, FileKind, OpenFlags};
+    use abi::{Error, FileKind, Mode, OpenFlags, SYSTEM_USER};
     use user::files::{self, Directory, File, Position, remove, rename, status, sync};
     use user::random::Random;
     use user::testing::map_buffer;
@@ -14,6 +14,7 @@ mod program {
         INTACT_SEED, LARGE, NESTED, OVERWRITTEN, RENAMED, REPLACED, SILENCE_WANTED, SMALL, TREE,
         TestFile, WITH_HOLES, argument, fill_pattern,
     };
+    use usertests::first_version;
 
     user::entry_point!(main);
 
@@ -30,6 +31,7 @@ mod program {
             argument::SYNC => sync().expect("the disk works"),
             argument::SYNC_SILENT_DISK => sync_silent_disk(),
             argument::READ_DAMAGED => read_damaged(),
+            argument::FIRST_VERSION => use_first_version(),
             _ if argument & argument::WORK != 0 => work(low_bits),
             _ if argument & argument::FAILING_SYNC != 0 => fail_to_sync(low_bits),
             _ => panic!("unknown argument {argument:#x}"),
@@ -240,6 +242,44 @@ mod program {
             }
         }
         assert_eq!(status("/new"), Err(Error::NotFound));
+    }
+
+    fn expect_text(path: &str, expected: &[u8]) {
+        let mut text = [0; 64];
+        let file = File::open_to_read(path).expect("the file is there");
+        let count = file.read_all(&mut text).expect("the file can be read");
+        assert!(text[..count] == *expected, "{path} has another text");
+    }
+
+    /// Nothing on such a volume has an owner, so all belongs to the system until that is changed.
+    fn use_first_version() {
+        let (path, contents) = first_version::NEW;
+        let is_changed = status(path).is_ok();
+        let (text, text_contents) = first_version::TEXT;
+        let owner_of = |path: &str| status(path).map(|status| (status.owner, status.mode));
+        let default = (SYSTEM_USER, Mode::PROGRAM);
+        let given_away = (first_version::NEW_OWNER, Mode::PRIVATE_FILE);
+        assert_eq!(owner_of(text), Ok(if is_changed { given_away } else { default }));
+        expect_text(text, text_contents);
+        for number in 0..first_version::NUMBERED_FILES {
+            let path = Line::format(format_args!("{}/{number}", first_version::NUMBERED_DIRECTORY));
+            assert_eq!(owner_of(self::text(&path)), Ok(default));
+            expect_text(self::text(&path), Line::format(format_args!("{number}")).as_bytes());
+        }
+        let file = File::open_to_read(first_version::FILE_WITH_HOLE).expect("the file is there");
+        file.seek(Position::Start(first_version::HOLE_BYTES - 1)).expect("the file is that long");
+        let mut end = [0xff; 13];
+        assert_eq!(file.read_all(&mut end), Ok(end.len()));
+        assert!(end[0] == 0 && end[1..] == *first_version::AFTER_HOLE);
+
+        if is_changed {
+            expect_text(path, contents);
+            return;
+        }
+        File::create(path).and_then(|file| file.write_all(contents)).expect("there is room");
+        let (owner, mode) = given_away;
+        files::set_access(text, Some(owner), Some(mode)).expect("the system can");
+        sync().expect("the disk works");
     }
 
     fn read_damaged() {

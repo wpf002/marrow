@@ -11,6 +11,7 @@ use diskimage::gpt::{self, Guid, ReadSectors};
 use marrowfs::{
     Attributes, BlockDevice, Kind, Name, NodeId, Options, Volume, VolumeId, WRITE_BYTES,
 };
+use usertests::first_version;
 
 const SECTOR_SIZE: usize = diskimage::BLOCK_SIZE;
 const SECTORS_PER_BLOCK: u64 = (marrowfs::BLOCK_SIZE / SECTOR_SIZE) as u64;
@@ -113,6 +114,24 @@ fn open_partition(image: &Path, is_read_only: bool) -> Result<PartitionFile, Str
     })
 }
 
+/// Puts a volume in the first version of the format in the place of the root volume.
+pub fn replace_by_first_version(image: &Path) -> Result<(), String> {
+    let mut partition = open_partition(image, false)?;
+    let mut bytes = vec![0; first_version::VOLUME_BLOCKS * marrowfs::BLOCK_SIZE];
+    first_version::for_each_block(|block, contents| {
+        bytes[block * marrowfs::BLOCK_SIZE..][..contents.len()].copy_from_slice(contents);
+    });
+    partition.write(0, &bytes).map_err(|error| error.to_string())
+}
+
+/// Makes the image like a disk that an older system has used and that has just got the programs of
+/// this one.
+pub fn downgrade(image: &Path) -> Result<(), String> {
+    let programs = read_programs(&mut open_root(image, true)?)?;
+    replace_by_first_version(image)?;
+    replace_programs(open_root(image, false)?, &programs)
+}
+
 /// Mounts the root volume of a disk image. It can be damaged, which `damage` tells.
 pub fn open_root(image: &Path, is_read_only: bool) -> Result<RootVolume, String> {
     open_partition(image, is_read_only)
@@ -136,7 +155,10 @@ pub fn create(image: &Path, programs: &[(String, Vec<u8>)]) -> Result<(), String
 /// Replaces all files in `/bin` of `disk` by those of `image`. What isn't a file stays.
 pub fn update_programs(image: &Path, disk: &Path) -> Result<(), String> {
     let programs = read_programs(&mut open_root(image, true)?)?;
-    let mut volume = open_root(disk, false)?;
+    replace_programs(open_root(disk, false)?, &programs)
+}
+
+fn replace_programs(mut volume: RootVolume, programs: &[(String, Vec<u8>)]) -> Result<(), String> {
     if let Some(damage) = volume.damage() {
         return Err(damage.to_string());
     }
@@ -144,7 +166,7 @@ pub fn update_programs(image: &Path, disk: &Path) -> Result<(), String> {
     for file in files_in(&mut volume, bin)? {
         volume.remove(bin, name(&file)?).map_err(|error| format!("/bin/{file}: {error}"))?;
     }
-    add_programs(&mut volume, bin, &programs)?;
+    add_programs(&mut volume, bin, programs)?;
     finish(volume)
 }
 

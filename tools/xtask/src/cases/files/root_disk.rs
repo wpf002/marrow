@@ -11,6 +11,7 @@ use usertests::files::{
     DIRECTORIES, FAILING_SYNC_BYTES, INTACT_BYTES, INTACT_FILE, INTACT_SEED,
     NAME_IN_BROKEN_DIRECTORY, TREE, fill_pattern,
 };
+use usertests::first_version;
 
 use crate::image::{ROOT_BLOCKS, ROOT_FIRST_BLOCK};
 use crate::root_volume::{PartitionFile, open_root};
@@ -102,6 +103,19 @@ pub fn check_tree(root: &mut Root) -> Result<(), String> {
         check_file(root, &format!("{CROWDED}/{number}"), &expected)?;
     }
     Ok(())
+}
+
+/// Finds what the guest has changed on the volume of the first version.
+pub fn check_first_version(root: &mut Root) -> Result<(), String> {
+    for (path, contents) in [first_version::NEW, first_version::TEXT] {
+        check_file(root, path, contents)?;
+    }
+    let text = find(root, first_version::TEXT.0)?.ok_or("the text is gone")?;
+    if text.attributes.owner == first_version::NEW_OWNER {
+        Ok(())
+    } else {
+        Err(format!("the text has {:?}", text.attributes))
+    }
 }
 
 /// Checks what a program wrote before its sync gave each of these errors.

@@ -62,6 +62,11 @@ pub fn check() -> bool {
     on_root(|| run("file-work", argument::CHECK, SUCCESS))
 }
 
+/// The host has put a volume of the first version in the place of the root.
+pub fn first_version() -> bool {
+    on_root(|| run("file-work", argument::FIRST_VERSION, SUCCESS))
+}
+
 /// Goes on until the host cuts the power.
 pub fn write_rounds() -> bool {
     on_root(|| run("rounds", rounds::RUN, SUCCESS))

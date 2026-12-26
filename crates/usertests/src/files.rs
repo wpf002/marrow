@@ -17,6 +17,9 @@ pub mod argument {
     pub const SYNC_SILENT_DISK: u64 = 5;
     /// Reads what is damaged and what lies beside it.
     pub const READ_DAMAGED: u64 = 6;
+    /// Checks the volume of [`crate::first_version`]. The first time it changes that as well, and
+    /// later it finds the changes.
+    pub const FIRST_VERSION: u64 = 7;
     /// Works alone in a directory named after the low bits.
     pub const WORK: u64 = 1 << 32;
     /// Changes a file and syncs, which must fail with the error whose negated number is in the low
