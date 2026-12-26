@@ -11,6 +11,7 @@ mod storage;
 mod user;
 
 use std::ops::Range;
+use std::path::Path;
 use std::time::Duration;
 
 use bootinfo::layout;
@@ -249,6 +250,14 @@ const KERNEL_CASES: &[TestCase] = &[
     ),
     check_case("kernel-entry", "kernel-entry", "[info] test passed: kernel-entry", DEFAULT_MEMORY),
 ];
+
+/// A case that uses the shell. The session judges all that is on serial, so only the start of the boot is left to check.
+const fn session_case(
+    name: &'static str,
+    rig: fn(&Path) -> Result<Box<dyn Rig>, String>,
+) -> TestCase {
+    TestCase { rig: Some(rig), ..boot_case(name, |_| Ok(())) }
+}
 
 /// A case that boots the released image in the default machine until the shell shows its prompt.
 const fn boot_case(name: &'static str, check: fn(&Evidence) -> Result<(), String>) -> TestCase {

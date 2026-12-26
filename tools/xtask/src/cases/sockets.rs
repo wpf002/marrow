@@ -4,11 +4,9 @@ mod alone;
 mod user_network;
 mod virtual_network;
 
-use std::path::Path;
 use std::thread::ScopedJoinHandle;
 
-use super::{TestCase, boot_case};
-use crate::rig::Rig;
+use super::{TestCase, session_case};
 
 pub fn all() -> impl Iterator<Item = &'static TestCase> {
     user_network::ALL.iter().chain(alone::ALL).chain(virtual_network::ALL)
@@ -19,14 +17,6 @@ const E1000E: &str = "e1000e";
 const NETDEV_ID: &str = "cable";
 /// About the size that a transfer has.
 const FILE_BYTES: usize = 1_000_003;
-
-/// The session judges all that is on serial, so only the start of the boot is left to check.
-const fn network_case(
-    name: &'static str,
-    rig: fn(&Path) -> Result<Box<dyn Rig>, String>,
-) -> TestCase {
-    TestCase { rig: Some(rig), ..boot_case(name, |_| Ok(())) }
-}
 
 /// Bytes without a period that a lost or repeated segment would fit into.
 fn contents(seed: u32) -> Vec<u8> {

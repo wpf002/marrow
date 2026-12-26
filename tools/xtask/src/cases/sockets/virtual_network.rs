@@ -3,7 +3,7 @@
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::{E1000E, NETDEV_ID, VIRTIO, compare, contents, join, network_case};
+use super::{E1000E, NETDEV_ID, VIRTIO, compare, contents, join, session_case};
 use crate::cases::TestCase;
 use crate::guest::Guest;
 use crate::guest::session::Session;
@@ -22,13 +22,13 @@ const NOTHING_OPEN: [&str; 2] =
     ["Connections:  0, 0 half open", "Sockets:      0 listening, 0 for"];
 
 pub const ALL: &[TestCase] = &[
-    network_case("net-transfer-virtio", |_| cable(VIRTIO, transfer_all)),
-    network_case("net-transfer-e1000e", |_| cable(E1000E, transfer_all)),
-    network_case("net-server", |_| cable(VIRTIO, serve_many)),
-    network_case("net-link", |_| cable(E1000E, lose_link)),
-    network_case("net-lossy", |_| cable(VIRTIO, transfer_with_loss)),
-    network_case("net-hostile", |_| cable(VIRTIO, transfer_under_attack)),
-    TestCase { is_timed: true, ..network_case("net-flood", |_| cable(E1000E, compute_in_flood)) },
+    session_case("net-transfer-virtio", |_| cable(VIRTIO, transfer_all)),
+    session_case("net-transfer-e1000e", |_| cable(E1000E, transfer_all)),
+    session_case("net-server", |_| cable(VIRTIO, serve_many)),
+    session_case("net-link", |_| cable(E1000E, lose_link)),
+    session_case("net-lossy", |_| cable(VIRTIO, transfer_with_loss)),
+    session_case("net-hostile", |_| cable(VIRTIO, transfer_under_attack)),
+    TestCase { is_timed: true, ..session_case("net-flood", |_| cable(E1000E, compute_in_flood)) },
 ];
 
 type Script = fn(&VirtualHost, &mut Session, &mut Guest) -> Result<(), String>;

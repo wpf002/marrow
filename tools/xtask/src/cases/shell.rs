@@ -7,9 +7,9 @@ mod pipes;
 
 use std::path::Path;
 
-use super::boot_case;
 use super::files::RootDisk;
 use super::files::root_disk::{Root, add_file, check_file, program_with};
+use super::session_case;
 use crate::guest::Guest;
 use crate::guest::session::Session;
 use crate::harness::{DISK_FILE, EarlierBoot, TestCase};
@@ -55,14 +55,6 @@ const SESSIONS: &[TestCase] = &[
     }),
     TestCase { is_timed: true, ..session_case("shell-pipes", pipes::build) },
 ];
-
-/// The session judges all that is on serial, so only the start of the boot is left to check.
-const fn session_case(
-    name: &'static str,
-    rig: fn(&Path) -> Result<Box<dyn Rig>, String>,
-) -> TestCase {
-    TestCase { rig: Some(rig), ..boot_case(name, |_| Ok(())) }
-}
 
 /// The volume must be consistent at the end.
 fn session_disk(

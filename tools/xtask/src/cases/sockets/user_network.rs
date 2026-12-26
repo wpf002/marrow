@@ -5,7 +5,7 @@ use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::{E1000E, NETDEV_ID, VIRTIO, compare, contents, join, network_case};
+use super::{E1000E, NETDEV_ID, VIRTIO, compare, contents, join, session_case};
 use crate::cases::TestCase;
 use crate::guest::Guest;
 use crate::guest::session::Session;
@@ -17,12 +17,12 @@ const RETRY_INTERVAL: Duration = Duration::from_millis(200);
 const SERVED_PORT: u16 = 80;
 
 pub const ALL: &[TestCase] = &[
-    network_case("net-user-virtio", |_| UserNetwork::build(VIRTIO)),
-    network_case("net-user-e1000e", |_| UserNetwork::build(E1000E)),
+    session_case("net-user-virtio", |_| UserNetwork::build(VIRTIO)),
+    session_case("net-user-e1000e", |_| UserNetwork::build(E1000E)),
     TestCase {
         cpu: "max,rdrand=off,rdseed=off",
         warnings: &["the CPU has no random numbers"],
-        ..network_case("net-without-random", |_| UserNetwork::build(VIRTIO))
+        ..session_case("net-without-random", |_| UserNetwork::build(VIRTIO))
     },
 ];
 

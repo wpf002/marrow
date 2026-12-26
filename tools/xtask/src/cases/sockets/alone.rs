@@ -1,6 +1,6 @@
 //! Machines without a network, where programs still reach each other.
 
-use super::{NETDEV_ID, VIRTIO, network_case};
+use super::{NETDEV_ID, VIRTIO, session_case};
 use crate::cases::TestCase;
 use crate::guest::Guest;
 use crate::guest::session::Session;
@@ -8,8 +8,8 @@ use crate::network_peer::NetworkPeer;
 use crate::rig::Rig;
 
 pub const ALL: &[TestCase] = &[
-    network_case("net-none", |_| Ok(Box::new(NoCard))),
-    network_case("net-silent", |_| Ok(Box::new(SilentCable(NetworkPeer::new()?)))),
+    session_case("net-none", |_| Ok(Box::new(NoCard))),
+    session_case("net-silent", |_| Ok(Box::new(SilentCable(NetworkPeer::new()?)))),
 ];
 
 /// The other program of the pipeline has to listen first.
