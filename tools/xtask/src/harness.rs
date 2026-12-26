@@ -15,6 +15,9 @@ use crate::qemu::{self, Machine, Setup};
 use crate::rig::{BuildRig, Rig};
 use crate::{ppm, screen, serial};
 
+/// The line is on serial before the call that logged it returns to the program, and that call gives
+/// other threads the processor. The NMI is meant for the program.
+const NMI_DELAY: Duration = Duration::from_millis(300);
 /// How long a kernel that wrongly reacts to an NMI gets to show it on serial.
 const NMI_GRACE: Duration = Duration::from_millis(300);
 const REPORTED_LINES: usize = 25;
@@ -244,6 +247,7 @@ impl Run<'_> {
         }
         if let Some(line) = case.nmi_after {
             guest.wait_for_line(line)?;
+            thread::sleep(NMI_DELAY);
             guest.qmp()?.inject_nmi()?;
         }
         guest.wait(|lines| progress(lines, &case.expectation))?;
