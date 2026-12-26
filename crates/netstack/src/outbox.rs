@@ -17,6 +17,16 @@ pub(crate) enum Hop {
     Machine(Address),
 }
 
+impl Hop {
+    /// The machine whose hardware address is needed.
+    pub fn machine(self) -> Option<Address> {
+        match self {
+            Self::Machine(address) => Some(address),
+            Self::Loopback | Self::Broadcast => None,
+        }
+    }
+}
+
 /// Who has sent a packet. Each has its own share of the room, so none can use up that of others.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Owner {

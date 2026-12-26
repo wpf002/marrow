@@ -6,7 +6,7 @@ use abi::{Error, SocketAddress};
 use netstack::Stack;
 
 use crate::link::{Link, OWN, PEER, milliseconds, seconds};
-use crate::packets::{SYN, Segment, arp_frame, tcp_frame};
+use crate::packets::{ACK, SYN, Segment, arp_frame, read_tcp, tcp_frame};
 use crate::stack::{open, receive};
 
 /// The only machine that answers in some tests.
@@ -157,6 +157,88 @@ fn a_connection_gets_its_turn_among_datagrams_to_nobody() {
         }
     });
     assert!(wait < seconds(15), "{wait:?}");
+}
+
+#[test]
+fn a_connection_gets_its_turn_when_places_become_free_one_by_one() {
+    let stack = &mut Link::new(21).stacks[0];
+    let sockets: Vec<_> = (0..12).map(|_| open(stack, [0; 4], 0)).collect();
+    let mut host = 0;
+    let wait = wait_among(stack, |stack, step, now| {
+        // One by one until the table is full, and from then on as many as there is room for.
+        let mut left = if now < seconds(4) { 1 } else { usize::MAX };
+        for &socket in &sockets {
+            if stack.can_receive(socket) {
+                assert_eq!(receive(stack, socket), Err(Error::Unreachable), "step {step}");
+            }
+            while left > 0 && stack.can_send(socket) {
+                left -= 1;
+                host = (host + 1) % 190;
+                let peer = SocketAddress::new([10, 0, 0, 2 + host], 7);
+                assert_eq!(stack.send_to(socket, peer, 0, now, |_| Ok(())), Ok(true));
+            }
+        }
+    });
+    assert!(wait < seconds(15), "{wait:?}");
+}
+
+#[test]
+fn a_busy_connection_does_not_decide_who_is_looked_for() {
+    const BUSY: [u8; 4] = [10, 0, 0, 201];
+    const STRANGERS: u8 = 4;
+    let stack = &mut Link::new(22).stacks[0];
+    for port in 80..84 {
+        stack.listen(SocketAddress::new([0; 4], port), 16).unwrap();
+    }
+    // The new connection gets the place in the table before that of the busy one.
+    let placeholder = stack.connect(SocketAddress::new([10, 0, 0, 202], 80), Duration::ZERO);
+    stack.receive_frame(&syn((BUSY, 1000), 80), Duration::ZERO);
+    let mut frame = [0; netstack::LARGEST_FRAME];
+    let (mut now, mut host, mut received) = (Duration::ZERO, 0, 0);
+    let mut own_next = None;
+    for tick in 0..3000 {
+        let end = milliseconds(10 * tick);
+        loop {
+            while let Some(length) = stack.next_frame(now, &mut frame) {
+                let target: [u8; 4] = frame[38..42].try_into().unwrap();
+                if frame[12..14] == [8, 6] && [LIVE, BUSY].contains(&target) {
+                    stack.receive_frame(&arp_frame(2, target, OWN), now);
+                } else if frame[12..14] == [8, 0] && frame[30..34] == LIVE {
+                    assert!(received > 100 && now < seconds(20), "{now:?}");
+                    return;
+                } else if let Some((_, segment)) = read_tcp(&frame[..length]) {
+                    own_next.get_or_insert(segment.sequence.wrapping_add(1));
+                }
+            }
+            match stack.next_deadline(now).filter(|next| *next <= end) {
+                Some(next) => now = next,
+                None => break,
+            }
+        }
+        now = end;
+        if let Some(acknowledgement) = own_next {
+            let segment = Segment {
+                flags: ACK,
+                sequence: 2 + received,
+                acknowledgement,
+                window: 1000,
+                options: vec![],
+                data: vec![0],
+            };
+            stack.receive_frame(&tcp_frame((BUSY, 1000), (OWN, 80), &segment), now);
+            received += 1;
+        }
+        if now == seconds(5) {
+            stack.close_connection(placeholder.unwrap(), now);
+            stack.connect(SocketAddress::new(LIVE, 80), now).unwrap();
+        }
+        for _ in 0..STRANGERS {
+            host = (host + 1) % 190;
+            let port = 80 + u16::from(host % 4);
+            stack.receive_frame(&syn(([10, 0, 0, 2 + host], 1000), port), now);
+        }
+    }
+    panic!("nothing was sent");
 }
 
 #[test]

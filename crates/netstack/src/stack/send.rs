@@ -35,6 +35,7 @@ impl Stack {
             self.next_segment(now, target);
             return None;
         };
+        self.begin_lookup(now);
         let first = self.turn;
         let payload = (first..first + SOURCES)
             .find_map(|source| {
@@ -46,7 +47,7 @@ impl Stack {
                 self.turn = (source + 1) % SOURCES;
                 payload
             })
-            // The other sources may just have begun to look for an address.
+            // The other sources may just have noticed that an address was found long ago.
             .or_else(|| self.next_arp_packet(hardware, now, target))?;
         header.copy_from_slice(&ethernet::header(payload.destination, hardware, payload.protocol));
         self.frames_sent += 1;
@@ -65,10 +66,9 @@ impl Stack {
     }
 
     fn next_waiting_packet(&mut self, now: Duration, target: &mut [u8]) -> Option<Payload> {
-        let mut can_begin = true;
         let mut index = 0;
         while let Some(&entry) = self.outbox.entries().get(index) {
-            let destination = match self.find_hardware(entry.hop, now, &mut can_begin) {
+            let destination = match self.find_hardware(entry.hop, now) {
                 Lookup::Found(destination) => destination,
                 Lookup::Waiting | Lookup::Unknown => {
                     index += 1;
@@ -87,22 +87,14 @@ impl Stack {
         None
     }
 
-    /// Connections send in turn, and in turn begin to look for their machines.
+    /// Connections send in turn.
     fn next_segment(&mut self, now: Duration, target: &mut [u8]) -> Option<Payload> {
-        let mut can_begin = true;
         let first = self.connection_turn;
         for index in (first..first + limits::CONNECTIONS).map(|index| index % limits::CONNECTIONS) {
             let Some((local, peer)) = self.tcp.sender(index) else { continue };
             let destination = match self.route(peer.address) {
                 Ok(Hop::Loopback) => continue,
-                Ok(hop) => {
-                    let could_begin = can_begin;
-                    let found = self.find_hardware(hop, now, &mut can_begin);
-                    if can_begin != could_begin {
-                        self.connection_turn = index + 1;
-                    }
-                    found
-                }
+                Ok(hop) => self.find_hardware(hop, now),
                 Err(_) => {
                     self.tcp.lose(index, now, target);
                     continue;
@@ -142,23 +134,43 @@ impl Stack {
         Some(ipv4::HEADER_BYTES + length)
     }
 
+    /// Asks for one address that something waits for, if there is a place for it. Packets and
+    /// connections take turns, and so do the connections, whatever else they send. So nobody
+    /// takes all the places that become free. Each beginning leads to a frame, so there is another
+    /// call for the next one.
+    fn begin_lookup(&mut self, now: Duration) {
+        let is_new = |address: &Address| self.arp.peek(*address, now) == Lookup::Unknown;
+        let packet = || {
+            let hops = self.outbox.entries().iter().map(|entry| entry.hop);
+            hops.filter_map(Hop::machine).find(is_new).map(|address| (address, None))
+        };
+        let connection = || {
+            let turns = self.lookup_turn..self.lookup_turn + limits::CONNECTIONS;
+            turns.map(|index| index % limits::CONNECTIONS).find_map(|index| {
+                let (_, peer) = self.tcp.sender(index)?;
+                let address = self.route(peer.address).ok()?.machine().filter(is_new)?;
+                Some((address, Some(index)))
+            })
+        };
+        let next = if self.is_connection_lookup {
+            connection().or_else(packet)
+        } else {
+            packet().or_else(connection)
+        };
+        let Some((address, connection)) = next else { return };
+        self.is_connection_lookup = connection.is_none();
+        if let Some(index) = connection {
+            self.lookup_turn = index + 1;
+        }
+        self.arp.begin(address, now);
+    }
+
     /// `Unknown` for the loopback, which has no hardware.
-    ///
-    /// Begins to look for a machine only if `can_begin`, which is false afterwards. With one for
-    /// each frame, the packets and the connections share the places that become free. Nobody is
-    /// forgotten, because every beginning leads to a frame and the next call goes on.
-    fn find_hardware(&mut self, hop: Hop, now: Duration, can_begin: &mut bool) -> Lookup {
+    fn find_hardware(&mut self, hop: Hop, now: Duration) -> Lookup {
         match hop {
             Hop::Loopback => Lookup::Unknown,
             Hop::Broadcast => Lookup::Found(ethernet::BROADCAST),
-            Hop::Machine(address) => {
-                if self.arp.peek(address, now) == Lookup::Unknown
-                    && !core::mem::replace(can_begin, false)
-                {
-                    return Lookup::Waiting;
-                }
-                self.arp.look_up(address, now)
-            }
+            Hop::Machine(address) => self.arp.look_up(address, now),
         }
     }
 

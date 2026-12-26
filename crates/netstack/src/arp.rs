@@ -127,7 +127,7 @@ pub(crate) enum Lookup {
     /// The answer isn't here yet, or there is no place to ask for one.
     Waiting,
     Failed,
-    /// Nobody has asked for this address yet.
+    /// [`Resolver::begin`] can ask for this address.
     Unknown,
 }
 
@@ -196,12 +196,11 @@ impl Resolver {
         self.entries.iter().filter_map(Entry::protected_until).min()
     }
 
-    /// Starts to ask for the address if it isn't known, and asks again if it has been for long.
+    /// Counts as a use of the entry, and asks again if the address has been known for long.
     pub fn look_up(&mut self, address: Address, now: Duration) -> Lookup {
         let found = self.peek(address, now);
         if found == Lookup::Unknown {
-            self.begin(address, now);
-            return Lookup::Waiting;
+            return found;
         }
         if let Some(entry) = self.entries.iter_mut().find(|entry| entry.address == address) {
             entry.used = now;
@@ -214,7 +213,8 @@ impl Resolver {
         found
     }
 
-    fn begin(&mut self, address: Address, now: Duration) {
+    /// Starts to ask for an address that is `Unknown`.
+    pub fn begin(&mut self, address: Address, now: Duration) {
         self.entries.retain(|entry| entry.address != address);
         if self.entries.len() >= ENTRIES {
             let Some(oldest) = self.replaceable(now) else { return };

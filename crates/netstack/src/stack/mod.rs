@@ -51,6 +51,10 @@ pub struct Stack {
     turn: usize,
     /// Which connection is asked first, for the card and for the loopback.
     connection_turn: usize,
+    /// The connection that may look for its machine next.
+    lookup_turn: usize,
+    /// Whether connections come before packets in looking for a machine.
+    is_connection_lookup: bool,
     loopback_connection_turn: usize,
     /// Holds the packet of the loopback that is being handled.
     loopback_packet: Vec<u8>,
@@ -84,6 +88,8 @@ impl Stack {
             errors: RateLimit::default(),
             turn: 0,
             connection_turn: 0,
+            lookup_turn: 0,
+            is_connection_lookup: false,
             loopback_connection_turn: 0,
             loopback_packet: vec![0; LARGEST_PACKET],
             is_loopback_turn: false,
