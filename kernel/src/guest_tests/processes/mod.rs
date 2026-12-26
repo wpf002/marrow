@@ -208,6 +208,18 @@ pub fn calls() -> bool {
     with_program(|| play(scenario::CALLS))
 }
 
+pub fn network_calls() -> bool {
+    with_program(|| play(scenario::NETWORK_CALLS))
+}
+
+pub fn network_leaks() -> bool {
+    with_program(|| play(scenario::NETWORK_LEAKS))
+}
+
+pub fn network_idle() -> bool {
+    on_installed(|| play(scenario::NETWORK_IDLE))
+}
+
 /// The program logs what it has measured.
 pub fn share() -> bool {
     on_installed(|| {

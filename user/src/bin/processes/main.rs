@@ -14,6 +14,8 @@ mod init;
 #[cfg(target_os = "none")]
 mod leaks;
 #[cfg(target_os = "none")]
+mod network;
+#[cfg(target_os = "none")]
 mod pipes;
 #[cfg(target_os = "none")]
 mod share;
@@ -28,7 +30,7 @@ mod terminate;
 
 #[cfg(target_os = "none")]
 mod program {
-    use super::{actor, calls, init, leaks, pipes, share, start, terminal, terminate};
+    use super::{actor, calls, init, leaks, network, pipes, share, start, terminal, terminate};
     use abi::layout::ARGUMENTS_START;
     use abi::{Error, ExitStatus};
     use user::filesystem::set_current_directory;
@@ -74,6 +76,12 @@ mod program {
             }
             scenario::SHARE_OF_LOG => share::beside("log"),
             scenario::TERMINAL_WRITER => terminal::write_much(),
+            scenario::NETWORK_CALLS => {
+                network::arguments::run();
+                network::behavior::run();
+            }
+            scenario::NETWORK_LEAKS => network::waiting::leave_nothing(),
+            scenario::NETWORK_IDLE => network::waiting::cost_nothing(),
             stranger if stranger & scenario::TERMINATE_STRANGER != 0 => {
                 terminate::end_stranger(stranger);
             }

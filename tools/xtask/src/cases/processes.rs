@@ -5,6 +5,7 @@ use crate::evidence::Evidence;
 use crate::harness::TestCase;
 
 const CALLS_PASSED: &str = "[info] test passed: process-calls";
+const NETWORK_CALLS_PASSED: &str = "[info] test passed: net-calls";
 
 pub const ALL: &[TestCase] = &[
     user_case("process-start", "[info] test passed: process-start", check_no_kills),
@@ -21,6 +22,17 @@ pub const ALL: &[TestCase] = &[
     TestCase {
         counts_instructions: true,
         ..user_case("process-share", "[info] test passed: process-share", check_writers)
+    },
+    user_case("net-calls", NETWORK_CALLS_PASSED, check_no_kills),
+    old_cpu_case("net-calls-old-cpu", "net-calls", NETWORK_CALLS_PASSED, check_no_kills),
+    // The clock runs ahead while all wait, so a minute after the last connection is short.
+    TestCase {
+        counts_instructions: true,
+        ..user_case("net-leaks", "[info] test passed: net-leaks", check_no_kills)
+    },
+    TestCase {
+        counts_instructions: true,
+        ..user_case("net-idle", "[info] test passed: net-idle", check_no_kills)
     },
 ];
 

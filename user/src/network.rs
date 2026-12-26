@@ -115,6 +115,11 @@ mod sockets {
             Ok((Connection(own(descriptor)), from_kernel(peer)))
         }
 
+        /// For a child that is to share the socket.
+        pub fn file(&self) -> &File {
+            &self.0
+        }
+
         pub fn set_timeout(&self, limit: WaitLimit) -> Result<(), Error> {
             set_timeout(&self.0, limit)
         }
@@ -151,6 +156,11 @@ mod sockets {
             // this alone.
             let count = unsafe { call(Call::ReceiveFrom, arguments) }?;
             Ok((count as usize, from_kernel(sender)))
+        }
+
+        /// For a child that is to share the socket.
+        pub fn file(&self) -> &File {
+            &self.0
         }
 
         pub fn set_timeout(&self, limit: WaitLimit) -> Result<(), Error> {

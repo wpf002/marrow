@@ -1,7 +1,7 @@
 //! The network of the virtual host, which can fail, lose frames and forge them.
 
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::{E1000E, NETDEV_ID, VIRTIO, compare, contents, join, network_case};
 use crate::cases::TestCase;
@@ -28,6 +28,7 @@ pub const ALL: &[TestCase] = &[
     network_case("net-link", |_| cable(E1000E, lose_link)),
     network_case("net-lossy", |_| cable(VIRTIO, transfer_with_loss)),
     network_case("net-hostile", |_| cable(VIRTIO, transfer_under_attack)),
+    TestCase { is_timed: true, ..network_case("net-flood", |_| cable(E1000E, compute_in_flood)) },
 ];
 
 type Script = fn(&VirtualHost, &mut Session, &mut Guest) -> Result<(), String>;
@@ -234,4 +235,37 @@ fn transfer_under_attack(
         }
         counts => Err(format!("too few attacks: {counts:?}")),
     }
+}
+
+/// A flood takes two threads of the kernel to handle, so a program keeps about a third of the CPU.
+fn compute_in_flood(
+    host: &VirtualHost,
+    session: &mut Session,
+    guest: &mut Guest,
+) -> Result<(), String> {
+    const LARGEST_FACTOR: f64 = 5.0;
+    const LEAST_FRAMES: u64 = 20_000;
+    let file = contents(7);
+    transfer(host, session, guest, &file)?;
+    let mut compute = |guest: &mut Guest| {
+        let start = Instant::now();
+        session.command(guest, "hexdump /file /file /file | grep -c 77", &[])?;
+        Ok::<_, String>(start.elapsed().as_secs_f64())
+    };
+    let alone = compute(guest)?;
+    host.with(|state| state.is_flooding = true);
+    let in_flood = compute(guest)?;
+    let frames = host.with(|state| {
+        state.is_flooding = false;
+        state.flood_count
+    });
+    println!("{alone:.1} s alone, {in_flood:.1} s beside {frames} frames");
+    if frames < LEAST_FRAMES {
+        return Err(format!("the flood had only {frames} frames"));
+    }
+    if in_flood > alone * LARGEST_FACTOR {
+        return Err(format!("{in_flood:.1} s in the flood instead of {alone:.1} s"));
+    }
+    host.ping(1)?;
+    session.command(guest, "network", &["0 half open", "0 listening, 0 for"]).map(drop)
 }

@@ -1,5 +1,6 @@
 //! The roles of the programs that a scenario starts.
 
+use crate::network;
 use crate::program::{NONE, command, start};
 use crate::stream::Stream;
 use abi::{Call, Error, OpenFlags};
@@ -64,6 +65,7 @@ pub fn play(block: &'static [u8]) -> i32 {
             .in_foreground(true)
             .start()
             .map(drop),
+        role if role.starts_with("network-") => network::play(role, number(1)),
         role => panic!("unknown role {role}"),
     };
     result.map_or_else(|error| error as i64 as i32, |()| 0)

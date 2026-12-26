@@ -125,6 +125,9 @@ pub mod processes {
         pub const SHARE_OF_TERMINAL: u64 = 12;
         pub const SHARE_OF_LOG: u64 = 13;
         pub const TERMINAL_WRITER: u64 = 14;
+        pub const NETWORK_CALLS: u64 = 15;
+        pub const NETWORK_LEAKS: u64 = 16;
+        pub const NETWORK_IDLE: u64 = 17;
     }
 
     /// The keys that `TERMINAL_LINES` needs, in an order that its reads follow.

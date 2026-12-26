@@ -12,7 +12,7 @@ use user::system::{self, call};
 use usertests::processes::FILE;
 
 /// None of these can hold anything of a program.
-const BAD_ADDRESSES: [u64; 10] = [
+pub const BAD_ADDRESSES: [u64; 10] = [
     0,
     PAGE_SIZE - 1,
     USER_END - 1,
@@ -26,15 +26,15 @@ const BAD_ADDRESSES: [u64; 10] = [
 ];
 
 /// Mapped memory with a hole of one page in the middle.
-struct Hole {
-    start: u64,
+pub struct Hole {
+    pub start: u64,
 }
 
 impl Hole {
     const PAGES: u64 = 11;
     const HOLE: u64 = 5;
 
-    fn new() -> Self {
+    pub fn new() -> Self {
         let start = system::map(Self::PAGES * PAGE_SIZE).expect("there is memory") as u64;
         // SAFETY: nothing uses the new memory yet.
         unsafe { call(Call::Unmap, [start + Self::HOLE * PAGE_SIZE, PAGE_SIZE]) }
@@ -43,7 +43,7 @@ impl Hole {
     }
 
     /// The first address that isn't mapped.
-    fn address(&self) -> u64 {
+    pub fn address(&self) -> u64 {
         self.start + Self::HOLE * PAGE_SIZE
     }
 }

@@ -28,6 +28,9 @@ const PREFIX_LENGTH: u32 = 24;
 /// The longest wait for the guest in any step.
 const TIME_LIMIT: Duration = Duration::from_secs(60);
 const POLL_INTERVAL: Duration = Duration::from_millis(1);
+const CLOSED_PORT: u16 = 9;
+/// Frames of a flood in each step of the pump.
+const FLOOD_BURST: usize = 100;
 /// The most that one step of a connection moves.
 const PART_BYTES: usize = 16 * 1024;
 
@@ -38,6 +41,9 @@ pub struct State {
     /// How many of a thousand frames get lost in each direction.
     pub lost_thousandths: u64,
     pub lost_count: u32,
+    /// Whether the guest gets datagrams for a closed port as fast as it takes them.
+    pub is_flooding: bool,
+    pub flood_count: u64,
     /// Frames that go to the guest besides those of the stack.
     extra: Vec<Vec<u8>>,
     guest_hardware: HardwareAddress,
@@ -78,6 +84,8 @@ impl State {
             attacker: None,
             lost_thousandths: 0,
             lost_count: 0,
+            is_flooding: false,
+            flood_count: 0,
             extra: Vec::new(),
             guest_hardware: HARDWARE_BROADCAST,
             random: Random::new(0x1234_5678_9abc),
@@ -132,6 +140,12 @@ impl State {
                 outgoing.extend(attacker.before_frame(way, frame));
             }
             outgoing.push(frame.to_vec());
+        }
+        if self.is_flooding {
+            let to_nobody =
+                frames::udp(self.way(), (HOST, CLOSED_PORT), (GUEST, CLOSED_PORT), b"x");
+            outgoing.extend(std::iter::repeat_n(to_nobody, FLOOD_BURST));
+            self.flood_count += FLOOD_BURST as u64;
         }
         outgoing.retain(|_| !self.is_lost());
         outgoing
