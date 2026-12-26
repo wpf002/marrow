@@ -69,15 +69,16 @@ impl Session {
     pub fn start_beside_log(guest: &mut Guest, line: &str) -> Result<Self, String> {
         guest.wait_for_line(line)?;
         let prompt = format!("\n{FIRST_PROMPT}");
-        let is_there = |raw: &[u8]| without_carriage_returns(raw).contains(&prompt);
-        guest.wait_for_output(
-            |raw| if is_there(raw) { Progress::Done } else { Progress::Running },
-        )?;
-        let mut session =
-            Self { input: guest.connect_serial()?, position: 0, last_id: String::new() };
-        // Everything up to the answer to an empty line is over.
+        let mut position = 0;
+        guest.wait_for_output(|raw| {
+            position = raw.len();
+            let is_there = without_carriage_returns(raw).contains(&prompt);
+            if is_there { Progress::Done } else { Progress::Running }
+        })?;
+        let mut session = Self { input: guest.connect_serial()?, position, last_id: String::new() };
+        // The line can be behind the prompt. After an empty line there is a prompt at the end again.
         session.send(b"\r")?;
-        session.expect_end(guest, &format!("{FIRST_PROMPT}\n{FIRST_PROMPT}")).map(|_| session)
+        session.expect_end(guest, &prompt).map(|_| session)
     }
 
     /// Types a command and waits for the next prompt. Returns the output, which must have each of the

@@ -110,8 +110,10 @@ mod program {
         random: Random,
         children: [u64; KNOWN_CHILDREN],
         last_mapping: u64,
-        /// The descriptor of the last listener at [`LISTENING`], unless something else has it by now.
+        /// The descriptor of the last listener at the meeting place, unless something else has it by now.
         listener: u64,
+        /// The same for the last datagram socket there.
+        datagram: u64,
         successes: [u32; CALL_COUNT],
         failures: [u32; CALL_COUNT],
         unknown: u32,
@@ -134,6 +136,7 @@ mod program {
             children: [0; KNOWN_CHILDREN],
             last_mapping: 0,
             listener: 0,
+            datagram: 0,
             successes: [0; CALL_COUNT],
             failures: [0; CALL_COUNT],
             unknown: 0,
@@ -160,10 +163,29 @@ mod program {
         EXIT_CODE
     }
 
-    /// In nanoseconds. Two ticks, so that a connection can open.
-    const LONGEST_NETWORK_WAIT: u64 = 20_000_000;
-    /// Where sockets listen that other calls look for.
-    const LISTENING: SocketAddress = SocketAddress::new([127, 0, 0, 1], 7001);
+    /// In nanoseconds. A connection opens once the kernel's own thread has had its turn, after those
+    /// of the other programs.
+    const LONGEST_NETWORK_WAIT: u64 = 100_000_000;
+
+    /// Where the sockets listen that other calls look for. Programs that run at the same time have
+    /// different process ids, and so different addresses.
+    fn meeting_place() -> u64 {
+        const FIRST_PORT: u64 = 7000;
+        const PORTS: u64 = 1000;
+        let port = FIRST_PORT + system::process_id() % PORTS;
+        SocketAddress::new([127, 0, 0, 1], port as u16).to_bits()
+    }
+
+    /// Leaves something to accept at the meeting place, even if the connection is closed by then.
+    fn leave_a_connection() {
+        let arguments = [meeting_place(), LONGEST_NETWORK_WAIT];
+        // SAFETY: the call uses no memory.
+        if let Ok(connection) = unsafe { system::call(Call::Connect, arguments) } {
+            // SAFETY: as above.
+            let closed = unsafe { system::call(Call::Close, [connection]) };
+            assert_eq!(closed, Ok(0));
+        }
+    }
 
     /// True for calls that are allowed and would end, stop or damage the program.
     fn would_harm_this_program(
@@ -372,24 +394,24 @@ mod program {
                     [*first, *second] = [self.pick([0, 0, self.children[0], above]), scratch];
                 }
                 Some(Call::Connect) => {
-                    [*first, *second] = [LISTENING.to_bits(), self.pick([0, LONGEST_NETWORK_WAIT])];
+                    [*first, *second] = [meeting_place(), self.pick([0, LONGEST_NETWORK_WAIT])];
                 }
                 Some(Call::Listen) => {
-                    *first = self.pick([0, LISTENING.to_bits(), LISTENING.to_bits()]);
+                    *first = self.pick([0, meeting_place(), meeting_place()]);
                     *second = self.random.below(20);
                 }
                 Some(Call::Accept | Call::SocketAddresses) => {
                     [*first, *second] = [self.pick([descriptor, self.listener]), scratch];
                 }
                 Some(Call::OpenDatagram) => {
-                    let port = self.pick([0, LISTENING.to_bits()]);
+                    let port = self.pick([0, meeting_place()]);
                     [*first, *second] = [1 + self.random.below(2), port];
                 }
                 Some(Call::SendTo | Call::ReceiveFrom) => {
-                    [*first, *second] = [descriptor, scratch];
+                    [*first, *second] = [self.pick([descriptor, self.datagram]), scratch];
                     *third = self.pick([0, 1, 1472, 1473]);
                     let is_sending = number == Call::SendTo as u64;
-                    *fourth = if is_sending { LISTENING.to_bits() } else { scratch };
+                    *fourth = if is_sending { meeting_place() } else { scratch };
                 }
                 Some(Call::ShutDown) => *first = descriptor,
                 Some(Call::SetTimeout) => [*first, *second] = [descriptor, 0],
@@ -535,16 +557,16 @@ mod program {
                     // SAFETY: the call uses no memory.
                     let limited = unsafe { system::call(Call::SetTimeout, [value, 0]) };
                     assert_eq!(limited, Ok(0));
-                    if call == Call::Listen && first == LISTENING.to_bits() {
+                    if call == Call::Listen && first == meeting_place() {
                         self.listener = value;
-                        // Leaves something to accept, even if the connection is closed by then.
-                        let arguments = [LISTENING.to_bits(), LONGEST_NETWORK_WAIT];
-                        // SAFETY: as above.
-                        if let Ok(connection) = unsafe { system::call(Call::Connect, arguments) } {
-                            // SAFETY: as above.
-                            let closed = unsafe { system::call(Call::Close, [connection]) };
-                            assert_eq!(closed, Ok(0));
-                        }
+                        leave_a_connection();
+                    }
+                    if call == Call::OpenDatagram && second == meeting_place() {
+                        self.datagram = value;
+                        let arguments = [value, 0, 0, meeting_place()];
+                        // SAFETY: an empty datagram uses no memory. It fails for a socket for echo
+                        // requests, which must have eight bytes.
+                        let _ = unsafe { system::call(Call::SendTo, arguments) };
                     }
                 }
                 Call::SendTo => assert_eq!(value, third),

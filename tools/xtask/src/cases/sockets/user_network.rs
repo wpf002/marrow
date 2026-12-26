@@ -21,7 +21,7 @@ pub const ALL: &[TestCase] = &[
     network_case("net-user-e1000e", |_| UserNetwork::build(E1000E)),
     TestCase {
         cpu: "max,rdrand=off,rdseed=off",
-        warnings: &["[warning] the CPU has no random numbers"],
+        warnings: &["the CPU has no random numbers"],
         ..network_case("net-without-random", |_| UserNetwork::build(VIRTIO))
     },
 ];

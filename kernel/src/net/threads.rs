@@ -1,6 +1,6 @@
 //! The two threads that serve the card, the timers and the loopback.
 
-use super::{change, look, now};
+use super::{change, change_as_sender, look, now};
 use crate::arch::read_time_stamp_counter;
 use crate::drivers::network::{LinkState, NetworkDevice, SendError};
 use crate::info;
@@ -91,7 +91,7 @@ impl Sender {
             *NEXT_LOOK.lock() = Duration::MAX;
             self.check_link();
             let has_sent = self.send_next();
-            let has_delivered = change(|stack, now| stack.deliver_loopback(now));
+            let (has_delivered, _) = change_as_sender(|stack, now| stack.deliver_loopback(now));
             if !has_sent && !has_delivered {
                 self.report_address();
                 self.sleep();
@@ -109,7 +109,7 @@ impl Sender {
         let is_up = matches!(card.link_state(), LinkState::Up(_));
         if is_up != self.is_link_up {
             self.is_link_up = is_up;
-            change(|stack, now| stack.set_link(is_up, now));
+            change_as_sender(|stack, now| stack.set_link(is_up, now));
         }
     }
 
@@ -117,8 +117,10 @@ impl Sender {
     fn send_next(&mut self) -> bool {
         let Some(card) = &self.card else { return false };
         let frame = &mut self.frame;
-        let next =
-            self.waiting.take().or_else(|| change(|stack, now| stack.next_frame(now, frame)));
+        let next = self
+            .waiting
+            .take()
+            .or_else(|| change_as_sender(|stack, now| stack.next_frame(now, frame)).0);
         let Some(length) = next else { return false };
         match card.send(&frame[..length]) {
             Ok(()) => true,

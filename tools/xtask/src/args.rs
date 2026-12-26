@@ -183,7 +183,7 @@ impl Options {
 
     fn take(&mut self, name: &str) -> Option<OsString> {
         let index = self.0.iter().position(|&(candidate, _)| candidate == name)?;
-        Some(self.0.swap_remove(index).1)
+        Some(self.0.remove(index).1)
     }
 
     /// Returns all values of a repeated option in the order in which they were given.

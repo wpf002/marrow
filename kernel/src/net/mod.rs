@@ -49,6 +49,16 @@ fn look<Value>(action: impl FnOnce(&Stack) -> Value) -> Value {
 
 /// Changes the stack and tells everybody whom that concerns.
 fn change<Value>(action: impl FnOnce(&mut Stack, Duration) -> Value) -> Value {
+    let (value, deadline) = change_as_sender(action);
+    threads::expect_work_at(deadline);
+    value
+}
+
+/// As [`change`], for the sender. It looks for work itself before it sleeps, and would never sleep if
+/// its own changes woke it. Also returns when the stack has work next.
+fn change_as_sender<Value>(
+    action: impl FnOnce(&mut Stack, Duration) -> Value,
+) -> (Value, Option<Duration>) {
     let now = now();
     let (value, changes, deadline) = {
         let mut stack = STACK.lock();
@@ -59,8 +69,7 @@ fn change<Value>(action: impl FnOnce(&mut Stack, Duration) -> Value) -> Value {
     if !changes.is_empty() {
         sockets::wake(&changes);
     }
-    threads::expect_work_at(deadline);
-    value
+    (value, deadline)
 }
 
 /// As [`abi::Call::NetworkStatus`].
