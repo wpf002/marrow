@@ -11,6 +11,7 @@ Last updated: 2026-12-25
 - M4: user mode, system calls, ELF loader shared with the boot loader, process isolation, checked access to user memory, FPU state per process, a minimal runtime and test programs in `user/`
 - M5: PCI Express, memory for DMA, MSI and MSI-X, PS/2 and USB keyboards, NVMe and SATA disks, virtio-net and Intel 82574L network cards
 - M6: MarrowFS, file system calls with descriptors for each process, a root volume on NVMe and SATA disks that survives reboots and losses of power, `hello` started from its file
+- M7: `init`, a shell with pipelines, redirections, variables and scripts, 20 utilities, a runtime with heap, buffered streams, files and processes, and in the kernel pipes, inherited descriptors, a terminal with line editing and Ctrl+C, sessions, and a way to end processes
 
 ## Blocked
 
@@ -18,7 +19,7 @@ Last updated: 2026-12-25
 
 ## Not started
 
-- M7 to M10
+- M8 to M10
 
 ## Known issues
 
@@ -26,9 +27,7 @@ Last updated: 2026-12-25
 |---|---|
 | CPUs with the Meltdown flaw let a program read kernel memory, because the kernel is mapped in every address space. There are no other mitigations for speculative execution either | Not planned. Later CPUs don't have this flaw |
 | On a CPU without UMIP a program can read the addresses of the kernel's descriptor tables with `sgdt` and `sidt` | Not planned. The addresses are fixed anyway |
-| A process with many children can fill the process table, so that others can't start any. The kernel goes on | M7, if `init` needs a reserve |
-| A program that logs gets more than its share of the CPU, because the kernel can't be preempted while it writes a line. Beside one, a computing program got 28% instead of 50% in QEMU, with gaps of up to 18 ms | M7, when programs write to a terminal |
-| One process has one thread, and none can end another | M7 |
+| One process has one thread | Not planned before a program needs more |
 | The loader's page tables stay marked as loader memory and are never reused | Not planned. They take well under 1 MiB |
 | Page tables that become empty when a stack is unmapped are kept for the next one | Not planned. Their number is bounded by the stack range |
 | Heap allocation time grows with the number of free blocks, and the heap never shrinks | M9, if the measured load needs it |
@@ -43,11 +42,18 @@ Last updated: 2026-12-25
 | NVMe drives that need memory of the host for good speed don't get it. There are no power states and no shutdown notice | M10, with shutting down |
 | SATA drives locked with a password are refused | Not planned |
 | A mount reads all trees of the volume, so its time grows with the amount of data | Not planned. It reads at most one block for each MiB |
-| Finding a name takes time proportional to the size of the directory | M7, if a directory gets that large |
+| Finding a name takes time proportional to the size of the directory | Not planned. `/bin`, the largest directory of the image, has about 25 names. M10 can revisit it if the installer or the desktop makes large ones |
 | A mount checks the trees but not the contents of directories and files. Damage there shows when they are read | Not planned. The installer and `xtask` can check a whole volume |
 | If the commit that runs every 5 seconds is the first to get `WritesLost`, only the log says so. The changes stay in memory and are written again, so a later `Sync` that returns `Ok` is right | Not planned |
 | A system started from a USB stick has no root volume, because there is no driver for USB storage | M11 |
-| Any program can replace `/bin/hello`, because files have no owners. If it never ends, the boot goes on after 10 seconds, but it keeps using the CPU. If it ends later, its entry in the process table and its kernel stack stay taken until the next boot | M7, with `init` and a way to end processes |
+| Any program can replace the files in `/bin`, also `init` and the shell, because files have no owners. If `init` is damaged, the kernel says so on the screen and there is no shell | M9, with the login |
+| Within a session every program can end every other one except the shell | M9, with the login |
+| Programs have no environment variables, and the shell has no wildcards, functions or job control | Not planned. The grammar refuses `*`, `(` and backquotes, so they can be added later |
+| There is no command to shut down. `sync` and closing the machine is safe | M10, with shutting down |
+| Ctrl+C has no effect if it arrives when the first commands of a pipeline have ended and the shell hasn't started the next one yet. Pressing it again works | M9 |
+| A program that loses the foreground while a line is typed for it, and later reads again before anybody else does, goes on with that line | M9 |
+| No test makes a pipe fail in the middle of a pipeline. The command after it then gets an empty input | M9 |
+| If the serial port stops taking data, the kernel waits for up to 100,000 reads of its status with preemption off. That takes about 3 ms in QEMU and may take 100 ms on real hardware. It happens once for each stall | M11 |
 | Only the first partition with MarrowFS is tried. If its mount fails, there is no root | M10 |
 | An xHCI controller that fails for good isn't started again, so its keyboards stay dead until the next boot | M11, if it happens |
 | The count of a USB port that keeps losing its devices can start anew too early, if the driver was busy with another port for 300 ms or after a set-up was given up. The pauses then begin at 250 ms again | M9, with the USB mouse |
@@ -113,7 +119,7 @@ Unverified:
 | 2026-12-24 | Entry by `SYSCALL`, return by `iretq` | `SYSRET` can fault in ring 0 on a return address that a program chose. One way back serves calls, interrupts and exceptions |
 | 2026-12-24 | No `swapgs` | With one CPU a static holds the kernel stack, so there is no balance to lose. SMP would need it |
 | 2026-12-24 | Programs may use x87 and SSE2, not AVX, and their state is switched eagerly | `FXSAVE` works on every x86_64 CPU. A lazy switch leaves the registers of another process in the CPU, where speculative execution can read them |
-| 2026-12-24 | Programs are embedded in the kernel image until M6, and the released kernel has only `hello` | It needs no format or loader change that a filesystem would replace. Running `hello` at boot shows that user mode works in the released image |
+| 2026-12-24 | Test programs are embedded in the kernel with the guest tests only. The released kernel has none | It starts `init` from the root volume |
 | 2026-12-24 | The tables below the upper root entries are allocated at boot, for 512 KiB at most | Address spaces never need an update when the kernel maps something |
 | 2026-12-24 | The kernel chooses the addresses that `Map` returns, in a window of 64 MiB | It bounds the page tables that a process can use |
 | 2026-12-24 | The kernel allocates nothing on its heap for a process, and gives them no memory from the last 1024 free frames. Their kernel stacks may use about 512 of those | A failed heap allocation stops the kernel, so no program may cause one |
@@ -146,7 +152,16 @@ Unverified:
 | 2026-12-25 | No interface for several filesystems | There is only one. FAT32 may need one in M10 |
 | 2026-12-25 | DMA buffers are copied in words of 8 bytes | Measured with 16 MiB through the system calls in QEMU: copying took 38 to 47% of the time byte by byte, and 8 to 12% in words. Writes went from 19 to 41 MiB/s to 67 to 71 |
 | 2026-12-25 | Failing writes are tested with a disk inside the guest tests, not with QEMU's `blkdebug` | The guest test decides which write fails and when the disk works again |
-| 2026-12-25 | `hello` runs from its copy in the kernel only if there is no root volume | A machine without a disk still shows that user mode works. If the file can't be started, a warning says why |
-| 2026-12-25 | Problems of `/bin/hello` are warnings, and the boot waits for it for at most 10 seconds | Any program can change the file. It must not be able to stop every later boot |
 | 2026-12-25 | A directory that has a name twice refuses every change of that name | The kernel looks a name up to see whether the file is open. The removal has to find the same file |
 | 2026-12-25 | `make run` locks its disk for as long as QEMU runs | A second run would replace the file under the first machine, whose writes would then be lost |
+| 2026-12-25 | The current directory is kept by the runtime, and a child gets it as its first argument | Kernel paths stay absolute, so there is no `..` to resolve and no directory that a process keeps busy |
+| 2026-12-25 | A child gets the three descriptors that `Start` names, and no others | No end of a pipe stays open by accident, so nothing has to be closed after a start |
+| 2026-12-25 | A process may end those of its session except the shell, and `init` may end all others | It needs no users, and no program can take the shell or `init` away |
+| 2026-12-25 | When a shell ends, the kernel ends the rest of its session | No later shell may end those programs, so they would stay until the next boot |
+| 2026-12-25 | A group has the foreground only while somebody outside of it waits for one of its processes | A script that leaves a program in the background would otherwise take the terminal away from the shell |
+| 2026-12-25 | The last 8 process entries and the last 8 pipes are for `init` and the shells | A program that uses up all others can't keep the user from running commands |
+| 2026-12-25 | The terminal is in the kernel, and its line editor in a crate without hardware access | Every program gets the same editing. M9 can connect the same code to a window |
+| 2026-12-25 | `info` lines and those of `Log` go only to serial once the boot is complete | They would run through the output of the shell on the screen |
+| 2026-12-25 | If `init` fails or ends, the kernel reports it and doesn't start it again | It would most likely fail the same way |
+| 2026-12-25 | `cp` and `mv` refuse a second source with the same target | The first one would be lost without a message |
+| 2026-12-25 | Tests of CPU share run with QEMU's `-icount` | The guest's clock then follows its instructions. Pauses of the host had made one test fail and hidden a defect from another |
