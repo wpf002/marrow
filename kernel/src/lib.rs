@@ -7,6 +7,7 @@ extern crate alloc;
 pub mod acpi_tables;
 pub mod arch;
 pub mod console;
+pub mod descriptors;
 pub mod drivers;
 pub mod framebuffer;
 pub mod fs;
@@ -19,6 +20,7 @@ pub mod process;
 pub mod serial;
 pub mod sync;
 pub mod task;
+pub mod terminal;
 pub mod time;
 
 #[cfg(target_os = "none")]

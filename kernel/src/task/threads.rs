@@ -74,6 +74,16 @@ impl JoinHandle {
         }
         arch::enable_interrupts();
     }
+
+    /// Ends the thread's wait if that is an interruptible one, and every later one at once.
+    pub fn interrupt(&self) {
+        SCHEDULER.lock().interrupt(self.0);
+    }
+}
+
+/// Whether somebody has asked the current thread to stop waiting.
+pub fn is_interrupted() -> bool {
+    SCHEDULER.lock().is_current_interrupted()
 }
 
 /// Ends the current thread, as returning from its entry function does. Values on its stack are not

@@ -12,6 +12,7 @@ members = [
     "crates/marrowfs",
     "crates/paging",
     "crates/random",
+    "crates/terminal",
     "crates/usertests",
     "kernel",
     "tools/xtask",

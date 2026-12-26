@@ -2,6 +2,7 @@
 
 use super::{ProcessId, ProcessName};
 use crate::arch::exception::{ExceptionFrame, PAGE_FAULT, name};
+use abi::ExitStatus;
 use core::fmt::{self, Write};
 
 /// Displays as the message for a process that an exception ended.
@@ -30,6 +31,22 @@ impl fmt::Display for Killed<'_> {
     }
 }
 
+/// Displays as how a process ended.
+pub struct Ended(pub ExitStatus);
+
+impl fmt::Display for Ended {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            ExitStatus::Exited(code) => write!(formatter, "exit code {code}"),
+            ExitStatus::Killed { vector } => {
+                write!(formatter, "exception {vector} ({})", name(vector.into()))
+            }
+            ExitStatus::Terminated => formatter.write_str("ended by another process"),
+            ExitStatus::Interrupted => formatter.write_str("ended by the user"),
+        }
+    }
+}
+
 /// Displays text from a program with every byte replaced that isn't printable ASCII, so that a
 /// program can't end its line or control the terminal. The console indents what doesn't fit in a row.
 pub struct ProgramText<'a>(pub &'a [u8]);
@@ -51,6 +68,14 @@ mod tests {
     fn killed(frame: &ExceptionFrame) -> String {
         let process = ProcessId::from_number(12);
         Killed { process, program: ProcessName::new(b"hello"), frame, cr2: 0x1000 }.to_string()
+    }
+
+    #[test]
+    fn the_end_of_a_process_is_told_in_words() {
+        let shown = |status| Ended(status).to_string();
+        assert_eq!(shown(ExitStatus::Exited(-1)), "exit code -1");
+        assert_eq!(shown(ExitStatus::Killed { vector: 14 }), "exception 14 (page fault)");
+        assert_eq!(shown(ExitStatus::Terminated), "ended by another process");
     }
 
     #[test]

@@ -8,7 +8,7 @@ use crate::drivers::block::BlockDevice;
 use crate::drivers::disk::queue::TEST_TIME_LIMIT_MILLISECONDS;
 use crate::drivers::registry::block_devices;
 use crate::fs::path::Path;
-use crate::process::{self, SpawnError, table::Parent};
+use crate::process::{self, Setup, SpawnError, table::Parent};
 use crate::{error, fs, info, task};
 use abi::{Error, ExitStatus};
 use alloc::sync::Arc;
@@ -124,7 +124,7 @@ pub fn leaks() -> bool {
 
 fn spawn_hello() -> Result<process::ProcessId, SpawnError> {
     let path = Path::parse(b"/bin/hello").map_err(SpawnError::File)?;
-    process::spawn_file(Parent::Kernel, path, 0)
+    process::spawn_file(path, &Setup::simple(Parent::Kernel, 0))
 }
 
 /// Every error of the disk must reach the program that syncs, and the changes must be safe once a

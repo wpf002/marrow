@@ -1,6 +1,6 @@
 //! The names of processes, which come from the names of files.
 
-use abi::limits::NAME_BYTES;
+use abi::limits::{FILE_NAME_BYTES, NAME_BYTES};
 use core::fmt;
 
 /// Every byte is a letter, a digit or one of a few signs, so that a file with a strange name can't
@@ -30,6 +30,26 @@ impl ProcessName {
 impl fmt::Display for ProcessName {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.bytes[..self.length].iter().try_for_each(|&byte| write!(formatter, "{}", byte as char))
+    }
+}
+
+/// The last part of the path of an executable, as it is.
+#[derive(Clone, Copy)]
+pub struct FileName {
+    bytes: [u8; FILE_NAME_BYTES],
+    length: usize,
+}
+
+impl FileName {
+    /// `name` comes from a path or the kernel image, so it is never too long.
+    pub fn new(name: &str) -> Self {
+        let mut bytes = [0; FILE_NAME_BYTES];
+        bytes[..name.len()].copy_from_slice(name.as_bytes());
+        Self { bytes, length: name.len() }
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes[..self.length]
     }
 }
 

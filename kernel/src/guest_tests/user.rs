@@ -1,14 +1,15 @@
 //! Tests that start user programs. The programs in `user/` check what only they can see, and the
 //! host compares what they log about their end with what the kernel logs.
 
+use crate::descriptors;
 use crate::memory::stack::{self, KernelStack};
 use crate::memory::{self, global_heap};
-use crate::process::table::CAPACITY;
 use crate::process::{self, ProcessId, SpawnError};
 use crate::task;
 use crate::time::{self, Instant};
 use crate::{error, info};
 use abi::ExitStatus;
+use abi::limits::{PIPE_BYTES, PROCESSES};
 use alloc::vec::Vec;
 use core::iter;
 use core::time::Duration;
@@ -25,6 +26,8 @@ pub struct Resources {
     free_stack_slots: usize,
     used_heap_bytes: usize,
     processes: usize,
+    open_files: usize,
+    pipes: usize,
 }
 
 impl Resources {
@@ -34,6 +37,8 @@ impl Resources {
             free_stack_slots: stack::free_slot_count(),
             used_heap_bytes: global_heap::used_size(),
             processes: process::count(),
+            open_files: descriptors::open_file_count(),
+            pipes: descriptors::pipe_count(),
         }
     }
 
@@ -42,11 +47,14 @@ impl Resources {
     /// More stacks than processes can exist, because a process is gone before its last stack is.
     pub fn after_peak() -> Option<Self> {
         const LIFETIME_MILLISECONDS: u32 = 300;
+        /// More than all pipes and what the calls of a few programs need at once.
+        const LARGEST_USE: usize = 3 * PROCESSES * PIPE_BYTES;
         drop(AllFrames::take());
+        drop(memory::allocate_for_program(LARGEST_USE)?);
         let all_stacks: Vec<_> = iter::from_fn(|| KernelStack::allocate(1).ok()).collect();
         drop(all_stacks);
         let sleeper = ("exiter", exiter::argument(LIFETIME_MILLISECONDS, 0), SUCCESS);
-        let all_ended = run_together(&[sleeper; CAPACITY]);
+        let all_ended = run_together(&[sleeper; PROCESSES]);
         // The next thread to run frees the stack of the one that ended last.
         task::sleep(Duration::from_millis(20));
         all_ended.then(Self::now)
@@ -311,14 +319,14 @@ fn fill_process_table() -> bool {
     let last = start("exiter", exiter::argument(exiter::FOREVER, 0));
     let count = process::count();
     let result = process::spawn("hello", 0);
-    if last.is_none() || count != CAPACITY || result != Err(SpawnError::LimitReached) {
+    if last.is_none() || count != PROCESSES || result != Err(SpawnError::LimitReached) {
         error!("user-limits: {count} processes, and one more gives {result:?}");
         return false;
     }
     let start: Instant = time::now();
     task::sleep(Duration::from_millis(50));
     info!("a full table and {:?} of sleep later", time::now().duration_since(start));
-    process::count() == CAPACITY
+    process::count() == PROCESSES
 }
 
 /// Waits for an NMI from the host while a program runs.

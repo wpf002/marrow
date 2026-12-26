@@ -104,14 +104,15 @@ mod kernel_state {
         unsafe { tables::set_kernel_stack(0) };
     }
 
-    /// Starts ring 3 code with `argument` in rdi and zero in every other general register.
+    /// Starts ring 3 code with `arguments` in rdi and rsi, and zero in every other general register.
     ///
     /// # Safety
     /// The CPU must be set up for the program of the calling thread. The thread's stack is lost.
-    pub unsafe fn enter_program(entry: u64, stack_pointer: u64, argument: u64) -> ! {
+    pub unsafe fn enter_program(entry: u64, stack_pointer: u64, arguments: [u64; 2]) -> ! {
         disable_interrupts();
         let frame = ExceptionFrame {
-            rdi: argument,
+            rdi: arguments[0],
+            rsi: arguments[1],
             rip: entry,
             cs: tables::USER_CODE_SELECTOR.into(),
             rflags: INITIAL_FLAGS,

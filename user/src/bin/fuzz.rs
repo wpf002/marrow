@@ -6,7 +6,8 @@ mod program {
     use abi::layout::{
         IMAGE_END, IMAGE_START, MAP_END, MAP_START, PAGE_SIZE, STACK_BOTTOM, STACK_TOP, USER_END,
     };
-    use abi::{Call, Error, OpenFlags, RawDirectoryEntry, RawFileStatus, decode_result, limits};
+    use abi::{Call, Error, OpenFlags, RawDirectoryEntry, RawFileStatus, RawPipe, RawProcessEntry};
+    use abi::{RawStartRequest, StartFlags, decode_result, limits};
     use user::files;
     use user::random::Random;
     use user::system;
@@ -17,6 +18,8 @@ mod program {
 
     /// The only place where calls may write. The rest of this program relies on its memory.
     static mut SCRATCH: [u8; 2 * PAGE_SIZE as usize] = [0; 2 * PAGE_SIZE as usize];
+
+    static ARGUMENT_BLOCK: [u8; limits::ARGUMENT_BYTES] = [b'a'; limits::ARGUMENT_BYTES];
 
     const CALL_COUNT: usize = Call::ALL.len();
     /// So that most calls name something that exists.
@@ -41,6 +44,65 @@ mod program {
     ];
     const PROGRAM_FILE: &str = "/bin/hello";
 
+    /// An end of a pipe among the descriptors of this program.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum PipeEnd {
+        /// With the number of its pipe.
+        Reader(usize),
+        Writer(usize),
+    }
+
+    /// What this program knows about its descriptors, so that it doesn't wait for itself.
+    struct Pipes {
+        ends: [Option<PipeEnd>; limits::OPEN_FILES],
+        /// Bytes in each pipe.
+        held: [u64; limits::OPEN_FILES],
+    }
+
+    impl Pipes {
+        fn end(&self, descriptor: u64) -> Option<PipeEnd> {
+            *self.ends.get(usize::try_from(descriptor).ok()?)?
+        }
+
+        /// Whether a call would wait until this program itself does something.
+        fn would_wait(&self, call: Call, [descriptor, _, length, ..]: &[u64; 6]) -> bool {
+            let length = (*length).min(limits::TRANSFER_BYTES as u64);
+            match (call, self.end(*descriptor)) {
+                (Call::Read, Some(PipeEnd::Reader(pipe))) => {
+                    self.held[pipe] == 0 && self.ends.contains(&Some(PipeEnd::Writer(pipe)))
+                }
+                (Call::Write, Some(PipeEnd::Writer(pipe))) => {
+                    self.held[pipe] + length > limits::PIPE_BYTES as u64
+                        && self.ends.contains(&Some(PipeEnd::Reader(pipe)))
+                }
+                _ => false,
+            }
+        }
+
+        fn add(&mut self, pipe: RawPipe) {
+            let [reader, writer] = [pipe.reader as usize, pipe.writer as usize];
+            let number = (0..limits::OPEN_FILES)
+                .find(|&number| {
+                    let ends = [Some(PipeEnd::Reader(number)), Some(PipeEnd::Writer(number))];
+                    !self.ends.iter().any(|end| ends.contains(end))
+                })
+                .expect("each pipe that is left has a descriptor");
+            assert!(self.ends[reader].is_none() && self.ends[writer].is_none());
+            self.ends[reader] = Some(PipeEnd::Reader(number));
+            self.ends[writer] = Some(PipeEnd::Writer(number));
+            self.held[number] = 0;
+        }
+
+        /// Follows a read or write that has moved `count` bytes.
+        fn moved(&mut self, descriptor: u64, count: u64) {
+            match self.end(descriptor) {
+                Some(PipeEnd::Reader(pipe)) => self.held[pipe] -= count,
+                Some(PipeEnd::Writer(pipe)) => self.held[pipe] += count,
+                None => {}
+            }
+        }
+    }
+
     struct Fuzzer {
         random: Random,
         children: [u64; KNOWN_CHILDREN],
@@ -49,6 +111,9 @@ mod program {
         failures: [u32; CALL_COUNT],
         unknown: u32,
         has_filesystem: bool,
+        pipes: Pipes,
+        /// A child that has just started, and that the next call is to end.
+        victim: Option<u64>,
     }
 
     /// The argument is the seed.
@@ -67,12 +132,16 @@ mod program {
             failures: [0; CALL_COUNT],
             unknown: 0,
             has_filesystem,
+            pipes: Pipes { ends: [None; limits::OPEN_FILES], held: [0; limits::OPEN_FILES] },
+            victim: None,
         };
         let protected = bystander.address()..bystander.address() + 2 * PAGE_SIZE;
         let mut call_count = 0;
         while call_count < CALLS_PER_PROCESS {
             let (number, arguments) = fuzzer.choose();
-            if would_harm_this_program(number, &arguments, &protected) {
+            let would_wait = Call::from_number(number)
+                .is_some_and(|call| fuzzer.pipes.would_wait(call, &arguments));
+            if would_wait || would_harm_this_program(number, &arguments, &protected) {
                 continue;
             }
             fuzzer.make_call(number, arguments);
@@ -110,10 +179,13 @@ mod program {
 
     /// The address and length of what a call writes to.
     fn written_memory(call: Call, arguments: &[u64; 6]) -> Option<(u64, u64)> {
-        let [_, second, third, ..] = *arguments;
+        let [first, second, third, ..] = *arguments;
         match call {
             Call::Wait => Some((second, size_of::<abi::RawExitStatus>() as u64)),
-            Call::Read => Some((second, third.min(limits::TRANSFER_BYTES as u64))),
+            Call::Read | Call::ReadLine => Some((second, third.min(limits::TRANSFER_BYTES as u64))),
+            Call::WaitAny => Some((first, size_of::<abi::RawExitStatus>() as u64)),
+            Call::Pipe => Some((first, size_of::<RawPipe>() as u64)),
+            Call::NextProcess => Some((second, size_of::<RawProcessEntry>() as u64)),
             Call::Status => Some((third, size_of::<RawFileStatus>() as u64)),
             Call::StatusOfOpen => Some((second, size_of::<RawFileStatus>() as u64)),
             Call::ReadDirectory => Some((second, size_of::<RawDirectoryEntry>() as u64)),
@@ -144,6 +216,9 @@ mod program {
         }
 
         fn choose(&mut self) -> (u64, [u64; 6]) {
+            if let Some(child) = self.victim.take() {
+                return (Call::Terminate as u64, [child, 0, 0, 0, 0, 0]);
+            }
             let number = match self.random.below(16) {
                 0 => self.random.next(),
                 1 => self.random.below(CALL_COUNT as u64) | 1 << (32 + self.random.below(32)),
@@ -218,7 +293,7 @@ mod program {
                     *second = (1 + self.random.below(4)) * PAGE_SIZE;
                 }
                 // Few of these, since a new process takes long.
-                Some(Call::Spawn) if self.random.below(16) == 0 => {
+                Some(Call::Spawn) if self.random.below(8) == 0 => {
                     [*first, *second, *third] = [NAME.as_ptr() as u64, NAME.len() as u64, 0];
                 }
                 Some(Call::Wait) => (*first, *second) = (self.pick(self.children), scratch),
@@ -254,13 +329,66 @@ mod program {
                     let path = PROGRAM_FILE;
                     [*first, *second, *third] = [path.as_ptr() as u64, path.len() as u64, 0];
                 }
+                // Most of these ask for something that is refused before the file is read.
+                Some(Call::Start) if self.random.below(4) == 0 => *first = self.start_request(),
+                // Rare, so that children are left for `Wait`.
+                Some(Call::WaitAny) if self.random.below(5) == 0 => {
+                    [*first, *second] = [scratch, self.pick([0, 0, 1000, u64::MAX])];
+                }
+                Some(Call::Terminate) => *first = self.pick(self.children),
+                Some(Call::Pipe) => *first = scratch,
+                Some(Call::ReadLine) => {
+                    [*first, *second, *third] = [descriptor, scratch, self.random.below(100)];
+                }
+                Some(Call::NextProcess) => {
+                    let above = system::process_id() + 1000;
+                    [*first, *second] = [self.pick([0, 0, self.children[0], above]), scratch];
+                }
                 _ => {}
             }
         }
 
+        /// Writes a request into the scratch memory, half of the time one that could succeed.
+        fn start_request(&mut self) -> u64 {
+            const FIELDS: usize = 6;
+            let can_be_bad = self.random.below(2) == 0;
+            let bad_fields: [bool; FIELDS] =
+                core::array::from_fn(|_| can_be_bad && self.random.below(4) == 0);
+            let path = if bad_fields[0] { self.path() } else { text_range(PROGRAM_FILE) };
+            let block_length = self.pick([1, 100, PAGE_SIZE, ARGUMENT_BLOCK.len() as u64]);
+            let descriptor = self.random.below(8) as u32;
+            let any_flags = self.random.next();
+            let random_flags = self.pick([StartFlags::FOREGROUND.bits().into(), any_flags]);
+            let request = RawStartRequest {
+                path: path[0],
+                path_length: path[1],
+                arguments: if bad_fields[1] {
+                    self.value()
+                } else {
+                    ARGUMENT_BLOCK.as_ptr() as u64
+                },
+                arguments_length: if bad_fields[2] { self.value() } else { block_length },
+                descriptors: if bad_fields[3] {
+                    [descriptor, self.random.next() as u32, descriptor]
+                } else {
+                    [RawStartRequest::NO_DESCRIPTOR; 3]
+                },
+                flags: if bad_fields[4] { random_flags as u32 } else { 0 },
+                group: if bad_fields[5] {
+                    self.value()
+                } else {
+                    self.pick([RawStartRequest::SAME_GROUP, RawStartRequest::NEW_GROUP])
+                },
+            };
+            let place = &raw mut SCRATCH;
+            // SAFETY: the request fits, any address is good enough for this, and only calls use the
+            // memory otherwise.
+            unsafe { place.cast::<RawStartRequest>().write_unaligned(request) };
+            place as u64
+        }
+
         fn path(&mut self) -> [u64; 2] {
-            let path = PATHS[self.random.below(PATHS.len() as u64) as usize];
-            [path.as_ptr() as u64, path.len() as u64]
+            text_range(PATHS[self.random.below(PATHS.len() as u64) as usize])
         }
 
         fn make_call(&mut self, number: u64, arguments: [u64; 6]) {
@@ -306,31 +434,46 @@ mod program {
                     assert!(first >= MAP_START && first + second <= MAP_END && second > 0);
                 }
                 Call::Log => assert!(second <= limits::LOG_BYTES as u64),
-                Call::Spawn | Call::SpawnFile => {
+                Call::Spawn | Call::SpawnFile | Call::Start => {
                     let place = self.random.below(KNOWN_CHILDREN as u64) as usize;
                     self.children[place] = value;
+                    self.victim = (self.random.below(2) == 0).then_some(value);
                 }
                 Call::Wait => assert!(first != 0 && first != system::process_id()),
                 Call::ProcessId => assert_ne!(value, 0),
                 Call::Open => assert!(value < limits::OPEN_FILES as u64),
                 Call::Read | Call::Write => {
                     assert!(value <= third.min(limits::TRANSFER_BYTES as u64));
+                    self.pipes.moved(first, value);
                 }
                 Call::Seek => assert!(value <= i64::MAX as u64),
                 Call::ReadDirectory => assert!(value <= 1),
-                Call::Close
-                | Call::Status
+                Call::Close => {
+                    assert_eq!(value, 0);
+                    self.pipes.ends[first as usize] = None;
+                }
+                Call::Status
                 | Call::StatusOfOpen
                 | Call::MakeDirectory
                 | Call::Remove
                 | Call::Rename
                 | Call::Sync => assert_eq!(value, 0),
-                Call::Start
-                | Call::WaitAny
-                | Call::Terminate
-                | Call::Pipe
-                | Call::ReadLine
-                | Call::NextProcess => panic!("{call:?} succeeded"),
+                Call::WaitAny => assert_ne!(value, system::process_id()),
+                Call::Terminate => assert!(first != 0 && first != system::process_id()),
+                Call::Pipe => {
+                    assert_eq!(value, 0);
+                    // SAFETY: the kernel has just written there.
+                    let pipe = unsafe { (first as *const RawPipe).read_unaligned() };
+                    self.pipes.add(pipe);
+                }
+                Call::NextProcess if value == 1 => {
+                    // SAFETY: as above.
+                    let entry = unsafe { (second as *const RawProcessEntry).read_unaligned() };
+                    assert!(entry.id > first);
+                }
+                Call::NextProcess => assert_eq!(value, 0),
+                // It needs the terminal, which a program that calls at random would wait for.
+                Call::ReadLine => panic!("a pipe or a file passed for a terminal"),
                 Call::Yield | Call::Sleep | Call::Clock | Call::Exit => {}
             }
         }
@@ -338,12 +481,14 @@ mod program {
         /// Without this the test could pass although hardly any call did something.
         fn check_variety(&self) {
             for call in Call::ALL.into_iter().filter(|call| *call != Call::Exit) {
+                let can_succeed =
+                    call != Call::ReadLine && (self.has_filesystem || !needs_filesystem(call));
                 let (successes, failures) =
                     (self.successes[call as usize], self.failures[call as usize]);
-                if self.has_filesystem || !needs_filesystem(call) {
+                if can_succeed {
                     assert!(successes >= 5, "{call:?} succeeded only {successes} times");
                 } else {
-                    assert_eq!(successes, 0, "{call:?} succeeded without a filesystem");
+                    assert_eq!(successes, 0, "{call:?} succeeded");
                 }
                 let takes_input = is_possible(call, Error::InvalidArgument)
                     || is_possible(call, Error::BadDescriptor)
@@ -354,8 +499,24 @@ mod program {
         }
     }
 
+    fn text_range(text: &str) -> [u64; 2] {
+        [text.as_ptr() as u64, text.len() as u64]
+    }
+
     const fn needs_filesystem(call: Call) -> bool {
-        call as u64 >= Call::Open as u64
+        matches!(
+            call,
+            Call::Open
+                | Call::Seek
+                | Call::Status
+                | Call::ReadDirectory
+                | Call::MakeDirectory
+                | Call::Remove
+                | Call::Rename
+                | Call::Sync
+                | Call::SpawnFile
+                | Call::Start
+        )
     }
 
     /// Errors of every call with a path.
@@ -404,9 +565,15 @@ mod program {
             }
             Call::Write => matches!(
                 error,
-                Error::BadDescriptor | Error::BadAddress | Error::FileTooLarge | Error::NoSpace
+                Error::BadDescriptor
+                    | Error::BadAddress
+                    | Error::BrokenPipe
+                    | Error::FileTooLarge
+                    | Error::NoSpace
             ),
-            Call::Seek => matches!(error, Error::BadDescriptor | Error::InvalidArgument),
+            Call::Seek => {
+                matches!(error, Error::BadDescriptor | Error::InvalidArgument | Error::NotSeekable)
+            }
             Call::Status => is_possible_for_path(error),
             Call::StatusOfOpen => matches!(error, Error::BadDescriptor | Error::BadAddress),
             Call::ReadDirectory => {
@@ -441,12 +608,23 @@ mod program {
                             | Error::OutOfMemory
                     )
             }
-            Call::Start
-            | Call::WaitAny
-            | Call::Terminate
-            | Call::Pipe
-            | Call::ReadLine
-            | Call::NextProcess => matches!(error, Error::UnknownCall),
+            Call::Start => {
+                is_possible(Call::SpawnFile, error)
+                    || matches!(
+                        error,
+                        Error::InvalidArgument
+                            | Error::BadDescriptor
+                            | Error::NotTerminal
+                            | Error::NotPermitted
+                    )
+            }
+            Call::WaitAny => matches!(error, Error::BadAddress | Error::NoSuchChild),
+            Call::Terminate => matches!(error, Error::NoSuchProcess | Error::NotPermitted),
+            Call::Pipe => {
+                matches!(error, Error::BadAddress | Error::LimitReached | Error::OutOfMemory)
+            }
+            Call::ReadLine => matches!(error, Error::BadDescriptor | Error::NotTerminal),
+            Call::NextProcess => matches!(error, Error::BadAddress),
             Call::Exit | Call::Yield | Call::Sleep | Call::ProcessId | Call::Clock => false,
         }
     }

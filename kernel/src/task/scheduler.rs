@@ -91,19 +91,30 @@ impl<Stack> Scheduler<Stack> {
     }
 
     pub fn sleep_until(&mut self, wake_time: Instant) {
-        self.sleep_in(None, wake_time);
+        self.sleep_in(None, wake_time, false);
     }
 
     /// Makes the current thread wait for [`Self::wake_sleeper`] on `channel`, but not past
     /// `wake_time`.
     pub fn wait_on_channel_until(&mut self, channel: WaitChannel, wake_time: Instant) {
-        self.sleep_in(Some(channel), wake_time);
+        self.sleep_in(Some(channel), wake_time, false);
     }
 
-    fn sleep_in(&mut self, channel: Option<WaitChannel>, wake_time: Instant) {
+    /// As [`Self::wait_on_channel_until`], but [`Self::interrupt`] wakes the thread too.
+    pub fn wait_interruptibly_until(&mut self, channel: WaitChannel, wake_time: Instant) {
+        self.sleep_in(Some(channel), wake_time, true);
+    }
+
+    fn sleep_in(
+        &mut self,
+        channel: Option<WaitChannel>,
+        wake_time: Instant,
+        can_be_interrupted: bool,
+    ) {
         let current = self.current_that_may_block();
         self.table[current].wake_time = wake_time;
         self.table[current].channel = channel;
+        self.table[current].can_be_interrupted = can_be_interrupted;
         self.sleeping.insert_by_wake_time(&mut self.table, current);
     }
 
@@ -147,6 +158,24 @@ impl<Stack> Scheduler<Stack> {
             self.ready.push(&mut self.table, thread);
         }
         woken.is_some()
+    }
+
+    /// Asks a thread to stop waiting, now and in the future. It wakes if it is in a wait that allows
+    /// this. Does nothing if the thread has finished.
+    pub fn interrupt(&mut self, thread: ThreadId) {
+        if !self.table.contains(thread) {
+            return;
+        }
+        self.table[thread.index].is_interrupted = true;
+        if self.table[thread.index].can_be_interrupted
+            && self.sleeping.remove(&mut self.table, thread.index)
+        {
+            self.ready.push(&mut self.table, thread.index);
+        }
+    }
+
+    pub fn is_current_interrupted(&self) -> bool {
+        self.table[self.current()].is_interrupted
     }
 
     /// Makes the thread ready that has waited longest. Returns false if there is none.
@@ -414,5 +443,33 @@ mod tests {
         let mut machine = Machine::new(&[]);
         machine.step(Scheduler::finish_current);
         machine.scheduler.sleep_until(at(1));
+    }
+
+    #[test]
+    fn an_interruption_wakes_only_from_waits_that_allow_it() {
+        const CHANNEL: WaitChannel = WaitChannel(1);
+        let mut machine = Machine::new(&["a", "b", "c"]);
+        let [first, second, third] = machine.threads[..] else { unreachable!() };
+        assert_eq!(machine.give_way(), "a");
+        let order = [
+            machine.step(|scheduler| scheduler.wait_interruptibly_until(CHANNEL, at(9))),
+            machine.step(|scheduler| scheduler.wait_on_channel_until(CHANNEL, at(9))),
+            machine.step(|scheduler| scheduler.sleep_until(at(5))),
+        ];
+        assert_eq!(order, ["b", "c", "main"]);
+        for thread in [second, first, third, first] {
+            machine.scheduler.interrupt(thread);
+        }
+        assert_eq!(machine.give_way(), "a", "only the first one was woken");
+        assert!(machine.scheduler.is_current_interrupted());
+        assert_eq!(machine.give_way(), "main");
+        assert!(!machine.scheduler.is_current_interrupted());
+        assert!(machine.scheduler.wake_sleeper(CHANNEL));
+        machine.scheduler.wake_sleepers(at(5));
+        assert_eq!(machine.give_way(), "a");
+        assert_eq!(machine.give_way(), "b");
+        assert!(machine.scheduler.is_current_interrupted(), "it is told after the wait");
+        assert_eq!(machine.step(Scheduler::finish_current), "c");
+        machine.scheduler.interrupt(second);
     }
 }

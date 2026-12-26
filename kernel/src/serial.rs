@@ -1,6 +1,7 @@
 //! Driver for a 16550-compatible UART.
 
 use core::fmt;
+use terminal::output::{ERASE_TO_END, NEW_LINE};
 
 /// Access to the eight registers of one UART.
 pub trait Registers {
@@ -26,7 +27,11 @@ const EIGHT_BITS_NO_PARITY_ONE_STOP: u8 = 0b11;
 const ENABLE_AND_CLEAR_FIFOS: u8 = 0b111;
 const DATA_TERMINAL_READY: u8 = 1 << 0;
 const REQUEST_TO_SEND: u8 = 1 << 1;
+/// On a PC this connects the UART to the interrupt controller.
+const AUXILIARY_OUTPUT_2: u8 = 1 << 3;
 const LOOPBACK: u8 = 1 << 4;
+
+const RECEIVE_INTERRUPT: u8 = 1 << 0;
 
 const DATA_AVAILABLE: u8 = 1 << 0;
 const TRANSMIT_BUFFER_EMPTY: u8 = 1 << 5;
@@ -73,6 +78,17 @@ impl<R: Registers> Uart<R> {
         Ok(Self { registers, stalled: false })
     }
 
+    /// Sends output of the terminal: printable ASCII, tabs, and the bytes in [`terminal::output`].
+    pub fn write_terminal(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            match byte {
+                NEW_LINE => b"\r\n".iter().for_each(|&byte| self.send(byte)),
+                ERASE_TO_END => b"\x1b[K".iter().for_each(|&byte| self.send(byte)),
+                _ => self.send(byte),
+            }
+        }
+    }
+
     /// Sends one byte, or drops it if the transmitter doesn't become ready in time.
     fn send(&mut self, byte: u8) {
         let ready = if self.stalled {
@@ -105,12 +121,36 @@ impl<R: Registers> fmt::Write for Uart<R> {
     }
 }
 
+/// The receiving side of a UART that [`Uart::new`] has set up.
+pub struct Receiver<R>(R);
+
+impl<R: Registers> Receiver<R> {
+    /// Makes the UART raise an interrupt when a byte arrives.
+    pub fn new(registers: R) -> Self {
+        registers.write(MODEM_CONTROL, DATA_TERMINAL_READY | REQUEST_TO_SEND | AUXILIARY_OUTPUT_2);
+        registers.write(INTERRUPT_ENABLE, RECEIVE_INTERRUPT);
+        Self(registers)
+    }
+
+    pub fn has_input(&self) -> bool {
+        /// What a port without a device reads as. A UART never has all of these at once.
+        const NO_DEVICE: u8 = 0xff;
+        let status = self.0.read(LINE_STATUS);
+        status != NO_DEVICE && status & DATA_AVAILABLE != 0
+    }
+
+    pub fn receive(&self) -> Option<u8> {
+        self.has_input().then(|| self.0.read(DATA))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::cell::{Cell, RefCell};
     use std::collections::VecDeque;
     use std::fmt::Write;
+    use terminal::output::BACK;
 
     #[derive(Default)]
     struct FakeUart {
@@ -121,6 +161,7 @@ mod tests {
         sent: RefCell<Vec<u8>>,
         transmitter_stuck: Cell<bool>,
         status_reads: Cell<u32>,
+        enabled_interrupts: Cell<u8>,
     }
 
     impl Registers for &FakeUart {
@@ -149,7 +190,7 @@ mod tests {
                     self.received.borrow_mut().push_back(value);
                 }
                 DATA => self.sent.borrow_mut().push(value),
-                INTERRUPT_ENABLE => assert_eq!(value, 0),
+                INTERRUPT_ENABLE => self.enabled_interrupts.set(value),
                 FIFO_CONTROL => self.received.borrow_mut().clear(),
                 LINE_CONTROL => self.line_control.set(value),
                 MODEM_CONTROL => self.modem_control.set(value),
@@ -177,6 +218,7 @@ mod tests {
         assert_eq!(device.divisor.get(), [1, 0]);
         assert_eq!(device.line_control.get(), 0b11);
         assert_eq!(device.modem_control.get(), 0b11);
+        assert_eq!(device.enabled_interrupts.get(), 0);
         assert_eq!(*device.sent.borrow(), []);
     }
 
@@ -186,11 +228,37 @@ mod tests {
     }
 
     #[test]
+    fn received_bytes_come_in_order_and_raise_an_interrupt() {
+        let device = FakeUart::default();
+        assert!(Uart::new(&device).is_ok());
+        let receiver = Receiver::new(&device);
+        assert_eq!((device.modem_control.get(), device.enabled_interrupts.get()), (0b1011, 1));
+        assert_eq!(receiver.receive(), None);
+        device.received.borrow_mut().extend(*b"a\xff");
+        assert_eq!([(); 3].map(|()| receiver.receive()), [Some(b'a'), Some(0xff), None]);
+    }
+
+    #[test]
+    fn a_port_without_a_device_sends_nothing() {
+        let receiver = Receiver::new(EmptyBus);
+        assert!(!receiver.has_input());
+        assert_eq!(receiver.receive(), None);
+    }
+
+    #[test]
     fn newlines_are_sent_with_a_carriage_return() {
         let device = FakeUart::default();
         let mut uart = Uart::new(&device).ok().unwrap();
         write!(uart, "a{}\nb", 1).unwrap();
         assert_eq!(*device.sent.borrow(), b"a1\r\nb");
+    }
+
+    #[test]
+    fn terminal_output_uses_what_every_serial_terminal_knows() {
+        let device = FakeUart::default();
+        let mut uart = Uart::new(&device).ok().unwrap();
+        uart.write_terminal(&[b'a', b'b', BACK, ERASE_TO_END, NEW_LINE]);
+        assert_eq!(*device.sent.borrow(), b"ab\x08\x1b[K\r\n");
     }
 
     #[test]

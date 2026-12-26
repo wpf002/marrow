@@ -6,8 +6,8 @@ mod violation;
 
 pub use violation::{Access, Fault, Kind, Violation};
 
-/// The programs that only a kernel with the guest tests holds, besides those of the released one.
-pub const TEST_PROGRAMS: [&str; 16] = [
+/// The programs in the kernel with the guest tests. The released one has none.
+pub const TEST_PROGRAMS: [&str; 17] = [
     "entry",
     "exiter",
     "family",
@@ -16,6 +16,7 @@ pub const TEST_PROGRAMS: [&str; 16] = [
     "fresh",
     "fuzz",
     "guard",
+    "hello",
     "holder",
     "limits",
     "pointers",

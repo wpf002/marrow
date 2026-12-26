@@ -9,25 +9,23 @@ use crate::memory::{self, MemoryError};
 use crate::{arch, drivers, error, info, memory_summary, task, time};
 #[cfg(not(feature = "guest-tests"))]
 use crate::{
+    descriptors::Descriptor,
     drivers::registry::block_devices,
     fs::{self, path::Path},
-    process::{self, ProcessId, SpawnError, table::Parent},
-    warning,
+    process::log_lines::Ended,
+    process::table::{Parent, Relations},
+    process::{self, Argument, ProcessId, Setup, SpawnError},
+    terminal,
 };
-#[cfg(not(feature = "guest-tests"))]
-use abi::ExitStatus;
 use bootinfo::layout::PAGE_SIZE;
 use bootinfo::{BootInfo, FramebufferInfo, MemoryRegion};
-#[cfg(not(feature = "guest-tests"))]
-use core::{fmt, time::Duration};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 #[cfg(not(feature = "guest-tests"))]
-const FIRST_PROGRAM: &str = "hello";
+const INIT_FILE: &str = "/bin/init";
+/// The current directory, and the name the program is called by.
 #[cfg(not(feature = "guest-tests"))]
-const FIRST_PROGRAM_FILE: &str = "/bin/hello";
-#[cfg(not(feature = "guest-tests"))]
-const FIRST_PROGRAM_FILE_TIME_LIMIT: Duration = Duration::from_secs(10);
+const INIT_ARGUMENTS: &[u8] = b"/\0/bin/init\0";
 
 /// # Safety
 /// Must be called once, by the entry point, in the machine state described in [`bootinfo`].
@@ -135,72 +133,33 @@ fn finish() -> ! {
 #[cfg(not(feature = "guest-tests"))]
 fn finish() -> ! {
     fs::mount_root(&block_devices());
-    if let Err(problem) = run_first_program() {
-        error!("{FIRST_PROGRAM}: {problem}");
-        arch::halt_forever();
-    }
     log::write_to_screen(format_args!("Boot Complete"));
     log::write_to_serial(Level::Info, format_args!("boot complete"));
+    log::finish_boot();
+    match start_init() {
+        Ok(id) => {
+            info!("process {id} runs {INIT_FILE} from the root filesystem");
+            terminal::start();
+            if let Some(status) = process::wait(id) {
+                let status = Ended(status);
+                error!("{INIT_FILE} ended, so nothing starts a new shell: {status}");
+            }
+        }
+        Err(error) => error!("can't start {INIT_FILE}, so there is no shell: {error}"),
+    }
     task::exit()
 }
 
-/// Shows that programs run before the boot counts as complete.
+/// The machine goes on without it after an error. Any program can change the file, and starting it
+/// again would only repeat what went wrong.
 #[cfg(not(feature = "guest-tests"))]
-fn run_first_program() -> Result<(), FirstProgramError> {
-    if fs::has_root() {
-        run_first_program_file();
-        return Ok(());
-    }
-    let id = process::spawn(FIRST_PROGRAM, 0).map_err(FirstProgramError::Spawn)?;
-    match process::wait(id) {
-        Some(ExitStatus::Exited(0)) => Ok(()),
-        status => Err(FirstProgramError::Ended(status)),
-    }
-}
-
-/// Only warns about problems. Any program can change the file, and neither that nor a damaged
-/// filesystem must keep the machine from starting.
-#[cfg(not(feature = "guest-tests"))]
-fn run_first_program_file() {
-    let id = match start_first_program_file() {
-        Ok(id) => id,
-        Err(error) => {
-            warning!("can't start {FIRST_PROGRAM_FILE}: {error}");
-            return;
-        }
-    };
-    if !process::ends_within(id, FIRST_PROGRAM_FILE_TIME_LIMIT) {
-        warning!("{FIRST_PROGRAM_FILE} still runs, the boot goes on without it");
-        return;
-    }
-    let status = process::wait(id);
-    if status != Some(ExitStatus::Exited(0)) {
-        warning!("{FIRST_PROGRAM_FILE} ended with {status:?}");
-    }
-}
-
-#[cfg(not(feature = "guest-tests"))]
-fn start_first_program_file() -> Result<ProcessId, SpawnError> {
-    let path = Path::parse(FIRST_PROGRAM_FILE.as_bytes()).map_err(SpawnError::File)?;
-    let id = process::spawn_file(Parent::Kernel, path, 0)?;
-    info!("process {id} runs {FIRST_PROGRAM_FILE} from the root filesystem");
-    Ok(id)
-}
-
-#[cfg(not(feature = "guest-tests"))]
-enum FirstProgramError {
-    Spawn(SpawnError),
-    Ended(Option<ExitStatus>),
-}
-
-#[cfg(not(feature = "guest-tests"))]
-impl fmt::Display for FirstProgramError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Spawn(error) => write!(formatter, "can't start: {error}"),
-            Self::Ended(status) => write!(formatter, "ended with {status:?}"),
-        }
-    }
+fn start_init() -> Result<ProcessId, SpawnError> {
+    let path = Path::parse(INIT_FILE.as_bytes()).map_err(SpawnError::File)?;
+    let relations =
+        Relations { is_init: true, takes_foreground: true, ..Relations::child_of(Parent::Kernel) };
+    let descriptors = [Some(Descriptor::Terminal); 3];
+    let argument = Argument::Block(INIT_ARGUMENTS);
+    process::spawn_file(path, &Setup { relations, descriptors, argument })
 }
 
 fn report_framebuffer(framebuffer: &FramebufferInfo) {

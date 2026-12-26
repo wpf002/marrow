@@ -4,7 +4,7 @@ use super::address_space::{read_entry, write_entry};
 use super::{allocate_user_frame, direct_map_address, free_frame, kernel_root, map_window};
 use crate::arch::mmu;
 use abi::Error;
-use abi::layout::{PAGE_SIZE, STACK_BOTTOM, STACK_TOP};
+use abi::layout::{ARGUMENTS_START, PAGE_SIZE, STACK_BOTTOM, STACK_TOP};
 use core::mem::ManuallyDrop;
 use core::ptr::with_exposed_provenance_mut;
 use elf::{Image, Segment};
@@ -46,6 +46,8 @@ pub struct UserSpace {
     tables: ManuallyDrop<PageTables<UserTables>>,
     /// Pages from [`UserSpace::map`].
     mapped_pages: u64,
+    /// All others.
+    loaded_pages: u64,
 }
 
 impl UserSpace {
@@ -53,7 +55,7 @@ impl UserSpace {
     pub fn new() -> Result<Self, OutOfMemory> {
         // SAFETY: the kernel's tables are in frames as well, and never go away.
         let tables = unsafe { PageTables::with_upper_half(UserTables, kernel_root()) }?;
-        Ok(Self { tables: ManuallyDrop::new(tables), mapped_pages: 0 })
+        Ok(Self { tables: ManuallyDrop::new(tables), mapped_pages: 0, loaded_pages: 0 })
     }
 
     /// Physical address of the root table.
@@ -68,8 +70,33 @@ impl UserSpace {
             self.load_segment(segment)?;
         }
         for page in (STACK_BOTTOM..STACK_TOP).step_by(PAGE_SIZE as usize) {
-            self.map_new_page(page, Permissions::ReadWrite, &[])?;
+            self.load_page(page, Permissions::ReadWrite, &[])?;
         }
+        Ok(())
+    }
+
+    /// Maps a copy of the argument block of a program.
+    pub fn load_arguments(&mut self, block: &[u8]) -> Result<(), OutOfMemory> {
+        let pages = (ARGUMENTS_START..).step_by(PAGE_SIZE as usize);
+        block
+            .chunks(PAGE_SIZE as usize)
+            .zip(pages)
+            .try_for_each(|(data, page)| self.load_page(page, Permissions::ReadWrite, data))
+    }
+
+    /// Pages that the program can use.
+    pub fn page_count(&self) -> u64 {
+        self.loaded_pages + self.mapped_pages
+    }
+
+    fn load_page(
+        &mut self,
+        virtual_address: u64,
+        permissions: Permissions,
+        data: &[u8],
+    ) -> Result<(), OutOfMemory> {
+        self.map_new_page(virtual_address, permissions, data)?;
+        self.loaded_pages += 1;
         Ok(())
     }
 
@@ -77,7 +104,7 @@ impl UserSpace {
         let mut chunks = segment.data.chunks(PAGE_SIZE as usize);
         for offset in (0..segment.mapped_size()).step_by(PAGE_SIZE as usize) {
             let data = chunks.next().unwrap_or_default();
-            self.map_new_page(segment.virtual_address + offset, segment.permissions, data)?;
+            self.load_page(segment.virtual_address + offset, segment.permissions, data)?;
         }
         Ok(())
     }

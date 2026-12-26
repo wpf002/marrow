@@ -28,6 +28,8 @@ const TRIGGER_MASK: u16 = 0b11 << 2;
 const TRIGGER_LEVEL: u16 = 0b11 << 2;
 
 const KEYBOARD_IRQ: u8 = 1;
+/// Of the first serial port.
+const SERIAL_IRQ: u8 = 4;
 
 const MCFG_ENTRIES: usize = HEADER_SIZE + 8;
 const MCFG_ENTRY_SIZE: usize = 16;
@@ -41,6 +43,7 @@ pub struct DeviceHardware {
     pub pci_segments: Vec<PciSegment>,
     pub io_apics: Vec<IoApicLocation>,
     pub keyboard_interrupt: LegacyInterrupt,
+    pub serial_interrupt: LegacyInterrupt,
 }
 
 /// Memory through which the configuration space of a range of buses is accessed.
@@ -77,7 +80,8 @@ pub fn find_device_hardware(
     Ok(DeviceHardware {
         pci_segments: mcfg.map_or(Vec::new(), |mcfg| read_segments(table_bytes(&mcfg))),
         io_apics: find_io_apics(table_bytes(&madt))?,
-        keyboard_interrupt: find_keyboard_interrupt(table_bytes(&madt))?,
+        keyboard_interrupt: find_legacy_interrupt(table_bytes(&madt), KEYBOARD_IRQ)?,
+        serial_interrupt: find_legacy_interrupt(table_bytes(&madt), SERIAL_IRQ)?,
     })
 }
 
@@ -112,9 +116,9 @@ fn find_io_apics(madt: &[u8]) -> Result<Vec<IoApicLocation>, AcpiTablesError> {
     Ok(io_apics)
 }
 
-fn find_keyboard_interrupt(madt: &[u8]) -> Result<LegacyInterrupt, AcpiTablesError> {
+fn find_legacy_interrupt(madt: &[u8], irq: u8) -> Result<LegacyInterrupt, AcpiTablesError> {
     let mut interrupt = LegacyInterrupt {
-        input: KEYBOARD_IRQ.into(),
+        input: irq.into(),
         polarity: Polarity::ActiveHigh,
         is_level_triggered: false,
     };
@@ -124,7 +128,7 @@ fn find_keyboard_interrupt(madt: &[u8]) -> Result<LegacyInterrupt, AcpiTablesErr
             continue;
         }
         let entry = entry.get(..SOURCE_OVERRIDE_SIZE).ok_or(AcpiTablesError::InvalidMadt)?;
-        if entry[SOURCE_OVERRIDE_IRQ] == KEYBOARD_IRQ {
+        if entry[SOURCE_OVERRIDE_IRQ] == irq {
             let flags = read_u16(entry, SOURCE_OVERRIDE_FLAGS).unwrap_or_default();
             interrupt = LegacyInterrupt {
                 input: read_u32(entry, SOURCE_OVERRIDE_INPUT).unwrap_or_default(),
@@ -191,6 +195,7 @@ mod tests {
 
     #[test]
     fn an_override_changes_the_keyboard_interrupt() {
+        let find_keyboard_interrupt = |madt: &[u8]| find_legacy_interrupt(madt, KEYBOARD_IRQ);
         let timer = [2, 10, 0, 0, 2, 0, 0, 0, 0x0f, 0];
         assert_eq!(find_keyboard_interrupt(&madt(&[&timer])), Ok(KEYBOARD_DEFAULT));
         let usual = [2, 10, 0, 1, 1, 0, 0, 0, 0, 0];
@@ -199,6 +204,8 @@ mod tests {
         let expected =
             LegacyInterrupt { input: 9, polarity: Polarity::ActiveLow, is_level_triggered: false };
         assert_eq!(find_keyboard_interrupt(&madt(&[&low_edge, &timer])), Ok(expected));
+        let serial = LegacyInterrupt { input: 4, ..KEYBOARD_DEFAULT };
+        assert_eq!(find_legacy_interrupt(&madt(&[&low_edge]), SERIAL_IRQ), Ok(serial));
         let level = [2, 10, 0, 1, 1, 0, 0, 0, 0b1101, 0];
         let expected = LegacyInterrupt { is_level_triggered: true, ..KEYBOARD_DEFAULT };
         assert_eq!(find_keyboard_interrupt(&madt(&[&level])), Ok(expected));

@@ -1,4 +1,4 @@
-//! Shows that programs run. The kernel starts it during boot.
+//! Shows that programs run.
 #![cfg_attr(target_os = "none", no_std, no_main)]
 
 #[cfg(target_os = "none")]

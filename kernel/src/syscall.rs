@@ -2,15 +2,16 @@
 //! they do.
 
 mod files;
+mod processes;
 
 use crate::log::{self, Level};
-use crate::memory::user_buffer::{UserBuffer, copy_from_user};
+use crate::memory::user_buffer::copy_from_user;
+use crate::process;
 use crate::process::log_lines::ProgramText;
-use crate::process::table::Parent;
-use crate::process::{self, ProcessId, SpawnError};
+use crate::task::Interrupted;
 use crate::{task, time};
-use abi::limits::{LOG_BYTES, NAME_BYTES};
-use abi::{Call, Error, ExitStatus, RawExitStatus};
+use abi::limits::LOG_BYTES;
+use abi::{Call, Error, ExitStatus};
 use core::time::Duration;
 
 type CallResult = Result<u64, Error>;
@@ -30,8 +31,8 @@ pub fn dispatch(number: u64, arguments: [u64; 6]) -> u64 {
         Some(Call::Unmap) => {
             process::with_current_space(|space| space.unmap(first, second)).map(|()| 0)
         }
-        Some(Call::Spawn) => spawn(first, second, third),
-        Some(Call::Wait) => wait(first, second),
+        Some(Call::Spawn) => processes::spawn(first, second, third),
+        Some(Call::Wait) => processes::wait(first, second),
         Some(Call::Open) => files::open(first, second, third),
         Some(Call::Close) => files::close(first),
         Some(Call::Read) => files::read(first, second, third),
@@ -44,16 +45,14 @@ pub fn dispatch(number: u64, arguments: [u64; 6]) -> u64 {
         Some(Call::Remove) => files::remove(first, second),
         Some(Call::Rename) => files::rename(first, second, third, fourth),
         Some(Call::Sync) => files::sync(),
-        Some(Call::SpawnFile) => files::spawn_file(first, second, third),
-        Some(
-            Call::Start
-            | Call::WaitAny
-            | Call::Terminate
-            | Call::Pipe
-            | Call::ReadLine
-            | Call::NextProcess,
-        )
-        | None => Err(Error::UnknownCall),
+        Some(Call::SpawnFile) => processes::spawn_file(first, second, third),
+        Some(Call::Start) => processes::start(first),
+        Some(Call::WaitAny) => processes::wait_any(first, second),
+        Some(Call::Terminate) => processes::terminate(first),
+        Some(Call::Pipe) => files::pipe(first),
+        Some(Call::ReadLine) => files::read_line(first, second, third),
+        Some(Call::NextProcess) => processes::next_process(first, second),
+        None => Err(Error::UnknownCall),
     };
     abi::encode_result(result)
 }
@@ -66,12 +65,13 @@ fn read_bytes(address: u64, byte_length: u64, storage: &mut [u8]) -> Result<&[u8
     Ok(bytes)
 }
 
+/// A line can take most of a time slice, so other threads run after each.
 fn write_log(address: u64, byte_length: u64) -> CallResult {
     let mut storage = [0; LOG_BYTES];
     let text = ProgramText(read_bytes(address, byte_length, &mut storage)?);
     let (id, program) = (process::current(), process::current_program());
     log::write(Level::User, format_args!("{id} {program}: {text}"));
-    Ok(0)
+    yield_now()
 }
 
 fn yield_now() -> CallResult {
@@ -80,41 +80,12 @@ fn yield_now() -> CallResult {
 }
 
 fn sleep(nanoseconds: u64) -> CallResult {
-    task::sleep(Duration::from_nanos(nanoseconds));
-    Ok(0)
+    task::sleep_interruptibly(Duration::from_nanos(nanoseconds))
+        .map(|()| 0)
+        .map_err(|Interrupted| Error::Interrupted)
 }
 
 fn read_clock() -> CallResult {
     let since_start = time::now().duration_since(time::Instant::from_nanoseconds(0));
     Ok(since_start.as_nanos() as u64)
-}
-
-fn spawn(name: u64, name_length: u64, argument: u64) -> CallResult {
-    let mut storage = [0; NAME_BYTES];
-    let name = read_bytes(name, name_length, &mut storage)?;
-    let name = str::from_utf8(name).map_err(|_| Error::NoSuchProgram)?;
-    let parent = Parent::Process(process::current());
-    started(process::spawn_child(parent, name, argument))
-}
-
-/// What the parent gets after a start.
-fn started(child: Result<ProcessId, SpawnError>) -> CallResult {
-    let child = child.map_err(|error| match error {
-        SpawnError::NoSuchProgram => Error::NoSuchProgram,
-        SpawnError::File(error) => error,
-        SpawnError::Executable(_) => Error::BadExecutable,
-        SpawnError::TooManyPages | SpawnError::LimitReached => Error::LimitReached,
-        SpawnError::OutOfMemory => Error::OutOfMemory,
-    })?;
-    Ok(child.get())
-}
-
-/// Gives up the child only once the program has its status.
-fn wait(child: u64, status_address: u64) -> CallResult {
-    let buffer = UserBuffer::writable(status_address, size_of::<RawExitStatus>())?;
-    let (parent, child) = (Parent::Process(process::current()), ProcessId::from_number(child));
-    let status = process::wait_for_end(parent, child).ok_or(Error::NoSuchChild)?;
-    buffer.write(&RawExitStatus::from(status).to_bytes())?;
-    process::release(parent, child);
-    Ok(0)
 }

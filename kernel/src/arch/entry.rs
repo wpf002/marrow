@@ -216,6 +216,7 @@ extern "sysv64" fn handle_system_call(frame: &mut ExceptionFrame) {
     let arguments = [frame.rdi, frame.rsi, frame.rdx, frame.r10, frame.r8, frame.r9];
     frame.rax = syscall::dispatch(frame.rax, arguments);
     disable_interrupts();
+    process::end_if_ordered();
 }
 
 /// An exception in ring 3 ends the process. In the kernel, every one is fatal but a page fault while
@@ -284,8 +285,12 @@ unsafe extern "sysv64" fn save_interrupted_registers() -> ! {
 /// `iretq` to there would fault in the kernel, so the program gets the exception here.
 extern "sysv64" fn handle_interrupt(frame: &mut ExceptionFrame) {
     interrupts::dispatch(frame.vector);
-    if frame.is_from_user() && !frame.has_canonical_rip() {
+    if !frame.is_from_user() {
+        return;
+    }
+    if !frame.has_canonical_rip() {
         frame.vector = GENERAL_PROTECTION_FAULT as u64;
         process::end_by_exception(frame, 0);
     }
+    process::end_if_ordered();
 }

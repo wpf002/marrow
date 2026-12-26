@@ -42,6 +42,10 @@ pub struct Thread<Stack> {
     pub wake_time: Instant,
     /// What can wake the thread before that time.
     pub channel: Option<WaitChannel>,
+    /// Whether an interruption ends this sleep. Valid only while the thread sleeps.
+    pub can_be_interrupted: bool,
+    /// Set for good once somebody has asked the thread to stop waiting.
+    pub is_interrupted: bool,
     /// The thread that waits for this one to finish.
     pub joiner: Option<ThreadIndex>,
     pub user: Option<UserThread>,
@@ -75,6 +79,8 @@ impl<Stack> ThreadTable<Stack> {
             stack_pointer,
             wake_time: Instant::from_nanoseconds(0),
             channel: None,
+            can_be_interrupted: false,
+            is_interrupted: false,
             joiner: None,
             user: None,
             serial,
@@ -141,9 +147,22 @@ impl ThreadQueue {
         table: &mut ThreadTable<Stack>,
         channel: WaitChannel,
     ) -> Option<ThreadIndex> {
+        self.remove_first(table, |_, thread| thread.channel == Some(channel))
+    }
+
+    /// Takes out `thread`. Returns false if it isn't in this queue.
+    pub fn remove<Stack>(&mut self, table: &mut ThreadTable<Stack>, thread: ThreadIndex) -> bool {
+        self.remove_first(table, |index, _| index == thread).is_some()
+    }
+
+    fn remove_first<Stack>(
+        &mut self,
+        table: &mut ThreadTable<Stack>,
+        matches: impl Fn(ThreadIndex, &Thread<Stack>) -> bool,
+    ) -> Option<ThreadIndex> {
         let mut previous = None;
         let mut candidate = self.first?;
-        while table[candidate].channel != Some(channel) {
+        while !matches(candidate, &table[candidate]) {
             previous = Some(candidate);
             candidate = table[candidate].next?;
         }

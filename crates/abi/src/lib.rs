@@ -55,6 +55,8 @@ pub mod limits {
     pub const IMAGE_PAGES: u64 = 1024;
     /// Pages that a process has from [`Call::Map`](super::Call::Map) at one time.
     pub const MAPPED_PAGES: u64 = 1024;
+    /// Processes in total, counting those that nobody has waited for.
+    pub const PROCESSES: usize = 64;
     /// Children that run or that nobody has waited for. Those that `init` took over don't count.
     pub const CHILDREN: usize = 16;
     /// Bytes in one [`Call::Log`](super::Call::Log).

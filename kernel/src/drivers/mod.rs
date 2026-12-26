@@ -46,9 +46,8 @@ mod kernel_drivers {
     use super::usb::xhci;
     use super::virtio_net;
     use super::{ahci, nvme};
-    use crate::acpi_tables::{DeviceHardware, TableReader, find_device_hardware};
+    use crate::acpi_tables::{DeviceHardware, LegacyInterrupt, TableReader, find_device_hardware};
     use crate::log::{self, Level};
-    #[cfg(feature = "guest-tests")]
     use crate::sync::SpinLock;
     use crate::{info, warning};
     use alloc::sync::Arc;
@@ -77,6 +76,8 @@ mod kernel_drivers {
         },
     ];
 
+    static SERIAL_INTERRUPT: SpinLock<Option<LegacyInterrupt>> = SpinLock::new(None);
+
     #[cfg(feature = "guest-tests")]
     static DEVICES_WITHOUT_DRIVER: SpinLock<Vec<PciDevice>> = SpinLock::new(Vec::new());
 
@@ -97,6 +98,7 @@ mod kernel_drivers {
         };
         attach_io_apics(&hardware.io_apics);
         let keyboard_interrupt = hardware.keyboard_interrupt;
+        *SERIAL_INTERRUPT.lock() = Some(hardware.serial_interrupt);
         attach_pci_devices(hardware);
         // Comes after the USB controllers, whose firmware may have played a PS/2 keyboard until then.
         ps2::init(keyboard_interrupt);
@@ -136,6 +138,11 @@ mod kernel_drivers {
             // It may still do what the firmware or the driver has told it.
             device.stop_dma();
         }
+    }
+
+    /// The interrupt of the first serial port, if the ACPI tables could be read.
+    pub fn serial_interrupt() -> Option<LegacyInterrupt> {
+        *SERIAL_INTERRUPT.lock()
     }
 
     /// Hands a device that has no driver to a test.

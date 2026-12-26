@@ -1,6 +1,6 @@
-//! The files and directories that a process has open.
+//! The files and directories that processes have open.
 
-use abi::limits::OPEN_FILES;
+use abi::limits::{OPEN_FILES, PROCESSES};
 use abi::{Error, OpenFlags, Origin};
 use marrowfs::{Kind, NodeId};
 
@@ -52,44 +52,66 @@ impl OpenFile {
     }
 }
 
-/// A descriptor is an index.
-pub struct OpenFiles([Option<OpenFile>; OPEN_FILES]);
+/// Every descriptor of every process can have an entry of its own, so a process never finds the table
+/// full because of others.
+pub const CAPACITY: usize = PROCESSES * OPEN_FILES;
 
-impl OpenFiles {
-    pub const EMPTY: Self = Self([None; OPEN_FILES]);
+/// An entry of [`OpenFileTable`]. Whoever has one holds a reference.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OpenFileId(u16);
 
-    pub fn has_room(&self) -> bool {
-        self.0.iter().any(Option::is_none)
+const _: () = assert!(CAPACITY <= u16::MAX as usize);
+
+struct Entry {
+    file: OpenFile,
+    references: usize,
+}
+
+/// The files that all processes have open. Descriptors that share an entry share its position.
+pub struct OpenFileTable([Option<Entry>; CAPACITY]);
+
+impl OpenFileTable {
+    pub const EMPTY: Self = Self([const { None }; CAPACITY]);
+
+    /// Adds a file with one reference. `None` if the table is full.
+    pub fn insert(&mut self, file: OpenFile) -> Option<OpenFileId> {
+        let free = self.0.iter().position(Option::is_none)?;
+        self.0[free] = Some(Entry { file, references: 1 });
+        Some(OpenFileId(free as u16))
     }
 
-    /// Returns the lowest free descriptor.
-    pub fn insert(&mut self, file: OpenFile) -> Result<u64, Error> {
-        let free = self.0.iter().position(Option::is_none).ok_or(Error::LimitReached)?;
-        self.0[free] = Some(file);
-        Ok(free as u64)
+    pub fn retain(&mut self, id: OpenFileId) {
+        self.entry(id).references += 1;
     }
 
-    pub fn get(&self, descriptor: u64) -> Result<OpenFile, Error> {
-        let index = usize::try_from(descriptor).map_err(|_| Error::BadDescriptor)?;
-        self.0.get(index).copied().flatten().ok_or(Error::BadDescriptor)
+    /// Closes the file with the last reference.
+    pub fn release(&mut self, id: OpenFileId) {
+        let entry = self.entry(id);
+        entry.references -= 1;
+        if entry.references == 0 {
+            self.0[usize::from(id.0)] = None;
+        }
     }
 
-    pub fn set_position(&mut self, descriptor: u64, position: u64) -> Result<(), Error> {
-        self.entry(descriptor)?.as_mut().ok_or(Error::BadDescriptor)?.position = position;
-        Ok(())
+    pub fn get(&mut self, id: OpenFileId) -> OpenFile {
+        self.entry(id).file
     }
 
-    pub fn close(&mut self, descriptor: u64) -> Result<(), Error> {
-        self.entry(descriptor)?.take().map(drop).ok_or(Error::BadDescriptor)
+    pub fn set_position(&mut self, id: OpenFileId, position: u64) {
+        self.entry(id).file.position = position;
     }
 
+    /// Whether anybody has the file or directory open.
     pub fn contains(&self, node: NodeId) -> bool {
-        self.0.iter().flatten().any(|file| file.node == node)
+        self.0.iter().flatten().any(|entry| entry.file.node == node)
     }
 
-    fn entry(&mut self, descriptor: u64) -> Result<&mut Option<OpenFile>, Error> {
-        let index = usize::try_from(descriptor).map_err(|_| Error::BadDescriptor)?;
-        self.0.get_mut(index).ok_or(Error::BadDescriptor)
+    pub fn count(&self) -> usize {
+        self.0.iter().flatten().count()
+    }
+
+    fn entry(&mut self, id: OpenFileId) -> &mut Entry {
+        self.0[usize::from(id.0)].as_mut().expect("a reference keeps its entry")
     }
 }
 
@@ -108,41 +130,31 @@ mod tests {
     }
 
     #[test]
-    fn the_lowest_free_descriptor_is_used() {
+    fn an_entry_lives_as_long_as_its_references() {
         let file = open("/f");
-        let mut files = OpenFiles::EMPTY;
-        for expected in 0..OPEN_FILES as u64 {
-            assert!(files.has_room());
-            assert_eq!(files.insert(file), Ok(expected));
-        }
-        assert!(!files.has_room());
-        assert_eq!(files.insert(file), Err(Error::LimitReached));
-        for descriptor in [20, 7] {
-            assert_eq!(files.close(descriptor), Ok(()));
-            assert_eq!(files.close(descriptor), Err(Error::BadDescriptor));
-            assert_eq!(files.get(descriptor), Err(Error::BadDescriptor));
-            assert_eq!(files.set_position(descriptor, 1), Err(Error::BadDescriptor));
-        }
-        assert_eq!(files.insert(file), Ok(7));
-        assert_eq!(files.insert(file), Ok(20));
-        for wrong in [OPEN_FILES as u64, 1 << 32, u64::MAX] {
-            assert_eq!(files.get(wrong), Err(Error::BadDescriptor));
-            assert_eq!(files.close(wrong), Err(Error::BadDescriptor));
-        }
+        let mut table = Box::new(OpenFileTable::EMPTY);
+        let [first, second] = [(); 2].map(|()| table.insert(file).unwrap());
+        table.retain(first);
+        table.set_position(first, 5);
+        assert_eq!(table.get(first).position, 5);
+        assert_eq!(table.get(second).position, 0, "each entry has a position of its own");
+        table.release(second);
+        table.release(first);
+        assert_eq!(table.get(first).position, 5);
+        assert!(table.contains(file.node), "it is still open once");
+        table.release(first);
+        assert!(!table.contains(file.node));
+        assert_eq!(table.count(), 0);
     }
 
     #[test]
-    fn every_descriptor_has_a_position_of_its_own() {
+    fn a_full_table_refuses_another_file() {
         let file = open("/f");
-        let mut files = OpenFiles::EMPTY;
-        let [first, second] = [(); 2].map(|()| files.insert(file).unwrap());
-        files.set_position(first, 5).unwrap();
-        assert_eq!(files.get(first).unwrap().position, 5);
-        assert_eq!(files.get(second).unwrap().position, 0);
-        files.close(first).unwrap();
-        assert!(files.contains(file.node), "it is still open once");
-        files.close(second).unwrap();
-        assert!(!files.contains(file.node));
+        let mut table = Box::new(OpenFileTable::EMPTY);
+        let ids: Vec<_> = (0..CAPACITY).map(|_| table.insert(file).unwrap()).collect();
+        assert_eq!(table.insert(file), None);
+        table.release(ids[7]);
+        assert_eq!(table.insert(file), Some(ids[7]));
     }
 
     #[test]

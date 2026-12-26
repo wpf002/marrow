@@ -52,10 +52,25 @@ mod kernel_access {
             Ok(Self { address, byte_length })
         }
 
+        pub fn len(&self) -> usize {
+            self.byte_length
+        }
+
+        pub fn is_empty(&self) -> bool {
+            self.byte_length == 0
+        }
+
         /// The first `byte_length` bytes, which must lie in the buffer.
         pub fn start(&self, byte_length: usize) -> Self {
-            assert!(byte_length <= self.byte_length, "the buffer is shorter");
-            Self { address: self.address, byte_length }
+            self.part(0, byte_length)
+        }
+
+        /// `byte_length` bytes from `offset` on, which must lie in the buffer.
+        pub fn part(&self, offset: usize, byte_length: usize) -> Self {
+            let is_inside = offset <= self.byte_length && byte_length <= self.byte_length - offset;
+            assert!(is_inside, "the buffer is shorter");
+            // Can't overflow, since a buffer that isn't empty lies in user memory.
+            Self { address: self.address.wrapping_add(offset as u64), byte_length }
         }
 
         /// Fills `destination`, which must be as long as the buffer. After an error, any part of it

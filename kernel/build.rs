@@ -12,7 +12,6 @@ const LINKER_SCRIPT: &str = "linker.ld";
 const PROGRAMS_VARIABLE: &str = "MARROW_PROGRAMS";
 /// Relative to this package. This is where cargo puts them unless told otherwise.
 const DEFAULT_PROGRAMS: &str = "../target/x86_64-unknown-none/release";
-const RELEASED_PROGRAMS: [&str; 1] = ["hello"];
 
 fn main() {
     println!("cargo:rerun-if-changed={LINKER_SCRIPT}");
@@ -35,10 +34,10 @@ fn main() {
 fn embed_programs() {
     let directory = env::var_os(PROGRAMS_VARIABLE).map_or(DEFAULT_PROGRAMS.into(), PathBuf::from);
     let directory = path::absolute(directory).expect("the path of the programs is not empty");
-    let test_programs: &[&str] =
+    let programs: &[&str] =
         if env::var_os("CARGO_FEATURE_GUEST_TESTS").is_some() { &TEST_PROGRAMS } else { &[] };
     let mut list = String::from("&[\n");
-    for name in RELEASED_PROGRAMS.iter().chain(test_programs) {
+    for name in programs {
         let file = directory.join(name);
         println!("cargo:rerun-if-changed={}", file.display());
         assert!(

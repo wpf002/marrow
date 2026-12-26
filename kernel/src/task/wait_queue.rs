@@ -1,10 +1,25 @@
 //! Threads that wait for a condition.
 
 use super::table::{ThreadQueue, WaitChannel};
-use super::threads::{SCHEDULER, assert_may_block, switch};
+use super::threads::{SCHEDULER, assert_may_block, is_interrupted, switch, yield_now};
 use crate::sync::SpinLock;
 use crate::{arch, time};
 use core::time::Duration;
+
+/// The thread was asked to stop waiting, because its process is to end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Interrupted;
+
+/// As [`super::sleep`], unless somebody interrupts the thread.
+pub fn sleep_interruptibly(duration: Duration) -> Result<(), Interrupted> {
+    /// Nobody wakes it.
+    static SLEEPERS: WaitQueue = WaitQueue::new();
+    if duration.is_zero() {
+        yield_now();
+        return Ok(());
+    }
+    SLEEPERS.wait_interruptibly(Some(duration), || false).map(drop)
+}
 
 /// Whoever makes the condition true wakes the queue afterwards. Threads and interrupt handlers may
 /// do that, also while they hold a lock.
@@ -53,6 +68,33 @@ impl WaitQueue {
         }
         arch::enable_interrupts();
         holds
+    }
+
+    /// As [`Self::wait_until_timeout`], without a limit if `timeout` is `None`. The wait also ends
+    /// when somebody interrupts the thread, and doesn't begin if that has happened before.
+    pub fn wait_interruptibly(
+        &self,
+        timeout: Option<Duration>,
+        mut condition: impl FnMut() -> bool,
+    ) -> Result<bool, Interrupted> {
+        let deadline = time::now() + timeout.unwrap_or(Duration::MAX);
+        assert_may_block();
+        arch::disable_interrupts();
+        let result = loop {
+            if is_interrupted() {
+                break Err(Interrupted);
+            }
+            if condition() {
+                break Ok(true);
+            }
+            if time::now() >= deadline {
+                break Ok(false);
+            }
+            SCHEDULER.lock().wait_interruptibly_until(self.channel(), deadline);
+            switch();
+        };
+        arch::enable_interrupts();
+        result
     }
 
     fn channel(&self) -> WaitChannel {

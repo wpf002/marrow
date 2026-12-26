@@ -12,4 +12,4 @@ mod wait_queue;
 #[cfg(target_os = "none")]
 pub use threads::*;
 #[cfg(target_os = "none")]
-pub use wait_queue::WaitQueue;
+pub use wait_queue::{Interrupted, WaitQueue, sleep_interruptibly};

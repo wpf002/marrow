@@ -3,6 +3,8 @@
 use crate::framebuffer::{Color, Framebuffer};
 use core::fmt;
 use font::{GLYPH_HEIGHT, GLYPH_WIDTH};
+use terminal::TAB_WIDTH;
+use terminal::output::{BACK, ERASE_TO_END};
 
 pub const BACKGROUND: Color = Color { red: 0x1c, green: 0x18, blue: 0x16 };
 pub const FOREGROUND: Color = Color { red: 0xf0, green: 0xe2, blue: 0xcb };
@@ -15,8 +17,8 @@ pub const MAX_ROWS: usize = 180;
 /// back video memory.
 pub type CellBuffer = [u8; MAX_COLUMNS * MAX_ROWS];
 
-/// The columns left blank where a long line goes on in the next row. No line of the kernel starts
-/// with a blank, so text from a program can't pass for one by filling the row before it.
+/// The columns left blank where a long line of the kernel goes on in the next row. No such line starts
+/// with a blank, so text in it from a program can't pass for one by filling the row before it.
 const CONTINUATION_INDENT: usize = 2;
 
 const BLANK: u8 = b' ';
@@ -36,6 +38,8 @@ pub struct Console<'a> {
     /// exactly full isn't followed by an empty one.
     column: usize,
     row: usize,
+    /// The cell that shows the cursor. There is none until the terminal is used.
+    cursor: Option<(usize, usize)>,
 }
 
 impl<'a> Console<'a> {
@@ -52,17 +56,36 @@ impl<'a> Console<'a> {
         let cells = &mut cells[..columns * rows];
         cells.fill(BLANK);
         framebuffer.fill(BACKGROUND);
-        Ok(Self { framebuffer, cells, columns, rows, column: 0, row: 0 })
+        Ok(Self { framebuffer, cells, columns, rows, column: 0, row: 0, cursor: None })
     }
 
-    fn put(&mut self, character: char) {
-        if character == '\n' {
-            self.start_new_line();
-            return;
+    /// Shows output of the terminal: printable ASCII, tabs, and the bytes in [`terminal::output`].
+    /// Afterwards the cursor is visible.
+    pub fn write_terminal(&mut self, bytes: &[u8]) {
+        self.hide_cursor();
+        for &byte in bytes {
+            match byte {
+                BACK => self.column = self.column.saturating_sub(1),
+                ERASE_TO_END => {
+                    (self.column..self.columns)
+                        .for_each(|column| self.set_cell(column, self.row, BLANK));
+                }
+                _ => self.put(byte.into(), 0),
+            }
+        }
+        self.show_cursor();
+    }
+
+    /// `indent` columns stay blank where a long line goes on in the next row.
+    fn put(&mut self, character: char, indent: usize) {
+        match character {
+            '\n' => return self.start_new_line(),
+            '\t' => return self.advance_to_tab_stop(),
+            _ => {}
         }
         if self.column == self.columns {
             self.start_new_line();
-            self.column = CONTINUATION_INDENT.min(self.columns - 1);
+            self.column = indent.min(self.columns - 1);
         }
         let cell = match character {
             ' '..='~' => character as u8,
@@ -70,6 +93,26 @@ impl<'a> Console<'a> {
         };
         self.set_cell(self.column, self.row, cell);
         self.column += 1;
+    }
+
+    /// Stays in the row.
+    fn advance_to_tab_stop(&mut self) {
+        let stop = ((self.column / TAB_WIDTH + 1) * TAB_WIDTH).min(self.columns);
+        (self.column..stop).for_each(|column| self.set_cell(column, self.row, BLANK));
+        self.column = stop;
+    }
+
+    /// Draws the cell under the cursor with its colours exchanged.
+    fn show_cursor(&mut self) {
+        let column = self.column.min(self.columns - 1);
+        self.cursor = Some((column, self.row));
+        self.draw_cell(column, self.row, BACKGROUND, FOREGROUND);
+    }
+
+    fn hide_cursor(&mut self) {
+        if let Some((column, row)) = self.cursor.take() {
+            self.draw_cell(column, row, FOREGROUND, BACKGROUND);
+        }
     }
 
     fn start_new_line(&mut self) {
@@ -98,15 +141,24 @@ impl<'a> Console<'a> {
             return;
         }
         *current = cell;
+        self.draw_cell(column, row, FOREGROUND, BACKGROUND);
+    }
+
+    fn draw_cell(&mut self, column: usize, row: usize, foreground: Color, background: Color) {
         let position = (column * GLYPH_WIDTH, row * GLYPH_HEIGHT);
-        let glyph = font::glyph(char::from(cell));
-        self.framebuffer.draw_glyph(position, glyph, FOREGROUND, BACKGROUND);
+        let glyph = font::glyph(char::from(self.cells[row * self.columns + column]));
+        self.framebuffer.draw_glyph(position, glyph, foreground, background);
     }
 }
 
 impl fmt::Write for Console<'_> {
     fn write_str(&mut self, text: &str) -> fmt::Result {
-        text.chars().for_each(|character| self.put(character));
+        let had_cursor = self.cursor.is_some();
+        self.hide_cursor();
+        text.chars().for_each(|character| self.put(character, CONTINUATION_INDENT));
+        if had_cursor {
+            self.show_cursor();
+        }
         Ok(())
     }
 }
@@ -122,11 +174,18 @@ mod tests {
     const BACKGROUND_BGRX: u32 = 0x001c_1816;
 
     /// Writes `text` to a screen of the given size and reads the rows back from its pixels.
-    fn render((width, height, stride): (u32, u32, u32), text: &str) -> Vec<String> {
+    fn render(size: (u32, u32, u32), text: &str) -> Vec<String> {
+        render_with(size, |console| console.write_str(text).unwrap())
+    }
+
+    fn render_with(
+        (width, height, stride): (u32, u32, u32),
+        write: impl FnOnce(&mut Console),
+    ) -> Vec<String> {
         let mut memory = Memory::new((width, height, stride), PixelFormat::Bgrx);
         let mut cells = Box::new([0; MAX_COLUMNS * MAX_ROWS]);
         let mut console = Console::new(memory.framebuffer(), &mut cells).unwrap();
-        console.write_str(text).unwrap();
+        write(&mut console);
         assert_edges_are_clean(&memory);
         (0..height as usize / GLYPH_HEIGHT).map(|row| decode_row(&memory, row)).collect()
     }
@@ -146,7 +205,17 @@ mod tests {
                 }
             })
         });
-        (' '..='~').find(|&character| font::glyph(character) == &bitmap).unwrap_or('\u{fffd}')
+        let find = |bitmap: [u8; GLYPH_HEIGHT]| {
+            (' '..='~').find(|&character| font::glyph(character) == &bitmap)
+        };
+        if let Some(character) = find(bitmap) {
+            return character;
+        }
+        // The cursor, which the tests write only over blanks and lower case letters.
+        find(bitmap.map(|row| !row)).map_or('\u{fffd}', |character| match character {
+            ' ' => '_',
+            other => other.to_ascii_uppercase(),
+        })
     }
 
     fn assert_edges_are_clean(memory: &Memory) {
@@ -197,7 +266,43 @@ mod tests {
 
     #[test]
     fn unsupported_characters_show_the_replacement() {
-        assert_eq!(render((32, 16, 32), "a\u{e9}\tb"), ["a\u{fffd}\u{fffd}b"]);
+        assert_eq!(render((32, 16, 32), "a\u{e9}\rb"), ["a\u{fffd}\u{fffd}b"]);
+    }
+
+    #[test]
+    fn the_terminal_wraps_without_an_indent_and_shows_its_cursor() {
+        let show = |parts: &[&[u8]]| {
+            render_with((40, 48, 40), |console| {
+                parts.iter().for_each(|part| console.write_terminal(part));
+            })
+        };
+        assert_eq!(show(&[b"ab"]), ["ab_  ", "     ", "     "]);
+        assert_eq!(show(&[b"abcdefg"]), ["abcde", "fg_  ", "     "]);
+        assert_eq!(show(&[b"abcde"]), ["abcdE", "     ", "     "], "the wrap waits");
+        assert_eq!(show(&[b"ab", b"c\n", b"d"]), ["abc  ", "d_   ", "     "]);
+        assert_eq!(show(&[b"a\nb\nc\nd\n"]), ["c    ", "d    ", "_    "]);
+    }
+
+    #[test]
+    fn the_terminal_moves_back_erases_and_has_tab_stops() {
+        let show = |text: &[u8]| {
+            render_with((160, 16, 160), |console| console.write_terminal(text)).remove(0)
+        };
+        assert_eq!(show(&[b'a', b'b', b'c', BACK, BACK]).trim_end(), "aBc");
+        assert_eq!(show(&[b'a', b'b', b'c', BACK, BACK, ERASE_TO_END]).trim_end(), "a_");
+        assert_eq!(show(&[BACK, BACK, b'x']).trim_end(), "x_");
+        assert_eq!(show(b"a\tb\tc").trim_end(), format!("a{0}b{0}c_", " ".repeat(7)));
+        assert_eq!(show(b"\t\t\t\t"), format!("{}_", " ".repeat(19)), "it stays in the row");
+        assert_eq!(show(b"abcdefgh\tb").trim_end(), format!("abcdefgh{}b_", " ".repeat(8)));
+    }
+
+    #[test]
+    fn kernel_lines_leave_the_cursor_after_them() {
+        let rows = render_with((40, 48, 40), |console| {
+            console.write_terminal(b"$ ");
+            console.write_str("\nabcdefg\n").unwrap();
+        });
+        assert_eq!(rows, ["abcde", "  fg ", "_    "]);
     }
 
     #[test]

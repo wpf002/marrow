@@ -7,6 +7,7 @@ use crate::console::{CellBuffer, Console, MAX_COLUMNS, MAX_ROWS, ScreenTooSmall}
 use crate::framebuffer::{Framebuffer, InvalidFramebuffer};
 use crate::serial::{Registers, Uart, UartAbsent};
 use crate::sync::{SpinLock, ThreadLock};
+use ::terminal::output::NEW_LINE;
 use bootinfo::FramebufferInfo;
 use core::fmt::{self, Write};
 use core::panic::PanicInfo;
@@ -58,7 +59,8 @@ macro_rules! error {
     };
 }
 
-struct Com1;
+/// The registers of the first serial port. Sending is up to this module, and receiving to the terminal.
+pub struct Com1;
 
 impl Com1 {
     const BASE_PORT: u16 = 0x3f8;
@@ -66,7 +68,7 @@ impl Com1 {
 
 impl Registers for Com1 {
     fn read(&self, offset: u16) -> u8 {
-        // SAFETY: COM1's ports are used only by this module, and a UART doesn't access memory.
+        // SAFETY: COM1's ports are used only through this type, and a UART doesn't access memory.
         unsafe { arch::read_port(Self::BASE_PORT + offset) }
     }
 
@@ -79,6 +81,22 @@ impl Registers for Com1 {
 struct Outputs {
     serial: Option<Uart<Com1>>,
     screen: Option<Console<'static>>,
+    /// Whether the terminal has begun a row that isn't complete.
+    has_open_row: bool,
+    /// Where lines of the levels `Info` and `User` go.
+    shows_everything: bool,
+}
+
+impl Outputs {
+    const NONE: Self =
+        Self { serial: None, screen: None, has_open_row: false, shows_everything: true };
+
+    /// Lets the next line of the kernel start in a row of its own.
+    fn end_open_row(&mut self) {
+        if core::mem::take(&mut self.has_open_row) {
+            self.write_str("\n").expect("log outputs never fail");
+        }
+    }
 }
 
 impl Write for Outputs {
@@ -94,7 +112,7 @@ impl Write for Outputs {
 }
 
 /// A line takes milliseconds on a real UART, so interrupts stay enabled while this is held.
-static OUTPUTS: ThreadLock<Outputs> = ThreadLock::new(Outputs { serial: None, screen: None });
+static OUTPUTS: ThreadLock<Outputs> = ThreadLock::new(Outputs::NONE);
 static SCREEN_CELLS: SpinLock<CellBuffer> = SpinLock::new([0; MAX_COLUMNS * MAX_ROWS]);
 
 /// What a panic needs to draw on the screen while the interrupted code holds [`OUTPUTS`].
@@ -144,7 +162,36 @@ pub unsafe fn attach_screen(info: &FramebufferInfo) -> Result<(), AttachError> {
 /// Use through [`info!`](crate::info) and [`error!`](crate::error). Formatting an argument must
 /// not log, because the outputs are locked meanwhile.
 pub fn write(level: Level, message: fmt::Arguments) {
-    write_line(&mut *OUTPUTS.lock(), level.prefix(), message);
+    let mut outputs = OUTPUTS.lock();
+    outputs.end_open_row();
+    let is_for_everyone = !matches!(level, Level::Info | Level::User);
+    if outputs.shows_everything || is_for_everyone {
+        write_line(&mut *outputs, level.prefix(), message);
+    } else if let Some(serial) = &mut outputs.serial {
+        write_line(serial, level.prefix(), message);
+    }
+}
+
+/// Leaves the screen to the terminal, except for warnings and errors.
+pub fn finish_boot() {
+    OUTPUTS.lock().shows_everything = false;
+}
+
+pub fn has_serial() -> bool {
+    OUTPUTS.lock().serial.is_some()
+}
+
+/// Shows output of the terminal: printable ASCII, tabs, and the bytes in [`terminal::output`].
+pub fn write_terminal(bytes: &[u8]) {
+    let Some(&last) = bytes.last() else { return };
+    let mut outputs = OUTPUTS.lock();
+    if let Some(serial) = &mut outputs.serial {
+        serial.write_terminal(bytes);
+    }
+    if let Some(screen) = &mut outputs.screen {
+        screen.write_terminal(bytes);
+    }
+    outputs.has_open_row = last != NEW_LINE;
 }
 
 /// Writes a line without a level to the screen only.
