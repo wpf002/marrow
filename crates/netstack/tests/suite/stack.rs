@@ -3,15 +3,13 @@
 use crate::link::{Link, OWN, PEER, milliseconds, seconds, static_configuration};
 use std::time::Duration;
 
-use crate::packets::{
-    SYN, Segment, arp_frame, checksum, ipv4_frame, repair, sent_frames, tcp_frame, udp_frame,
-};
+use crate::packets::{arp_frame, checksum, ipv4_frame, repair, sent_frames, udp_frame};
 use abi::{DatagramKind, Error, RawNetworkConfiguration, SocketAddress};
 use netstack::{DatagramId, Stack};
 
 const NOBODY: [u8; 4] = [10, 0, 0, 99];
 
-fn send(
+pub fn send(
     stack: &mut Stack,
     id: DatagramId,
     peer: SocketAddress,
@@ -24,7 +22,10 @@ fn send(
     })
 }
 
-fn receive(stack: &mut Stack, id: DatagramId) -> Result<Option<(Vec<u8>, SocketAddress)>, Error> {
+pub fn receive(
+    stack: &mut Stack,
+    id: DatagramId,
+) -> Result<Option<(Vec<u8>, SocketAddress)>, Error> {
     let mut data = Vec::new();
     let received = stack.receive_from(id, 2000, |bytes| {
         data.extend_from_slice(bytes);
@@ -36,7 +37,7 @@ fn receive(stack: &mut Stack, id: DatagramId) -> Result<Option<(Vec<u8>, SocketA
     }))
 }
 
-fn open(stack: &mut Stack, address: [u8; 4], port: u16) -> DatagramId {
+pub fn open(stack: &mut Stack, address: [u8; 4], port: u16) -> DatagramId {
     stack.open_datagram(DatagramKind::Udp, SocketAddress::new(address, port)).unwrap()
 }
 
@@ -282,80 +283,6 @@ fn nothing_is_believed_that_nobody_asked_for() {
     error[2..4].copy_from_slice(&sum);
     stack.receive_frame(&ipv4_frame(PEER, OWN, 1, &error), now);
     assert!(!stack.can_receive(silent));
-}
-
-/// Frames that the stack sends at this moment, but not more than any test expects.
-fn count_frames(stack: &mut Stack, now: Duration) -> usize {
-    const LIMIT: usize = 100;
-    let mut frame = [0; netstack::LARGEST_FRAME];
-    let count = (0..LIMIT).take_while(|_| stack.next_frame(now, &mut frame).is_some()).count();
-    assert!(count < LIMIT, "the stack doesn't come to rest");
-    assert!(stack.next_deadline(now).is_none_or(|deadline| deadline > now), "too early");
-    count
-}
-
-#[test]
-fn many_machines_that_do_not_answer_are_asked_for_in_turn() {
-    const ENTRIES: usize = 32;
-    let mut link = Link::new(12);
-    let stack = &mut link.stacks[0];
-    let mut now = milliseconds(0);
-    for port in [80, 81] {
-        stack.listen(SocketAddress::new([0; 4], port), 16).unwrap();
-    }
-    let sockets: Vec<_> = (0..15).map(|_| open(stack, [0; 4], 0)).collect();
-    let syn = Segment {
-        flags: SYN,
-        sequence: 1,
-        acknowledgement: 0,
-        window: 1000,
-        options: vec![],
-        data: vec![],
-    };
-    for host in 0..60 {
-        let from = ([10, 0, 0, 10 + host], 1000);
-        stack.receive_frame(&tcp_frame(from, (OWN, 80 + u16::from(host % 2)), &syn), now);
-        let peer = SocketAddress::new([10, 0, 0, 100 + host], 7);
-        let sent = stack.send_to(sockets[usize::from(host / 4)], peer, 0, now, |_| Ok(()));
-        assert_eq!(sent, Ok(true));
-    }
-    assert_eq!(count_frames(stack, now), ENTRIES);
-    // 120 addresses in groups of 32 take 4 s each. Later the connections ask again.
-    let mut frames = 0;
-    while let Some(next) = stack.next_deadline(now).filter(|next| *next < seconds(20)) {
-        now = next;
-        frames += count_frames(stack, now);
-    }
-    assert!(frames <= 5 * 3 * ENTRIES, "{frames} requests");
-    for socket in sockets {
-        assert_eq!(receive(stack, socket), Err(Error::Unreachable));
-    }
-}
-
-#[test]
-fn an_address_in_use_stays_known_while_others_are_looked_for() {
-    let mut link = Link::new(13);
-    let _server = open(&mut link.stacks[1], [0; 4], 7);
-    let user = open(&mut link.stacks[0], [0; 4], 0);
-    let peer = SocketAddress::new(PEER, 7);
-    let sockets: Vec<_> = (0..10).map(|_| open(&mut link.stacks[0], [0; 4], 0)).collect();
-    let send_now = |link: &mut Link, socket, peer| {
-        let now = link.now();
-        assert_eq!(link.stacks[0].send_to(socket, peer, 0, now, |_| Ok(())), Ok(true));
-        link.run(milliseconds(10));
-    };
-    send_now(&mut link, user, peer);
-    for host in 0..40 {
-        let nobody = SocketAddress::new([10, 0, 0, 100 + host], 7);
-        send_now(&mut link, sockets[usize::from(host / 4)], nobody);
-        if host % 10 == 0 {
-            send_now(&mut link, user, peer);
-        }
-    }
-    send_now(&mut link, user, peer);
-    link.run(seconds(10));
-    let is_request = |frame: &&[u8]| frame[12..14] == [8, 6] && frame[38..42] == PEER;
-    assert_eq!(link.frames(0).filter(is_request).count(), 1);
 }
 
 #[test]

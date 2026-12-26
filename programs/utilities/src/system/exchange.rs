@@ -38,14 +38,16 @@ pub fn connect(context: &mut Context, options: &Options) -> Result<(), OutputFai
     Ok(())
 }
 
-/// Tries each address of the host, all within the limit.
+/// Tries each address of the host, all within the limit. One that is silent leaves the others
+/// their share of the time.
 fn open(host: &str, port: u16, limit: Duration) -> Result<Connection, Error> {
     let start = clock();
-    let rest = || WaitLimit::AtMost(limit.saturating_sub(clock().saturating_sub(start)));
-    let found = resolve(host, rest())?;
+    let rest = || limit.saturating_sub(clock().saturating_sub(start));
+    let found = resolve(host, WaitLimit::AtMost(rest()))?;
     let mut result = Err(Error::NoSuchName);
-    for &address in found.all() {
-        result = Connection::open(SocketAddress::new(address, port), rest());
+    for (&address, left) in found.all().iter().zip((1..=found.all().len() as u32).rev()) {
+        result =
+            Connection::open(SocketAddress::new(address, port), WaitLimit::AtMost(rest() / left));
         if result.is_ok() {
             break;
         }

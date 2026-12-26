@@ -65,9 +65,10 @@ impl Stack {
     }
 
     fn next_waiting_packet(&mut self, now: Duration, target: &mut [u8]) -> Option<Payload> {
+        let mut can_begin = true;
         let mut index = 0;
         while let Some(&entry) = self.outbox.entries().get(index) {
-            let destination = match self.find_hardware(entry.hop, now) {
+            let destination = match self.find_hardware(entry.hop, now, &mut can_begin) {
                 Lookup::Found(destination) => destination,
                 Lookup::Waiting | Lookup::Unknown => {
                     index += 1;
@@ -86,14 +87,22 @@ impl Stack {
         None
     }
 
-    /// Connections send in turn.
+    /// Connections send in turn, and in turn begin to look for their machines.
     fn next_segment(&mut self, now: Duration, target: &mut [u8]) -> Option<Payload> {
+        let mut can_begin = true;
         let first = self.connection_turn;
         for index in (first..first + limits::CONNECTIONS).map(|index| index % limits::CONNECTIONS) {
             let Some((local, peer)) = self.tcp.sender(index) else { continue };
             let destination = match self.route(peer.address) {
                 Ok(Hop::Loopback) => continue,
-                Ok(hop) => self.find_hardware(hop, now),
+                Ok(hop) => {
+                    let could_begin = can_begin;
+                    let found = self.find_hardware(hop, now, &mut can_begin);
+                    if can_begin != could_begin {
+                        self.connection_turn = index + 1;
+                    }
+                    found
+                }
                 Err(_) => {
                     self.tcp.lose(index, now, target);
                     continue;
@@ -134,11 +143,22 @@ impl Stack {
     }
 
     /// `Unknown` for the loopback, which has no hardware.
-    fn find_hardware(&mut self, hop: Hop, now: Duration) -> Lookup {
+    ///
+    /// Begins to look for a machine only if `can_begin`, which is false afterwards. With one for
+    /// each frame, the packets and the connections share the places that become free. Nobody is
+    /// forgotten, because every beginning leads to a frame and the next call goes on.
+    fn find_hardware(&mut self, hop: Hop, now: Duration, can_begin: &mut bool) -> Lookup {
         match hop {
             Hop::Loopback => Lookup::Unknown,
             Hop::Broadcast => Lookup::Found(ethernet::BROADCAST),
-            Hop::Machine(address) => self.arp.look_up(address, now),
+            Hop::Machine(address) => {
+                if self.arp.peek(address, now) == Lookup::Unknown
+                    && !core::mem::replace(can_begin, false)
+                {
+                    return Lookup::Waiting;
+                }
+                self.arp.look_up(address, now)
+            }
         }
     }
 

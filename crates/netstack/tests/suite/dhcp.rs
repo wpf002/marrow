@@ -184,6 +184,23 @@ fn a_lease_is_asked_for_checked_renewed_and_rebound() {
 }
 
 #[test]
+fn a_server_cannot_make_the_client_renew_all_the_time() {
+    for (renewal, expected) in [(1, 500), (29, 500), (30, 30)] {
+        let mut network = Network::new();
+        network.collect();
+        let times = [58, 4, 0, 0, 0, renewal, 59, 4, 0, 0, 0, 200];
+        let options = [&standard_options(1000)[..], &times].concat();
+        for kind in [OFFER, ACKNOWLEDGE] {
+            let data = answer(network.messages.last().unwrap(), kind, LEASED, &options);
+            network.deliver(ALL, &data);
+        }
+        let count = network.messages.len();
+        network.run_to(seconds(501));
+        assert_eq!(network.messages[count].at, seconds(expected));
+    }
+}
+
+#[test]
 fn the_end_of_a_lease_cuts_off_what_uses_the_address() {
     let mut network = Network::new();
     network.bind(100);
