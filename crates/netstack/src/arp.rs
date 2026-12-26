@@ -18,6 +18,9 @@ const REFRESH_AFTER: Duration = Duration::from_secs(4 * 60);
 const REQUEST_INTERVAL: Duration = Duration::from_secs(1);
 const REQUESTS: u32 = 3;
 const FAILURE_TIME: Duration = Duration::from_secs(5);
+/// How long an entry stays after its last use, even if another address needs the place. Whoever
+/// waits for the address hears of the result in that time.
+const PROTECTED_TIME: Duration = Duration::from_secs(1);
 
 /// Ethernet and IPv4, with addresses of 6 and 4 bytes.
 const FORMAT: [u8; 6] = [0, 1, 8, 0, 6, 4];
@@ -110,10 +113,18 @@ struct Entry {
     used: Duration,
 }
 
+impl Entry {
+    /// When another address may take the place. `None` while this one is being asked for.
+    fn protected_until(&self) -> Option<Duration> {
+        let is_resolving = matches!(self.state, State::Resolving(_));
+        (!is_resolving).then_some(self.used + PROTECTED_TIME)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Lookup {
     Found(HardwareAddress),
-    /// The answer isn't here yet.
+    /// The answer isn't here yet, or there is no place to ask for one.
     Waiting,
     Failed,
     /// Nobody has asked for this address yet.
@@ -154,8 +165,35 @@ impl Resolver {
                 Lookup::Found(hardware)
             }
             Some(State::Failed { until }) if now < until => Lookup::Failed,
-            _ => Lookup::Unknown,
+            // An entry that has run out makes room for its successor.
+            Some(_) => Lookup::Unknown,
+            None if self.entries.len() < ENTRIES || self.replaceable(now).is_some() => {
+                Lookup::Unknown
+            }
+            None => Lookup::Waiting,
         }
+    }
+
+    /// The entry that was in use least recently, if one may go. Addresses that are being asked for
+    /// stay. If they made room for each other, none of the requests would ever come to an end.
+    fn replaceable(&self, now: Duration) -> Option<usize> {
+        let entries = self.entries.iter().enumerate();
+        entries
+            .filter(|(_, entry)| entry.protected_until().is_some_and(|until| until <= now))
+            .min_by_key(|(_, entry)| entry.used)
+            .map(|(index, _)| index)
+    }
+
+    /// When [`Self::look_up`] has something new to say about the address. `None` if that depends
+    /// on a request that is out.
+    pub fn next_news(&self, address: Address, now: Duration) -> Option<Duration> {
+        if self.peek(address, now) != Lookup::Waiting {
+            return Some(now);
+        }
+        if self.entries.iter().any(|entry| entry.address == address) {
+            return None;
+        }
+        self.entries.iter().filter_map(Entry::protected_until).min()
     }
 
     /// Starts to ask for the address if it isn't known, and asks again if it has been for long.
@@ -178,10 +216,8 @@ impl Resolver {
 
     fn begin(&mut self, address: Address, now: Duration) {
         self.entries.retain(|entry| entry.address != address);
-        if self.entries.len() >= ENTRIES
-            && let Some((oldest, _)) =
-                self.entries.iter().enumerate().min_by_key(|(_, entry)| entry.used)
-        {
+        if self.entries.len() >= ENTRIES {
+            let Some(oldest) = self.replaceable(now) else { return };
             self.entries.swap_remove(oldest);
         }
         let state = State::Resolving(Asking::from(now));
@@ -232,6 +268,7 @@ impl Resolver {
             match &mut entry.state {
                 State::Resolving(asking) if asking.sent >= REQUESTS && now >= asking.next => {
                     entry.state = State::Failed { until: now + FAILURE_TIME };
+                    entry.used = now;
                 }
                 // The next packet to this address starts again.
                 State::Resolved { refresh, .. }

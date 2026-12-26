@@ -1,7 +1,11 @@
 //! Sockets, ARP and ICMP over a link between two stacks.
 
 use crate::link::{Link, OWN, PEER, milliseconds, seconds, static_configuration};
-use crate::packets::{arp_frame, checksum, ipv4_frame, repair, sent_frames, udp_frame};
+use std::time::Duration;
+
+use crate::packets::{
+    SYN, Segment, arp_frame, checksum, ipv4_frame, repair, sent_frames, tcp_frame, udp_frame,
+};
 use abi::{DatagramKind, Error, RawNetworkConfiguration, SocketAddress};
 use netstack::{DatagramId, Stack};
 
@@ -198,6 +202,7 @@ fn configurations_are_checked_and_applied() {
         RawNetworkConfiguration { prefix_length: 0, ..good },
         RawNetworkConfiguration { prefix_length: 31, ..good },
         RawNetworkConfiguration { prefix_length: u32::MAX, ..good },
+        RawNetworkConfiguration { prefix_length: 33, gateway: PEER, ..good },
         RawNetworkConfiguration { address: [10, 0, 0, 0], ..good },
         RawNetworkConfiguration { address: [10, 0, 0, 255], ..good },
         RawNetworkConfiguration { address: [127, 0, 0, 1], ..good },
@@ -266,6 +271,139 @@ fn nothing_is_believed_that_nobody_asked_for() {
         stack.receive_frame(&ipv4_frame(PEER, OWN, 1, &error), now);
         assert_eq!(stack.can_receive(socket), is_real);
     }
+
+    // An error about a datagram to nowhere, from a socket that has sent nothing.
+    let silent = open(stack, [0; 4], 8);
+    let mut quoted = sent;
+    quoted[16..20].fill(0);
+    quoted[20..24].copy_from_slice(&[0, 8, 0, 0]);
+    let mut error = [&[3, 3, 0, 0, 0, 0, 0, 0], &quoted[..]].concat();
+    let sum = checksum(&[&error]);
+    error[2..4].copy_from_slice(&sum);
+    stack.receive_frame(&ipv4_frame(PEER, OWN, 1, &error), now);
+    assert!(!stack.can_receive(silent));
+}
+
+/// Frames that the stack sends at this moment, but not more than any test expects.
+fn count_frames(stack: &mut Stack, now: Duration) -> usize {
+    const LIMIT: usize = 100;
+    let mut frame = [0; netstack::LARGEST_FRAME];
+    let count = (0..LIMIT).take_while(|_| stack.next_frame(now, &mut frame).is_some()).count();
+    assert!(count < LIMIT, "the stack doesn't come to rest");
+    assert!(stack.next_deadline(now).is_none_or(|deadline| deadline > now), "too early");
+    count
+}
+
+#[test]
+fn many_machines_that_do_not_answer_are_asked_for_in_turn() {
+    const ENTRIES: usize = 32;
+    let mut link = Link::new(12);
+    let stack = &mut link.stacks[0];
+    let mut now = milliseconds(0);
+    for port in [80, 81] {
+        stack.listen(SocketAddress::new([0; 4], port), 16).unwrap();
+    }
+    let sockets: Vec<_> = (0..15).map(|_| open(stack, [0; 4], 0)).collect();
+    let syn = Segment {
+        flags: SYN,
+        sequence: 1,
+        acknowledgement: 0,
+        window: 1000,
+        options: vec![],
+        data: vec![],
+    };
+    for host in 0..60 {
+        let from = ([10, 0, 0, 10 + host], 1000);
+        stack.receive_frame(&tcp_frame(from, (OWN, 80 + u16::from(host % 2)), &syn), now);
+        let peer = SocketAddress::new([10, 0, 0, 100 + host], 7);
+        let sent = stack.send_to(sockets[usize::from(host / 4)], peer, 0, now, |_| Ok(()));
+        assert_eq!(sent, Ok(true));
+    }
+    assert_eq!(count_frames(stack, now), ENTRIES);
+    // 120 addresses in groups of 32 take 4 s each. Later the connections ask again.
+    let mut frames = 0;
+    while let Some(next) = stack.next_deadline(now).filter(|next| *next < seconds(20)) {
+        now = next;
+        frames += count_frames(stack, now);
+    }
+    assert!(frames <= 5 * 3 * ENTRIES, "{frames} requests");
+    for socket in sockets {
+        assert_eq!(receive(stack, socket), Err(Error::Unreachable));
+    }
+}
+
+#[test]
+fn an_address_in_use_stays_known_while_others_are_looked_for() {
+    let mut link = Link::new(13);
+    let _server = open(&mut link.stacks[1], [0; 4], 7);
+    let user = open(&mut link.stacks[0], [0; 4], 0);
+    let peer = SocketAddress::new(PEER, 7);
+    let sockets: Vec<_> = (0..10).map(|_| open(&mut link.stacks[0], [0; 4], 0)).collect();
+    let send_now = |link: &mut Link, socket, peer| {
+        let now = link.now();
+        assert_eq!(link.stacks[0].send_to(socket, peer, 0, now, |_| Ok(())), Ok(true));
+        link.run(milliseconds(10));
+    };
+    send_now(&mut link, user, peer);
+    for host in 0..40 {
+        let nobody = SocketAddress::new([10, 0, 0, 100 + host], 7);
+        send_now(&mut link, sockets[usize::from(host / 4)], nobody);
+        if host % 10 == 0 {
+            send_now(&mut link, user, peer);
+        }
+    }
+    send_now(&mut link, user, peer);
+    link.run(seconds(10));
+    let is_request = |frame: &&[u8]| frame[12..14] == [8, 6] && frame[38..42] == PEER;
+    assert_eq!(link.frames(0).filter(is_request).count(), 1);
+}
+
+#[test]
+fn a_new_socket_has_nothing_to_do_with_a_closed_one() {
+    let mut link = Link::new(14);
+    let _server = open(&mut link.stacks[1], [0; 4], 7);
+    // Packets to four machines, since only three may wait for the same one.
+    let old = open(&mut link.stacks[0], [0; 4], 0);
+    for host in 0..4 {
+        let peer = SocketAddress::new([10, 0, 0, 90 + host], 7);
+        assert_eq!(send(&mut link.stacks[0], old, peer, b"x"), Ok(true));
+    }
+    link.run(seconds(1));
+    link.stacks[0].close_datagram(old);
+    let new = open(&mut link.stacks[0], [0; 4], 0);
+    assert_eq!(new, old);
+    for _ in 0..3 {
+        assert_eq!(send(&mut link.stacks[0], new, SocketAddress::new(PEER, 7), b"y"), Ok(true));
+    }
+    assert!(link.stacks[0].can_send(new));
+    link.run(seconds(5));
+    assert_eq!(receive(&mut link.stacks[0], new), Ok(None));
+
+    // What a closed socket has sent still goes out, but many of them can't fill the memory.
+    link.stacks[0].close_datagram(new);
+    let dropped = |link: &Link| link.stacks[0].status(link.now()).dropped;
+    let (sent_before, dropped_before) = (link.frames(0).count(), dropped(&link));
+    for _ in 0..12 {
+        let socket = open(&mut link.stacks[0], [0; 4], 0);
+        assert_eq!(send(&mut link.stacks[0], socket, SocketAddress::new(PEER, 7), b"z"), Ok(true));
+        link.stacks[0].close_datagram(socket);
+    }
+    link.run(milliseconds(10));
+    assert_eq!(link.frames(0).count(), sent_before + 8);
+    assert_eq!(dropped(&link), dropped_before + 4);
+}
+
+#[test]
+fn a_connection_never_opens_to_itself() {
+    let mut link = Link::new(15);
+    let connect = |stack: &mut Stack, port| {
+        let peer = SocketAddress::new([127, 0, 0, 1], port);
+        let id = stack.connect(peer, Duration::ZERO).unwrap();
+        SocketAddress::from_bits(stack.addresses(id).local).unwrap().port
+    };
+    // Stacks with the same seed choose the same port.
+    let port = connect(&mut link.stacks[0], 9);
+    assert_ne!(connect(&mut Link::new(15).stacks[0], port), port);
 }
 
 #[test]

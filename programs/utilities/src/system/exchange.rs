@@ -14,6 +14,7 @@ use user::network::{Connection, Listener, parse_address, parse_port, resolve};
 use user::output::OutputFailed;
 use user::process::{Command, WaitLimit, wait, wait_any};
 use user::streams::{Stream, standard};
+use user::system::clock;
 
 const OPENING_TIME: Duration = Duration::from_secs(30);
 const COMMAND_DIRECTORY: &str = "/bin/";
@@ -30,19 +31,21 @@ pub fn connect(context: &mut Context, options: &Options) -> Result<(), OutputFai
         context.fail_use(format_args!("{port}: not a port"));
         return Ok(());
     };
-    match open(host, port, WaitLimit::AtMost(limit)) {
+    match open(host, port, limit) {
         Ok(connection) => exchange(context, host, &connection, !options.has('r')),
         Err(error) => context.fail(host, error),
     }
     Ok(())
 }
 
-/// Tries each address of the host.
-fn open(host: &str, port: u16, limit: WaitLimit) -> Result<Connection, Error> {
-    let found = resolve(host, limit)?;
+/// Tries each address of the host, all within the limit.
+fn open(host: &str, port: u16, limit: Duration) -> Result<Connection, Error> {
+    let start = clock();
+    let rest = || WaitLimit::AtMost(limit.saturating_sub(clock().saturating_sub(start)));
+    let found = resolve(host, rest())?;
     let mut result = Err(Error::NoSuchName);
     for &address in found.all() {
-        result = Connection::open(SocketAddress::new(address, port), limit);
+        result = Connection::open(SocketAddress::new(address, port), rest());
         if result.is_ok() {
             break;
         }

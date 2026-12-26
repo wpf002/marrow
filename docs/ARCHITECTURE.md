@@ -281,13 +281,16 @@ A generator built on ChaCha20 gives initial sequence numbers, ports, and the ids
 
 - Ethernet II with IPv4 and ARP. Frames for other machines, with VLAN tags or with other types are dropped, so there is no IPv6.
 - The ARP cache has 32 entries. An entry is made or changed only by a reply to a request that the stack has sent within the last seconds, from exactly the address that it asked for. Requests by others are answered, but nothing is learned from them, and announcements are ignored. An entry lasts 5 minutes, and is asked for again after 4 if it is in use. A request is repeated twice, a second apart. After that, packets to the address fail as unreachable for 5 seconds.
-- While an address is being resolved, up to 3 packets wait for it. TCP waits without a packet.
+- An address that is being asked for keeps its entry until the answer or the last request's end, and every entry stays for a second after its last use. If no entry can go, packets to further addresses wait without a request.
+- While an address is being resolved, up to 3 packets of sockets wait for it. Echo replies and resets count apart, up to 16 for all addresses. TCP waits without a packet.
 - Packets are checked for version, lengths and the header checksum. Those from group addresses, from the loopback network or from an address of this machine are dropped if they came from the card. Options are skipped.
 - **Fragments are dropped** and counted. The stack never sends any: TCP limits its segments to the size of a frame, and a datagram has at most 1472 bytes. Packets go out without the "don't fragment" flag, so a router on the way can split them, and there is no search for the path's largest packet.
 - The route is the network of the card's address, then the gateway. There is no forwarding. `127.0.0.0/8` and the card's own address lead to the loopback queue, which works without a card.
 - ICMP: echo requests are answered, except those to a broadcast address. Echo sockets receive replies. A UDP packet to a port that nobody has gives "port unreachable". Errors are never sent for broadcasts, for fragments or about ICMP errors, and at most 50 a second. An error that arrives counts only if the packet quoted in it is one that a socket may have sent. There are no redirects.
 
 #### UDP and echo sockets
+
+Up to 4 datagrams of a socket wait for the card. When it is closed they still go out, but only 8 for all closed sockets.
 
 A socket keeps up to 16 KiB of arrived datagrams and drops what comes after. A datagram that is longer than the reader's buffer loses the rest. Broadcasts can be received, and sent to `255.255.255.255`.
 

@@ -153,8 +153,9 @@ impl Stack {
         RawSocketAddresses { local, peer: 0 }
     }
 
-    /// What was sent already still goes out.
+    /// What was sent already still goes out, unless many closed sockets wait for that.
     pub fn close_datagram(&mut self, id: DatagramId) {
         self.sockets.close(id.0);
+        self.dropped += self.outbox.close_socket(id.0) as u64;
     }
 }

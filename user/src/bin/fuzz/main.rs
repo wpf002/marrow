@@ -2,14 +2,21 @@
 #![cfg_attr(target_os = "none", no_std, no_main)]
 
 #[cfg(target_os = "none")]
+mod errors;
+#[cfg(target_os = "none")]
+mod network;
+
+#[cfg(target_os = "none")]
 mod program {
+    use crate::errors::is_possible;
+    use crate::network::LONGEST_NETWORK_WAIT;
     use abi::layout::{
         IMAGE_END, IMAGE_START, MAP_END, MAP_START, PAGE_SIZE, STACK_BOTTOM, STACK_TOP, USER_END,
     };
     use abi::{
-        Call, Error, OpenFlags, RawDirectoryEntry, RawFileStatus, RawNetworkConfiguration,
-        RawNetworkStatus, RawPipe, RawProcessEntry, RawSocketAddresses, RawStartRequest,
-        SocketAddress, StartFlags, decode_result, limits,
+        Call, Error, OpenFlags, RawDirectoryEntry, RawFileStatus, RawNetworkStatus, RawPipe,
+        RawProcessEntry, RawSocketAddresses, RawStartRequest, SocketAddress, StartFlags,
+        decode_result, limits,
     };
     use user::files;
     use user::random::Random;
@@ -20,7 +27,7 @@ mod program {
     user::entry_point!(main);
 
     /// The only place where calls may write. The rest of this program relies on its memory.
-    static mut SCRATCH: [u8; 2 * PAGE_SIZE as usize] = [0; 2 * PAGE_SIZE as usize];
+    pub static mut SCRATCH: [u8; 2 * PAGE_SIZE as usize] = [0; 2 * PAGE_SIZE as usize];
 
     static ARGUMENT_BLOCK: [u8; limits::ARGUMENT_BYTES] = [b'a'; limits::ARGUMENT_BYTES];
 
@@ -106,14 +113,14 @@ mod program {
         }
     }
 
-    struct Fuzzer {
-        random: Random,
+    pub struct Fuzzer {
+        pub random: Random,
         children: [u64; KNOWN_CHILDREN],
         last_mapping: u64,
         /// The descriptor of the last listener at the meeting place, unless something else has it by now.
-        listener: u64,
+        pub listener: u64,
         /// The same for the last datagram socket there.
-        datagram: u64,
+        pub datagram: u64,
         successes: [u32; CALL_COUNT],
         failures: [u32; CALL_COUNT],
         unknown: u32,
@@ -161,30 +168,6 @@ mod program {
         }
         fuzzer.check_variety();
         EXIT_CODE
-    }
-
-    /// In nanoseconds. A connection opens once the kernel's own thread has had its turn, after those
-    /// of the other programs.
-    const LONGEST_NETWORK_WAIT: u64 = 100_000_000;
-
-    /// Where the sockets listen that other calls look for. Programs that run at the same time have
-    /// different process ids, and so different addresses.
-    fn meeting_place() -> u64 {
-        const FIRST_PORT: u64 = 7000;
-        const PORTS: u64 = 1000;
-        let port = FIRST_PORT + system::process_id() % PORTS;
-        SocketAddress::new([127, 0, 0, 1], port as u16).to_bits()
-    }
-
-    /// Leaves something to accept at the meeting place, even if the connection is closed by then.
-    fn leave_a_connection() {
-        let arguments = [meeting_place(), LONGEST_NETWORK_WAIT];
-        // SAFETY: the call uses no memory.
-        if let Ok(connection) = unsafe { system::call(Call::Connect, arguments) } {
-            // SAFETY: as above.
-            let closed = unsafe { system::call(Call::Close, [connection]) };
-            assert_eq!(closed, Ok(0));
-        }
     }
 
     /// True for calls that are allowed and would end, stop or damage the program.
@@ -259,7 +242,7 @@ mod program {
     }
 
     impl Fuzzer {
-        fn pick<const COUNT: usize>(&mut self, values: [u64; COUNT]) -> u64 {
+        pub fn pick<const COUNT: usize>(&mut self, values: [u64; COUNT]) -> u64 {
             values[self.random.below(COUNT as u64) as usize]
         }
 
@@ -331,7 +314,6 @@ mod program {
             let [first, second, third, fourth, ..] = arguments;
             // Low ones are most likely to be open.
             let descriptor = self.random.below(8);
-            let index = self.random.below(3) as usize;
             match Call::from_number(number) {
                 // Mostly empty, since logging is slow.
                 Some(Call::Log) => (*first, *second) = (scratch, self.pick([0, 0, 0, 0, 3, 201])),
@@ -393,44 +375,8 @@ mod program {
                     let above = system::process_id() + 1000;
                     [*first, *second] = [self.pick([0, 0, self.children[0], above]), scratch];
                 }
-                Some(Call::Connect) => {
-                    [*first, *second] = [meeting_place(), self.pick([0, LONGEST_NETWORK_WAIT])];
-                }
-                Some(Call::Listen) => {
-                    *first = self.pick([0, meeting_place(), meeting_place()]);
-                    *second = self.random.below(20);
-                }
-                Some(Call::Accept | Call::SocketAddresses) => {
-                    [*first, *second] = [self.pick([descriptor, self.listener]), scratch];
-                }
-                Some(Call::OpenDatagram) => {
-                    let port = self.pick([0, meeting_place()]);
-                    [*first, *second] = [1 + self.random.below(2), port];
-                }
-                Some(Call::SendTo | Call::ReceiveFrom) => {
-                    [*first, *second] = [self.pick([descriptor, self.datagram]), scratch];
-                    *third = self.pick([0, 1, 1472, 1473]);
-                    let is_sending = number == Call::SendTo as u64;
-                    *fourth = if is_sending { meeting_place() } else { scratch };
-                }
-                Some(Call::ShutDown) => *first = descriptor,
-                Some(Call::SetTimeout) => [*first, *second] = [descriptor, 0],
-                Some(Call::Resolve) => {
-                    [*first, *second] = text_range(["localhost", "10.1.2.3", "a..b"][index]);
-                    [*third, *fourth] = [scratch, 0];
-                }
-                Some(Call::NetworkStatus) => *first = scratch,
-                Some(Call::ConfigureNetwork) => {
-                    let mode = self.random.below(4) as u32;
-                    let configuration = RawNetworkConfiguration { mode, ..Default::default() };
-                    let place = &raw mut SCRATCH;
-                    // SAFETY: as in `start_request`.
-                    unsafe {
-                        place.cast::<RawNetworkConfiguration>().write_unaligned(configuration);
-                    }
-                    *first = place as u64;
-                }
-                _ => {}
+                Some(call) => self.make_network_call_plausible(call, scratch, arguments),
+                None => {}
             }
         }
 
@@ -552,31 +498,6 @@ mod program {
                     let pipe = unsafe { (first as *const RawPipe).read_unaligned() };
                     self.pipes.add(pipe);
                 }
-                Call::Connect | Call::Listen | Call::Accept | Call::OpenDatagram => {
-                    // Otherwise a later call could wait without end.
-                    // SAFETY: the call uses no memory.
-                    let limited = unsafe { system::call(Call::SetTimeout, [value, 0]) };
-                    assert_eq!(limited, Ok(0));
-                    if call == Call::Listen && first == meeting_place() {
-                        self.listener = value;
-                        leave_a_connection();
-                    }
-                    if call == Call::OpenDatagram && second == meeting_place() {
-                        self.datagram = value;
-                        let arguments = [value, 0, 0, meeting_place()];
-                        // SAFETY: an empty datagram uses no memory. It fails for a socket for echo
-                        // requests, which must have eight bytes.
-                        let _ = unsafe { system::call(Call::SendTo, arguments) };
-                    }
-                }
-                Call::SendTo => assert_eq!(value, third),
-                Call::ReceiveFrom => assert!(value <= third),
-                Call::ShutDown
-                | Call::SetTimeout
-                | Call::SocketAddresses
-                | Call::NetworkStatus
-                | Call::ConfigureNetwork => assert_eq!(value, 0),
-                Call::Resolve => assert_eq!(value, 1),
                 Call::NextProcess if value == 1 => {
                     // SAFETY: as above.
                     let entry = unsafe { (second as *const RawProcessEntry).read_unaligned() };
@@ -586,6 +507,7 @@ mod program {
                 // It needs the terminal, which a program that calls at random would wait for.
                 Call::ReadLine => panic!("a pipe or a file passed for a terminal"),
                 Call::Yield | Call::Sleep | Call::Clock | Call::Exit => {}
+                _ => self.check_network_call(call, value, arguments),
             }
         }
 
@@ -610,7 +532,7 @@ mod program {
         }
     }
 
-    fn text_range(text: &str) -> [u64; 2] {
+    pub fn text_range(text: &str) -> [u64; 2] {
         [text.as_ptr() as u64, text.len() as u64]
     }
 
@@ -628,179 +550,6 @@ mod program {
                 | Call::SpawnFile
                 | Call::Start
         )
-    }
-
-    /// Errors of every call with a path.
-    const fn is_possible_for_path(error: Error) -> bool {
-        matches!(
-            error,
-            Error::BadAddress
-                | Error::TooLong
-                | Error::BadPath
-                | Error::NotFound
-                | Error::NotDirectory
-                | Error::NoFilesystem
-        )
-    }
-
-    /// Errors of a peer.
-    const fn is_possible_for_socket(error: Error) -> bool {
-        matches!(
-            error,
-            Error::ConnectionRefused
-                | Error::ConnectionReset
-                | Error::TimedOut
-                | Error::Unreachable
-        )
-    }
-
-    const fn is_possible(call: Call, error: Error) -> bool {
-        match call {
-            Call::Log => matches!(error, Error::BadAddress | Error::TooLong),
-            Call::Map => {
-                matches!(error, Error::InvalidArgument | Error::LimitReached | Error::OutOfMemory)
-            }
-            Call::Unmap => matches!(error, Error::InvalidArgument),
-            Call::Spawn => matches!(
-                error,
-                Error::BadAddress
-                    | Error::TooLong
-                    | Error::NoSuchProgram
-                    | Error::LimitReached
-                    | Error::OutOfMemory
-            ),
-            Call::Wait => matches!(error, Error::BadAddress | Error::NoSuchChild),
-            Call::Open => {
-                is_possible_for_path(error)
-                    || matches!(
-                        error,
-                        Error::InvalidArgument
-                            | Error::LimitReached
-                            | Error::AlreadyExists
-                            | Error::IsDirectory
-                            | Error::NoSpace
-                    )
-            }
-            Call::Close => matches!(error, Error::BadDescriptor),
-            Call::Read => {
-                is_possible_for_socket(error)
-                    || matches!(
-                        error,
-                        Error::BadDescriptor | Error::BadAddress | Error::IsDirectory
-                    )
-            }
-            Call::Write => {
-                is_possible_for_socket(error)
-                    || matches!(
-                        error,
-                        Error::BadDescriptor
-                            | Error::BadAddress
-                            | Error::BrokenPipe
-                            | Error::FileTooLarge
-                            | Error::NoSpace
-                    )
-            }
-            Call::Seek => {
-                matches!(error, Error::BadDescriptor | Error::InvalidArgument | Error::NotSeekable)
-            }
-            Call::Status => is_possible_for_path(error),
-            Call::StatusOfOpen => matches!(error, Error::BadDescriptor | Error::BadAddress),
-            Call::ReadDirectory => {
-                matches!(error, Error::BadDescriptor | Error::BadAddress | Error::NotDirectory)
-            }
-            Call::MakeDirectory => {
-                is_possible_for_path(error)
-                    || matches!(error, Error::AlreadyExists | Error::NoSpace)
-            }
-            Call::Remove => {
-                is_possible_for_path(error)
-                    || matches!(error, Error::Busy | Error::DirectoryNotEmpty)
-            }
-            Call::Rename => {
-                is_possible_for_path(error)
-                    || matches!(
-                        error,
-                        Error::Busy
-                            | Error::AlreadyExists
-                            | Error::InvalidArgument
-                            | Error::NoSpace
-                    )
-            }
-            Call::Sync => matches!(error, Error::NoFilesystem),
-            Call::SpawnFile => {
-                is_possible_for_path(error)
-                    || matches!(
-                        error,
-                        Error::IsDirectory
-                            | Error::BadExecutable
-                            | Error::LimitReached
-                            | Error::OutOfMemory
-                    )
-            }
-            Call::Start => {
-                is_possible(Call::SpawnFile, error)
-                    || matches!(
-                        error,
-                        Error::InvalidArgument
-                            | Error::BadDescriptor
-                            | Error::NotTerminal
-                            | Error::NotPermitted
-                    )
-            }
-            Call::WaitAny => matches!(error, Error::BadAddress | Error::NoSuchChild),
-            Call::Terminate => matches!(error, Error::NoSuchProcess | Error::NotPermitted),
-            Call::Pipe => {
-                matches!(error, Error::BadAddress | Error::LimitReached | Error::OutOfMemory)
-            }
-            Call::ReadLine => matches!(error, Error::BadDescriptor | Error::NotTerminal),
-            Call::NextProcess | Call::NetworkStatus => matches!(error, Error::BadAddress),
-            Call::Connect => {
-                is_possible_for_socket(error)
-                    || matches!(
-                        error,
-                        Error::InvalidArgument | Error::LimitReached | Error::NoNetwork
-                    )
-            }
-            Call::Listen | Call::OpenDatagram => matches!(
-                error,
-                Error::InvalidArgument
-                    | Error::LimitReached
-                    | Error::AddressInUse
-                    | Error::NoNetwork
-            ),
-            Call::Accept => matches!(
-                error,
-                Error::BadDescriptor | Error::BadAddress | Error::LimitReached | Error::TimedOut
-            ),
-            Call::SendTo | Call::ReceiveFrom => {
-                is_possible_for_socket(error)
-                    || matches!(
-                        error,
-                        Error::BadDescriptor
-                            | Error::BadAddress
-                            | Error::InvalidArgument
-                            | Error::TooLong
-                            | Error::NoNetwork
-                    )
-            }
-            Call::ShutDown => {
-                is_possible_for_socket(error)
-                    || matches!(error, Error::BadDescriptor | Error::BrokenPipe)
-            }
-            Call::SetTimeout => matches!(error, Error::BadDescriptor),
-            Call::SocketAddresses => matches!(error, Error::BadDescriptor | Error::BadAddress),
-            Call::Resolve => matches!(
-                error,
-                Error::BadAddress
-                    | Error::TooLong
-                    | Error::InvalidArgument
-                    | Error::LimitReached
-                    | Error::NoNetwork
-                    | Error::TimedOut
-            ),
-            Call::ConfigureNetwork => matches!(error, Error::BadAddress | Error::InvalidArgument),
-            Call::Exit | Call::Yield | Call::Sleep | Call::ProcessId | Call::Clock => false,
-        }
     }
 }
 

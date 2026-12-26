@@ -21,20 +21,20 @@ pub(crate) struct Socket {
     /// One that `receive_from` hasn't reported yet.
     pub error: Option<Error>,
     queue: Vec<u8>,
-    peers: [SocketAddress; REMEMBERED_PEERS],
+    peers: [Option<SocketAddress>; REMEMBERED_PEERS],
     next_peer: usize,
 }
 
 impl Socket {
     pub fn remember(&mut self, peer: SocketAddress) {
-        if !self.peers.contains(&peer) {
-            self.peers[self.next_peer] = peer;
+        if !self.has_sent_to(peer) {
+            self.peers[self.next_peer] = Some(peer);
             self.next_peer = (self.next_peer + 1) % REMEMBERED_PEERS;
         }
     }
 
     pub fn has_sent_to(&self, peer: SocketAddress) -> bool {
-        self.peers.contains(&peer)
+        self.peers.contains(&Some(peer))
     }
 
     pub fn failure(&self) -> Option<Error> {
@@ -101,7 +101,7 @@ impl Sockets {
             is_cut_off: false,
             error: None,
             queue,
-            peers: [SocketAddress::default(); REMEMBERED_PEERS],
+            peers: [None; REMEMBERED_PEERS],
             next_peer: 0,
         });
         Ok(index)

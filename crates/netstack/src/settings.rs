@@ -18,9 +18,11 @@ pub(crate) struct Settings {
 pub(crate) fn static_settings(configuration: &RawNetworkConfiguration) -> Option<Settings> {
     let RawNetworkConfiguration { prefix_length, address, gateway, name_servers, .. } =
         *configuration;
+    if !(1..=30).contains(&prefix_length) {
+        return None;
+    }
     let network = Network { address, prefix_length };
-    let has_valid_address =
-        (1..=30).contains(&prefix_length) && is_host(address) && network.has_place_for(address);
+    let has_valid_address = is_host(address) && network.has_place_for(address);
     let gateway = (gateway != UNSPECIFIED).then_some(gateway);
     let has_valid_gateway =
         gateway.is_none_or(|gateway| gateway != address && network.has_place_for(gateway));

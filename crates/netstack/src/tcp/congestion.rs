@@ -12,7 +12,8 @@ pub(crate) struct Congestion {
     threshold: u32,
     segment: u32,
     duplicates: u32,
-    /// The end of what had been sent at the last loss.
+    /// The end of what had been sent at the last loss. It follows the acknowledgements, so that it
+    /// never lies half the circle behind them.
     recover: Sequence,
     is_recovering: bool,
 }
@@ -45,6 +46,7 @@ impl Congestion {
             self.window = (self.window.saturating_sub(count) + refill).max(self.segment);
             return true;
         }
+        self.recover = self.recover.max(end.previous());
         let growth = if self.window < self.threshold {
             count.min(self.segment)
         } else {
@@ -128,5 +130,17 @@ mod tests {
         assert!(!congestion.acknowledge(7000, highest, 0));
         assert_eq!(congestion.window, 2000);
         assert_eq!([(); 3].map(|()| congestion.repeat(highest, at(30_000))), [false; 3]);
+    }
+
+    #[test]
+    fn a_loss_is_seen_at_once_after_any_number_of_bytes() {
+        let mut congestion = Congestion::new(1000, Sequence(0), false);
+        let mut end = Sequence(0);
+        for _ in 0..5 {
+            end = end.after(1 << 29);
+            congestion.acknowledge(1 << 29, end, 0);
+        }
+        let highest = end.after(9000);
+        assert_eq!([(); 3].map(|()| congestion.repeat(end, highest)), [false, false, true]);
     }
 }

@@ -189,7 +189,7 @@ Unverified:
 | 2026-12-26 | A socket for all addresses survives the loss of the card's address | It still works for 127.0.0.1 and for the next address |
 | 2026-12-26 | `SetTimeout` limits the whole call, and all that share a socket have one limit | The limit belongs to the socket, as its position belongs to a file |
 | 2026-12-26 | The sender thread looks for work itself before it sleeps, and its own changes don't wake it | Otherwise it never slept while a timer was near |
-| 2026-12-26 | A lease under a minute is refused | The client renews at most once a minute |
+| 2026-12-26 | A lease under a minute is refused | The client renews at most every 30 seconds, whatever the server says |
 | 2026-12-26 | If the CPU has no random numbers, the key comes from the jitter of two clocks, with a warning | The network works in every virtual machine, and the log says what is weaker |
 | 2026-12-26 | The harness has a virtual host that uses the same crate for TCP, and QEMU's network as a second one | The first can fail and attack as the test says. The second shows that the TCP also works with a foreign one |
 | 2026-12-26 | `make run` gives the machine a network card, and forwards ports only from 127.0.0.1 | The network can be tried, and nobody else on the host's network can reach the guest |

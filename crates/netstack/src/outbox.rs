@@ -21,6 +21,8 @@ pub(crate) enum Hop {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Owner {
     Socket(usize),
+    /// Sockets that were closed before their packets had left.
+    ClosedSockets,
     /// Answers to packets that came in.
     Control,
     Resolver,
@@ -28,16 +30,21 @@ pub(crate) enum Owner {
 }
 
 const SOCKET_PACKETS: usize = 4;
+const CLOSED_SOCKET_PACKETS: usize = 8;
 const CONTROL_PACKETS: usize = 16;
 const RESOLVER_PACKETS: usize = 8;
 const DHCP_PACKETS: usize = 2;
-const PACKETS: usize =
-    limits::DATAGRAM_SOCKETS * SOCKET_PACKETS + CONTROL_PACKETS + RESOLVER_PACKETS + DHCP_PACKETS;
+const PACKETS: usize = limits::DATAGRAM_SOCKETS * SOCKET_PACKETS
+    + CLOSED_SOCKET_PACKETS
+    + CONTROL_PACKETS
+    + RESOLVER_PACKETS
+    + DHCP_PACKETS;
 
 impl Owner {
     const fn share(self) -> usize {
         match self {
             Self::Socket(_) => SOCKET_PACKETS,
+            Self::ClosedSockets => CLOSED_SOCKET_PACKETS,
             Self::Control => CONTROL_PACKETS,
             Self::Resolver => RESOLVER_PACKETS,
             Self::Dhcp => DHCP_PACKETS,
@@ -110,6 +117,20 @@ impl Outbox {
         let entry = self.entries.remove(index);
         self.free.push(entry.slot);
         entry
+    }
+
+    /// Lets the packets of a socket go without it, so that none of them concerns the next socket
+    /// with this number. Returns how many had no room.
+    pub fn close_socket(&mut self, index: usize) -> usize {
+        let owned = |entry: &Entry| entry.owner == Owner::Socket(index);
+        while self.has_room(Owner::ClosedSockets)
+            && let Some(entry) = self.entries.iter_mut().find(|entry| owned(entry))
+        {
+            entry.owner = Owner::ClosedSockets;
+        }
+        let count = self.entries.len();
+        self.discard(owned);
+        count - self.entries.len()
     }
 
     pub fn discard(&mut self, mut is_unwanted: impl FnMut(&Entry) -> bool) {

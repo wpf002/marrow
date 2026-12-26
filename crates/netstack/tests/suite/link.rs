@@ -99,12 +99,16 @@ impl Link {
 
     /// Lets both stacks do all they can at this moment.
     pub fn settle(&mut self) {
+        /// More than any test needs at one moment.
+        const MOST_FRAMES: usize = 10_000;
+        let first = self.sent.len();
         loop {
             let mut did_work = false;
             for sender in 0..2 {
                 let mut frame = [0; LARGEST_FRAME];
                 while let Some(length) = self.stacks[sender].next_frame(self.now, &mut frame) {
                     self.put(sender, &frame[..length]);
+                    assert!(self.sent.len() - first < MOST_FRAMES, "the stacks don't come to rest");
                     did_work = true;
                 }
                 while self.stacks[sender].deliver_loopback(self.now) {

@@ -34,11 +34,15 @@ impl Stack {
         if peer.address == UNSPECIFIED || peer.port == 0 {
             return Err(Error::InvalidArgument);
         }
-        if self.route(peer.address)? == Hop::Broadcast {
+        let hop = self.route(peer.address)?;
+        if hop == Hop::Broadcast {
             return Err(Error::Unreachable);
         }
-        let port =
-            self.choose_port(|stack, port| !stack.tcp.has_port(port)).ok_or(Error::LimitReached)?;
+        // With the peer's own port on this machine, the connection would open to itself.
+        let is_peer = |port| hop == Hop::Loopback && port == peer.port;
+        let port = self
+            .choose_port(|stack, port| !stack.tcp.has_port(port) && !is_peer(port))
+            .ok_or(Error::LimitReached)?;
         let local = SocketAddress::new(self.source_for(peer.address), port);
         let (generator, changes) = (&mut self.generator, &mut self.changes);
         self.tcp.connect((local, peer), now, generator, changes).map(ConnectionId)

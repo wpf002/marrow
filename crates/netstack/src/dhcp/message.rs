@@ -35,6 +35,7 @@ const RENEWAL_TIME: u8 = 58;
 const REBINDING_TIME: u8 = 59;
 
 const SHORTEST_LEASE: u32 = 60;
+const SHORTEST_RENEWAL: u32 = SHORTEST_LEASE / 2;
 /// Stands for a lease without an end.
 const NO_END: u32 = u32::MAX;
 
@@ -172,7 +173,9 @@ fn read_grant(address: Address, options: &Options<'_>) -> Option<Grant> {
     let default = (end / 2, end - end / 8);
     let (renewal, rebinding) = number(RENEWAL_TIME)
         .zip(number(REBINDING_TIME))
-        .filter(|(renewal, rebinding)| 0 < *renewal && renewal < rebinding && *rebinding < end)
+        .filter(|(renewal, rebinding)| {
+            (SHORTEST_RENEWAL..*rebinding).contains(renewal) && *rebinding < end
+        })
         .unwrap_or(default);
     let times = (end != NO_END).then_some(Times { renewal, rebinding, end });
     Some(Grant { network, gateway, name_servers, times })

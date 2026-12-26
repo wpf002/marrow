@@ -219,26 +219,27 @@ impl Stack {
     /// When `next_frame` or `deliver_loopback` has work next. Not after `now` if it has some
     /// already.
     pub fn next_deadline(&self, now: Duration) -> Option<Duration> {
-        let has_packet = self.outbox.entries().iter().any(|entry| self.can_go(entry.hop, now));
+        let packet = self.outbox.entries().iter().filter_map(|entry| self.can_go(entry.hop, now));
         let arp = self.arp.next_deadline(now).filter(|_| self.has_link());
-        let has_segment = (0..limits::CONNECTIONS)
-            .filter_map(|index| self.tcp.sender(index))
-            .any(|(_, peer)| self.route(peer.address).map_or(true, |hop| self.can_go(hop, now)));
-        let is_ready = has_packet || has_segment;
+        let segment =
+            (0..limits::CONNECTIONS).filter_map(|index| self.tcp.sender(index)).filter_map(
+                |(_, peer)| self.route(peer.address).map_or(Some(now), |hop| self.can_go(hop, now)),
+            );
         let dhcp = self.dhcp.next_deadline(now).filter(|_| self.hardware.is_some());
-        [is_ready.then_some(now), arp, self.tcp.next_deadline(), dhcp, self.dns.next_deadline()]
+        [packet.min(), segment.min(), arp, self.tcp.next_deadline(), dhcp, self.dns.next_deadline()]
             .into_iter()
             .flatten()
             .min()
     }
 
-    /// Whether a packet can be sent now, or is known not to arrive.
-    fn can_go(&self, hop: Hop, now: Duration) -> bool {
+    /// When a packet can be sent, is known not to arrive, or can have its machine looked for.
+    /// `None` if something else has to happen first.
+    fn can_go(&self, hop: Hop, now: Duration) -> Option<Duration> {
         match hop {
-            Hop::Loopback => true,
-            Hop::Broadcast => self.has_link(),
+            Hop::Loopback => Some(now),
+            Hop::Broadcast => self.has_link().then_some(now),
             Hop::Machine(address) => {
-                self.has_link() && self.arp.peek(address, now) != Lookup::Waiting
+                self.has_link().then(|| self.arp.next_news(address, now)).flatten()
             }
         }
     }

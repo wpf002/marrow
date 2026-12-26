@@ -7,6 +7,10 @@ impl Sequence {
         Self(self.0.wrapping_add(count))
     }
 
+    pub fn previous(self) -> Self {
+        Self(self.0.wrapping_sub(1))
+    }
+
     /// How far this one is past `start`.
     pub fn distance_from(self, start: Self) -> u32 {
         self.0.wrapping_sub(start.0)
