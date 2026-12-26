@@ -42,6 +42,28 @@ cd marrow
 
 `make run` starts a machine with a PS/2 keyboard and the image on a SATA disk. It has no network card.
 
+## Using the Shell
+
+`make run` ends its boot at the prompt `/$ ` of the shell, both in the QEMU window and in the terminal that ran `make`. Type in either one. Close the QEMU window to stop the machine, because Ctrl+C in the terminal goes to MarrowOS. Run `sync` first to be sure that the last changes are on the disk. The system also writes them every 5 seconds.
+
+`help` lists the programs, and `help ls` shows the options of one. For example:
+
+```text
+/$ mkdir notes
+/$ echo 'milk and bread' > notes/list
+/$ cat notes/list | grep milk | wc -l
+1
+```
+
+| Keys | Effect |
+|---|---|
+| Up, Down | Earlier and later commands |
+| Ctrl+C | End the running command |
+| Ctrl+D | End of the input. At an empty prompt it ends the shell, and `init` starts a new one |
+| Ctrl+\\ | End everything that was started from this shell |
+
+`sh file` runs a script. [The architecture document](docs/ARCHITECTURE.md) describes the grammar, the programs with their options and the exit statuses.
+
 The QEMU commands use the UEFI firmware from Homebrew's QEMU. Set `MARROW_FIRMWARE` to the path of another x86_64 firmware image to use that instead.
 
 ## Writing a USB Stick
@@ -78,6 +100,7 @@ Boot from the stick through the computer's UEFI boot menu with Secure Boot turne
 | `kernel/` | Kernel |
 | `crates/` | `no_std` libraries shared between components |
 | `user/` | The runtime for user programs, `hello`, and the programs of the guest tests |
+| `programs/` | `init`, the shell and the utilities |
 | `tools/` | Host-side image builder and QEMU test runner |
 | `docs/` | Architecture, roadmap and status |
 
