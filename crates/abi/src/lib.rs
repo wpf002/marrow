@@ -13,10 +13,16 @@
 //! register is zero.
 #![cfg_attr(not(test), no_std)]
 
+mod desktop;
 mod files;
 mod network;
 mod processes;
+mod users;
 
+pub use desktop::{
+    InputKind, RawDisplay, RawInputEvent, RawPair, RawPollEntry, RawRectangle, Readiness, buttons,
+    modifiers,
+};
 pub use files::{FileKind, OpenFlags, Origin, RawDirectoryEntry, RawFileStatus};
 pub use network::{
     Address, DatagramKind, LeaseState, NAME_SERVERS, NetworkMode, RawNetworkConfiguration,
@@ -26,6 +32,7 @@ pub use processes::{
     ExitStatus, InvalidExitStatus, ProcessState, RawExitStatus, RawPipe, RawProcessEntry,
     RawStartRequest, StartFlags,
 };
+pub use users::{Access, FIRST_USER, Mode, SAME_USER, SYSTEM_USER};
 
 /// Where the parts of a process lie. Everything else in the lower half stays unmapped.
 pub mod layout {

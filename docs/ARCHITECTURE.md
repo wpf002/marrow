@@ -180,7 +180,7 @@ User code enters through `SYSCALL`. The number is in `rax`, arguments in `rdi`, 
 | `Rename` | Old path, length, new path, length | 0. Replaces a file by a file |
 | `Sync` | | 0 once all changes so far are safe |
 | `SpawnFile` | Path, length, argument | Id of the child |
-| `Start` | Address of a request: path, argument block, three descriptors, flags, group | Id of the child |
+| `Start` | Address of a request: path, argument block, three descriptors, flags, group, session, user | Id of the child |
 | `WaitAny` | Address for the status, nanoseconds | Id of the child, or 0 if none ended in that time |
 | `Terminate` | Id | 0 |
 | `Pipe` | Address for two descriptors | 0 |
@@ -198,6 +198,22 @@ User code enters through `SYSCALL`. The number is in `rax`, arguments in `rdi`, 
 | `Resolve` | Name, length, address for 8 addresses, nanoseconds | Number of addresses |
 | `NetworkStatus` | Address for the status | 0 |
 | `ConfigureNetwork` | Address of a configuration | 0 |
+| `Poll` | Address of entries, count up to 32, nanoseconds | Number of entries that are ready, or 0 after that time |
+| `CreateChannel` | Address for two descriptors | 0 |
+| `Send` | Channel, message, length 1 to 128, descriptor to attach or `u32::MAX` | 0. `WouldBlock` if the queue is full |
+| `Receive` | Channel, buffer of 128 bytes, address for the attached descriptor | Length. `WouldBlock` if the queue is empty, `BrokenPipe` if nothing comes any more |
+| `CreateSharedMemory` | Bytes | Descriptor |
+| `MapSharedMemory` | Descriptor, 0 to read or 1 to write too | Address |
+| `UnmapSharedMemory` | Address | 0 |
+| `OpenDisplay` | Address for the size | Descriptor. `Busy` if another process has it |
+| `Present` | Display, shared memory, address of rectangles, count up to 32 | 0 |
+| `ReadInput` | Display, address for events, count up to 64 | Number of events. 0 if there are none |
+| `CreateTerminal` | Columns 20 to 512, rows 4 to 256, address for two descriptors | 0 |
+| `ResizeTerminal` | The window's side, columns, rows | 0 |
+| `ReadSecret` | Descriptor, buffer, length | Bytes read, as `Read`. The terminal shows nothing of the line |
+| `SetAccess` | Path, length, owner or `u32::MAX`, mode or `u32::MAX` | 0 |
+| `UserId` | | The caller's user, and in the upper 32 bits the one who started it |
+| `Random` | Buffer, length up to 256 | 0 |
 
 - Paths are absolute. `.` and `..` are refused, so programs resolve them themselves. Repeated slashes and one at the end are ignored.
 - A process has at most 32 descriptors. The lowest free number is used first.
@@ -465,9 +481,59 @@ All give 0 if everything worked, 1 if something failed, and 2 for wrong options,
 | `wc [-c] [-l] [-w] [FILE…]` | Counts lines, words and bytes |
 | `yes [TEXT]` | Prints a line until it is ended |
 
+### Users and permissions
+
+A user is a number. 0 is the system, which `init`, the desktop and the login run as and for which the kernel checks nothing. Accounts start at 1000. There are no groups of users.
+
+- A process has the user of its parent. Only the system can start one as another user. A child of `RUNS_AS_OWNER` runs as the owner of its file, and `UserId` tells it who started it. `/bin/admin` and `/bin/user` are the only such files.
+- A file or directory has an owner and a mode: read, write and run for the owner, and the same for everybody else. The owner's own rights count for the owner. Reading a directory lists it, writing it adds, removes and renames entries, and running it leads to what lies below. Rights are checked when a path is resolved and a file is opened, not at each read.
+- What a user makes belongs to them, with mode `rw- r--` for files and `rwx r-x` for directories. The owner can change the mode. Only the system can change the owner or set `RUNS_AS_OWNER`, and a write or a new owner takes that bit away.
+- `/`, `/bin` and `/system` belong to the system. `/system/accounts` is readable for nobody else. Each account has `/home/NAME`, which is closed to others.
+- `Terminate` reaches the caller itself and processes of the same user. The system can end all but `init`. Within one user nothing is protected, because all of that user's programs can change the same files anyway.
+- `ConfigureNetwork` and `OpenDisplay` are for the system. One user can have 48 of the 64 processes and 48 of the 64 connections, so the login and the system can always go on.
+
+#### Accounts
+
+`/system/accounts` has one line for each account: name, number, whether it is an administrator, and the password as `argon2id`, version 19, memory, passes, lanes, salt and hash in hexadecimal. Names have 1 to 32 characters out of `a` to `z`, `0` to `9`, `-` and `_`, and begin with a letter. Passwords have 8 to 128 printable ASCII characters.
+
+- The hash is Argon2id (RFC 9106) with 19 MiB, 2 passes and 1 lane, a salt of 16 random bytes and a hash of 32 bytes. `crates/argon2` implements the RFC with BLAKE2b (RFC 7693) and passes the test vectors of both. Its memory is a shared memory object that nobody else has.
+- The file is replaced by a rename after a `Sync`, so it is always whole. A lock file with the id of its process keeps changes apart. A lock whose process has ended doesn't count, and `init` removes any at the start.
+- `/bin/authenticate` checks a password or makes an account for the login and the desktop. Name and password come through a pipe, never as arguments, which `ps` could show. An unknown name costs the same time and gives the same answer as a wrong password.
+- Each attempt is counted in `/system/failures` before the password is checked, and a right one sets the count back. From the third failure in a row on, the answer waits 1, 2, 4 and so on up to 30 seconds. Unknown names share one count. Attempts at the same time each count, and the count survives a restart.
+- Without any account the first screen asks for a name and a password. That account is an administrator. There is no default password.
+- `/bin/admin COMMAND` lets an administrator run one command as the system after their password. `/bin/user` lists, adds and removes accounts and changes passwords.
+
+#### Sessions
+
+A session is a process that the system starts with `NEW_SESSION`, everything below it, and what the system adds later. When its first process ends, the kernel ends the rest. The first process of a login on the desktop is `/bin/session`, which waits for its channel to the desktop to close. So logging out, and also a crash of the desktop, ends everything that the user started, whatever user it runs as.
+
+#### Start
+
+`init` keeps two programs running: `/bin/desktop`, if there is a screen, and `/bin/login` at the machine's terminal. While the desktop has the screen, the terminal's text goes only to the serial port, and keyboards belong to the desktop. If the desktop ends three times within ten seconds each, `init` leaves the screen to the terminal, whose login then takes the keyboard. So a machine without a screen is used over the serial port, one without a mouse with the keyboard, and one on which the desktop fails with the terminal.
+
+If `/system/startup` holds the word `shell`, `init` instead starts `/bin/sh` as the system at the terminal and no desktop. Only the system can write the file and no image contains it. The test cases from before M9 add it to their own copy of the image.
+
 ### Graphics
 
-The compositor is a user process that owns the framebuffer. Clients draw into shared-memory surfaces and exchange events with it over IPC channels.
+`/bin/desktop` is the compositor, the window manager and the login screen in one program that runs as the system. It has the screen, all input, and one channel for each window. The kernel knows no windows: it only provides the display, input events, shared memory, channels and terminals.
+
+- **Display.** One process at a time can open it. It draws into a shared memory object of its own, `width * height` pixels without gaps, and `Present` copies rectangles of that to the framebuffer. The kernel does the copy, so it alone deals with the stride and pixel format of the firmware, and nothing of a program's stays mapped to the hardware. A panic takes the screen back. When the descriptor is closed, the console shows its text again.
+- **Shared memory.** An object has a fixed size and is cleared when it is made. Descriptors and mappings hold it, and it is free with the last of them. It can be mapped for reading only, and never for running. The compositor maps window surfaces read-only and takes nothing from them but pixels, for which every value is valid, so nothing that it has checked can change later. All objects together take at most half of the memory that was free at boot, and those made by one process at most 128 MiB.
+- **Channels.** Both ends send and receive messages of up to 128 bytes, 32 in each direction. Neither call waits. A message can carry one descriptor for a shared memory object, and nothing else, so channels can't hold each other. `Poll` waits for channels, pipes, terminals and the display together.
+- **Windows.** The desktop starts each program with one end of a channel as descriptor 0, and that channel is its one window. There is no other way to get one. A program has no name or number for the window, the pixels or the input of another. `crates/windows` holds the messages, the checks on them, and all rules for stacking, focus, moving and resizing, and is tested on the host.
+- **Drawing.** A program draws into its surface and sends the damaged rectangle. It sends the next one after the desktop has said that the last is on the screen. The desktop collects damage, composes the damaged parts in its own memory from back to front with the pointer on top, and presents only those, at most 60 times a second. A pixel changes on the screen only to its final value. Without damage or input the desktop sleeps without a time limit.
+- **Programs that misbehave.** A message that breaks a rule closes the window. The desktop takes at most 16 messages from a channel in one round. If the queue to a program is full, pointer movement is dropped and other events are lost. A window that hasn't answered a request to close for 3 seconds can be ended by force. There are at most 12 windows.
+- **Size.** Everything is laid out from the size of the screen. From 1400 rows on, fonts and distances are doubled, from 2800 rows on tripled.
+
+| Keys | Do |
+|---|---|
+| Alt+Tab, Alt+Shift+Tab | Next or previous window |
+| Alt+F4 | Close |
+| Alt+F7, Alt+F8 | Move or resize with the arrows. Enter keeps the change, Escape takes it back |
+| Alt+F10 | Maximize or restore |
+| Ctrl+Escape, or the system key | Panel, then Left, Right and Enter |
+
+A window of the terminal has a terminal of the kernel. `CreateTerminal` gives the side of the window and the side of the programs. Keys that are written to the first are edited by the same line editor, and what programs write is read from it. Each terminal has its own keys, line, history, size and foreground group, and there are 12 besides that of the machine. When the window's side is closed, the kernel ends the programs whose terminal it was.
 
 ## Testing
 
