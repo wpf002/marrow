@@ -117,6 +117,8 @@ mod program {
         pub random: Random,
         children: [u64; KNOWN_CHILDREN],
         last_mapping: u64,
+        /// The descriptor of the last open directory, unless something else has it by now.
+        directory: u64,
         /// The descriptor of the last listener at the meeting place, unless something else has it by now.
         pub listener: u64,
         /// The same for the last datagram socket there.
@@ -142,6 +144,7 @@ mod program {
             random: Random::new(seed),
             children: [0; KNOWN_CHILDREN],
             last_mapping: 0,
+            directory: 0,
             listener: 0,
             datagram: 0,
             successes: [0; CALL_COUNT],
@@ -353,8 +356,9 @@ mod program {
                     [*first, *third] = [descriptor, self.random.below(3)];
                     *second = self.pick([0, 0, 1, 5000, 1 << 24, 1_u64.wrapping_neg()]);
                 }
-                Some(Call::StatusOfOpen | Call::ReadDirectory) => {
-                    [*first, *second] = [descriptor, scratch];
+                Some(Call::StatusOfOpen) => [*first, *second] = [descriptor, scratch],
+                Some(Call::ReadDirectory) => {
+                    [*first, *second] = [self.pick([descriptor, self.directory]), scratch];
                 }
                 Some(Call::SpawnFile) if self.random.below(16) == 0 => {
                     let path = PROGRAM_FILE;
@@ -473,7 +477,13 @@ mod program {
                 }
                 Call::Wait => assert!(first != 0 && first != system::process_id()),
                 Call::ProcessId => assert_ne!(value, 0),
-                Call::Open => assert!(value < limits::OPEN_FILES as u64),
+                Call::Open => {
+                    assert!(value < limits::OPEN_FILES as u64);
+                    // Longer paths may name files.
+                    if second <= DIRECTORY.len() as u64 {
+                        self.directory = value;
+                    }
+                }
                 Call::Read | Call::Write => {
                     assert!(value <= third.min(limits::TRANSFER_BYTES as u64));
                     self.pipes.moved(first, value);
