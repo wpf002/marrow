@@ -131,6 +131,7 @@ fn guard_exception_stacks() -> Result<(), MemoryError> {
 
 #[cfg(feature = "guest-tests")]
 fn finish() -> ! {
+    crate::random_numbers::start();
     crate::guest_tests::run()
 }
 

@@ -61,7 +61,7 @@ impl Fuzzer {
                 let is_sending = call == Call::SendTo;
                 *fourth = if is_sending { meeting_place() } else { scratch };
             }
-            Call::ShutDown => *first = descriptor,
+            Call::ShutDown => *first = self.pick([descriptor, self.connection]),
             Call::SetTimeout => [*first, *second] = [descriptor, 0],
             Call::Resolve => {
                 let index = self.random.below(3) as usize;
@@ -92,6 +92,9 @@ impl Fuzzer {
                 // SAFETY: the call uses no memory.
                 let limited = unsafe { system::call(Call::SetTimeout, [value, 0]) };
                 assert_eq!(limited, Ok(0));
+                if matches!(call, Call::Connect | Call::Accept) {
+                    self.connection = value;
+                }
                 if call == Call::Listen && first == meeting_place() {
                     self.listener = value;
                     leave_a_connection();

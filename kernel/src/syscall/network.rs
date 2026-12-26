@@ -10,7 +10,7 @@ use crate::{net, process};
 use abi::limits::{DATAGRAM_BYTES, HOST_NAME_BYTES, RESOLVED_ADDRESSES, TRANSFER_BYTES};
 use abi::{
     Address, DatagramKind, Error, RawNetworkConfiguration, RawNetworkStatus, RawSocketAddresses,
-    SocketAddress,
+    SYSTEM_USER, SocketAddress,
 };
 use core::time::Duration;
 use netstack::{ConnectionId, DatagramId};
@@ -129,6 +129,9 @@ pub fn status(address: u64) -> CallResult {
 }
 
 pub fn configure(address: u64) -> CallResult {
+    if process::current_user() != SYSTEM_USER {
+        return Err(Error::NotPermitted);
+    }
     let mut bytes = [0; size_of::<RawNetworkConfiguration>()];
     copy_from_user(address, &mut bytes)?;
     net::configure(&RawNetworkConfiguration::from_bytes(&bytes)).map(|()| 0)
