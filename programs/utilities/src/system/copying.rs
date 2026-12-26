@@ -10,33 +10,44 @@ use user::path::{is_within, join, last_name};
 
 const BUFFER_BYTES: usize = 64 * 1024;
 const SAME: &str = "is the same as the target";
+const ALREADY_WRITTEN: &str = "has the same target as one before it";
 const INTO_ITSELF: &str = "can't go into itself";
 
 pub fn cp(context: &mut Context, options: &Options) -> Result<(), OutputFailed> {
     for_each_target(context, options, |context, source, target| match status(source) {
         Ok(at) if at.kind == FileKind::Directory && !options.has('r') => {
             context.fail(source, Error::IsDirectory);
+            false
         }
-        Ok(_) => copy_all(context, source, target),
-        Err(error) => context.fail(source, error),
+        Ok(_) => {
+            copy_all(context, source, target);
+            true
+        }
+        Err(error) => {
+            context.fail(source, error);
+            false
+        }
     });
     Ok(())
 }
 
 pub fn mv(context: &mut Context, options: &Options) -> Result<(), OutputFailed> {
-    for_each_target(context, options, |context, source, target| {
-        if let Err(error) = rename(source, target) {
+    for_each_target(context, options, |context, source, target| match rename(source, target) {
+        Ok(()) => true,
+        Err(error) => {
             context.fail(source, error);
+            false
         }
     });
     Ok(())
 }
 
-/// Finds out where each source goes, refuses what makes no sense, and hands the rest to `action`.
+/// Finds out where each source goes, refuses what makes no sense, and hands the rest to `action`,
+/// which returns whether it wrote the target. A later source can't replace what an earlier one wrote.
 fn for_each_target(
     context: &mut Context,
     options: &Options,
-    mut action: impl FnMut(&mut Context, &str, &str),
+    mut action: impl FnMut(&mut Context, &str, &str) -> bool,
 ) {
     // There are at least two, because the table of commands asks for them.
     let Some((target, sources)) = options.operands.split_last() else {
@@ -47,6 +58,7 @@ fn for_each_target(
         context.fail(target, Error::NotDirectory);
         return;
     }
+    let mut written: Vec<String> = Vec::new();
     for source in sources {
         let resolved = match resolve(source) {
             Ok(resolved) => resolved,
@@ -59,8 +71,16 @@ fn for_each_target(
             Some(name) if is_directory => join(target, name),
             _ => String::from(*target),
         };
+        if written.contains(&target) {
+            context.fail_with(source, ALREADY_WRITTEN);
+            continue;
+        }
         match check(source, &resolved, &target) {
-            Ok(()) => action(context, source, &target),
+            Ok(()) => {
+                if action(context, source, &target) {
+                    written.push(target);
+                }
+            }
             Err(reason) => context.fail_with(source, reason),
         }
     }

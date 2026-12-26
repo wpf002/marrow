@@ -13,7 +13,7 @@ const NOTHING_FOUND: u8 = 1;
 const SEARCH_FAILED: u8 = 2;
 
 pub fn cat(context: &mut Context, options: &Options) -> Result<(), OutputFailed> {
-    context.for_each_input(options.operands, |context, _, input| {
+    context.for_each_other_input(options.operands, |context, _, input| {
         for_each_piece(input, |piece| {
             context.output.write(piece)?;
             // Whoever waits at the other end gets each part as it comes.
@@ -53,7 +53,7 @@ pub fn grep(context: &mut Context, options: &Options) -> Result<(), OutputFailed
     };
     let shows_names = paths.len() > 1;
     let mut has_any = false;
-    context.for_each_input(paths, |context, name, input| {
+    context.for_each_other_input(paths, |context, name, input| {
         let prefix = if shows_names { (name, ":") } else { ("", "") };
         let mut line = Vec::new();
         let (mut number, mut count) = (0_u64, 0_u64);

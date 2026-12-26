@@ -94,6 +94,25 @@ cp: x: not a directory
 mv: missing: not found
 mv: /bin: can't go into itself
 mv: file: is the same as the target
+/$ mkdir a b d; echo one > a/f; echo two > b/f
+/$ mv a/f b/f d; echo $?; cat d/f b/f
+mv: b/f: has the same target as one before it
+1
+one
+two
+/$ cp d/f b/f a; echo $?; cat a/f
+cp: b/f: has the same target as one before it
+1
+one
+/$ cp missing/f b/f a; cat a/f; rm -r a b d
+cp: missing/f: not found
+two
+/$ cat file >> file; echo $?; grep t < file >> file; echo $?; cat file
+cat: file: is the output too
+1
+grep: standard input: is the output too
+2
+text
 /$ rm; rm /; rm -r / /bin/..; rm /bin; rm missing; echo $?
 rm: too few arguments
 rm: /: can't remove the root directory

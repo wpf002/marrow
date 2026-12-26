@@ -1,6 +1,6 @@
 //! Buffered input.
 
-use crate::files::File;
+use crate::files::{File, Status};
 use crate::streams::{Stream, standard};
 use abi::Error;
 use alloc::vec::Vec;
@@ -42,6 +42,10 @@ impl Input {
 
     fn new(source: Source) -> Self {
         Self { source, buffer: Vec::new(), position: 0 }
+    }
+
+    pub fn status(&self) -> Result<Status, Error> {
+        self.source.file().status()
     }
 
     /// Returns what has been read but not used, after reading more if that is nothing. It is empty

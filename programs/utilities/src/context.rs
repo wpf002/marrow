@@ -2,6 +2,7 @@
 
 use crate::commands;
 use crate::options::{Options, Problem};
+use abi::FileKind;
 use core::fmt::Display;
 use user::arguments::Arguments;
 use user::error_line;
@@ -9,6 +10,7 @@ use user::filesystem::open_to_read;
 use user::input::Input;
 use user::message::describe;
 use user::output::{Output, OutputFailed};
+use user::streams::{Stream, standard};
 
 pub const FAILURE: u8 = 1;
 pub const WRONG_USE: u8 = 2;
@@ -72,6 +74,25 @@ impl Context<'_> {
 
     pub fn show_help(&mut self, name: &str) -> Result<(), OutputFailed> {
         commands::write_help(name, |text| self.output.write(text.as_bytes()))
+    }
+
+    /// As [`Self::for_each_input`], for commands that write while they read. Refuses a file that is the
+    /// standard output as well, because they would read what they have written without end.
+    pub fn for_each_other_input(
+        &mut self,
+        paths: &[&str],
+        mut action: impl FnMut(&mut Self, &str, &mut Input) -> Result<(), InputError>,
+    ) -> Result<(), OutputFailed> {
+        let output = standard(Stream::Output).and_then(|output| output.status().ok());
+        let output = output.filter(|output| output.kind == FileKind::File);
+        self.for_each_input(paths, |context, name, input| {
+            let status = input.status()?;
+            if status.kind == FileKind::File && output.is_some_and(|at| at.node == status.node) {
+                context.fail_with(name, "is the output too");
+                return Ok(());
+            }
+            action(context, name, input)
+        })
     }
 
     /// Opens each file, or the standard input if there is none, and hands it to `action`. Reports the
