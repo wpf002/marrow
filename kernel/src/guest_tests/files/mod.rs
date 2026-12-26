@@ -54,11 +54,11 @@ pub fn on_root(test: impl FnOnce() -> bool) -> bool {
 }
 
 pub fn write() -> bool {
-    on_root(|| run("files", argument::WRITE, SUCCESS))
+    on_root(|| run("file-work", argument::WRITE, SUCCESS))
 }
 
 pub fn check() -> bool {
-    on_root(|| run("files", argument::CHECK, SUCCESS))
+    on_root(|| run("file-work", argument::CHECK, SUCCESS))
 }
 
 /// Goes on until the host cuts the power.
@@ -75,7 +75,7 @@ pub fn calls() -> bool {
 }
 
 pub fn fill() -> bool {
-    on_root(|| run("files", argument::FILL, SUCCESS))
+    on_root(|| run("file-work", argument::FILL, SUCCESS))
 }
 
 /// The host stops the disk from answering for a while.
@@ -84,13 +84,13 @@ pub fn silence() -> bool {
     const TIME_LIMIT_MILLISECONDS: u64 = 3500;
     on_root(|| {
         TEST_TIME_LIMIT_MILLISECONDS.store(TIME_LIMIT_MILLISECONDS, Ordering::Relaxed);
-        run("files", argument::SYNC_SILENT_DISK, SUCCESS)
+        run("file-work", argument::SYNC_SILENT_DISK, SUCCESS)
     })
 }
 
 /// The host has damaged a directory and an inode.
 pub fn damage() -> bool {
-    mount(&block_devices()) && run("files", argument::READ_DAMAGED, SUCCESS)
+    mount(&block_devices()) && run("file-work", argument::READ_DAMAGED, SUCCESS)
 }
 
 /// Two programs that use files, one that computes and one that watches its registers.
@@ -98,8 +98,8 @@ pub fn load() -> bool {
     const ROUNDS: u64 = 80_000_000;
     on_root(|| {
         run_together(&[
-            ("files", argument::WORK | 1, SUCCESS),
-            ("files", argument::WORK | 2, SUCCESS),
+            ("file-work", argument::WORK | 1, SUCCESS),
+            ("file-work", argument::WORK | 2, SUCCESS),
             ("spinner", ROUNDS, ExitStatus::Exited(spinner::EXIT_CODE)),
             ("registers", registers::ALONE | 9, SUCCESS),
         ])
@@ -153,7 +153,7 @@ pub fn errors() -> bool {
     for (behaviour, error) in cases {
         disk.set(behaviour);
         let number = (error as i64).unsigned_abs();
-        if !run("files", argument::FAILING_SYNC | number, SUCCESS) {
+        if !run("file-work", argument::FAILING_SYNC | number, SUCCESS) {
             error!("files-errors: with {behaviour:?}");
             return false;
         }
@@ -161,7 +161,7 @@ pub fn errors() -> bool {
             task::sleep(LONGER_THAN_COMMIT_INTERVAL);
         }
         disk.set(Behaviour::Works);
-        if !run("files", argument::SYNC, SUCCESS) {
+        if !run("file-work", argument::SYNC, SUCCESS) {
             error!("files-errors: after {behaviour:?}");
             return false;
         }
@@ -172,7 +172,7 @@ pub fn errors() -> bool {
 /// A disk that can't be flushed can't be written to safely.
 pub fn read_only() -> bool {
     failing_root(Behaviour::FlushesFail).is_some()
-        && run("files", argument::READ_ONLY, SUCCESS)
+        && run("file-work", argument::READ_ONLY, SUCCESS)
         && matches!(spawn_hello().map(process::wait), Ok(Some(SUCCESS)))
 }
 

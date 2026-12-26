@@ -18,7 +18,7 @@ pub struct PhysicalLayout {
     /// Where the first page of [`elf::Image::address_range`] was loaded.
     pub kernel_image: u64,
     pub boot_stack: u64,
-    pub framebuffer: Range<u64>,
+    pub framebuffer: Option<Range<u64>>,
     /// Loader code that runs across the switch to the new page tables.
     pub handoff_code: Range<u64>,
 }
@@ -52,7 +52,6 @@ pub fn kernel_mappings(
             page_size: PageSize::Small,
         })
         .collect();
-    let framebuffer = whole_pages(&layout.framebuffer);
     let handoff_code = whole_pages(&layout.handoff_code);
     mappings.extend([
         Mapping {
@@ -72,14 +71,6 @@ pub fn kernel_mappings(
             page_size: PageSize::Large,
         },
         Mapping {
-            virtual_address: FRAMEBUFFER_BASE,
-            physical_address: framebuffer.start,
-            byte_length: framebuffer.end - framebuffer.start,
-            permissions: Permissions::ReadWrite,
-            caching: Caching::Uncached,
-            page_size: PageSize::Small,
-        },
-        Mapping {
             virtual_address: handoff_code.start,
             physical_address: handoff_code.start,
             byte_length: handoff_code.end - handoff_code.start,
@@ -88,6 +79,14 @@ pub fn kernel_mappings(
             page_size: PageSize::Small,
         },
     ]);
+    mappings.extend(layout.framebuffer.as_ref().map(whole_pages).map(|framebuffer| Mapping {
+        virtual_address: FRAMEBUFFER_BASE,
+        physical_address: framebuffer.start,
+        byte_length: framebuffer.end - framebuffer.start,
+        permissions: Permissions::ReadWrite,
+        caching: Caching::Uncached,
+        page_size: PageSize::Small,
+    }));
     mappings
 }
 
@@ -131,7 +130,7 @@ mod tests {
         let layout = PhysicalLayout {
             kernel_image: 0x50_0000,
             boot_stack: 0x60_0000,
-            framebuffer: 0x8000_0800..0x8000_1800,
+            framebuffer: Some(0x8000_0800..0x8000_1800),
             handoff_code: 0x70_0ff0..0x70_1010,
         };
         let mappings = kernel_mappings(&segments, &layout, 0x1000_0000);
@@ -154,8 +153,8 @@ mod tests {
                 (KERNEL_IMAGE_BASE + 0x4000, 0x50_3000, 0x2000, Permissions::ReadWrite),
                 (KERNEL_STACKS_BASE + 0x1000, 0x60_0000, 0x2_0000, Permissions::ReadWrite),
                 (DIRECT_MAP_BASE, 0, 0x1000_0000, Permissions::ReadWrite),
-                (FRAMEBUFFER_BASE, 0x8000_0000, 0x2000, Permissions::ReadWrite),
                 (0x70_0000, 0x70_0000, 0x2000, Permissions::ReadExecute),
+                (FRAMEBUFFER_BASE, 0x8000_0000, 0x2000, Permissions::ReadWrite),
             ]
         );
         let uncached: Vec<u64> = mappings
@@ -165,5 +164,10 @@ mod tests {
             .collect();
         assert_eq!(uncached, [FRAMEBUFFER_BASE]);
         assert_eq!(framebuffer_address(0x8000_0800), FRAMEBUFFER_BASE + 0x800);
+
+        let without_screen = PhysicalLayout { framebuffer: None, ..layout };
+        let mappings = kernel_mappings(&segments, &without_screen, 0x1000_0000);
+        assert_eq!(mappings.len(), summary.len() - 1);
+        assert!(mappings.iter().all(|mapping| mapping.caching == Caching::WriteBack));
     }
 }

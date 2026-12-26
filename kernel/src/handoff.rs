@@ -91,7 +91,9 @@ fn check_contents(address: u64, info: &BootInfo) -> Result<(), HandoffError> {
     }
     check_inside_direct_map(address, info.direct_map_size)?;
 
-    let framebuffer = &info.framebuffer;
+    let Some(framebuffer) = info.screen() else {
+        return Ok(());
+    };
     let mmio_range = layout::FRAMEBUFFER_BASE..layout::KERNEL_IMAGE_BASE;
     let end = framebuffer.virtual_address.checked_add(framebuffer.byte_length);
     if !mmio_range.contains(&framebuffer.virtual_address)
@@ -172,6 +174,12 @@ mod tests {
 
         let info = BootInfo { direct_map_size: 0x2000, ..valid() };
         assert_eq!(check_contents(ADDRESS, &info), Err(HandoffError::OutsideDirectMap(ADDRESS)));
+    }
+
+    #[test]
+    fn a_machine_without_a_screen_is_accepted() {
+        let info = BootInfo { framebuffer: FramebufferInfo::ABSENT, ..valid() };
+        assert_eq!(check_contents(ADDRESS, &info), Ok(()));
     }
 
     #[test]

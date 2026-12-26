@@ -36,7 +36,7 @@ name = "file-calls"
 required-features = ["test-programs"]
 
 [[bin]]
-name = "files"
+name = "file-work"
 required-features = ["test-programs"]
 
 [[bin]]

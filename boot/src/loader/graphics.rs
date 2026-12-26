@@ -6,24 +6,34 @@ use alloc::vec::Vec;
 use boot::display::{DisplayMode, ModeChoice, choose_mode};
 use boot::plan::framebuffer_address;
 use bootinfo::{FramebufferInfo, PixelFormat};
+use uefi::Handle;
 use uefi::boot::{self as firmware, OpenProtocolAttributes, OpenProtocolParams, ScopedProtocol};
 use uefi::proto::console::gop::{self, GraphicsOutput, Mode, ModeInfo};
-use uefi::{Handle, Status};
 
 /// Takes the first display that has a usable mode. Firmware may list displays without one, such
-/// as a virtual display that mirrors to several physical ones.
-pub fn select_framebuffer() -> Result<FramebufferInfo, LoaderError> {
+/// as a virtual display that mirrors to several physical ones. `None` if no display can be used.
+/// The system then runs on the serial port alone.
+pub fn select_framebuffer() -> Option<FramebufferInfo> {
     let handles = match firmware::find_handles::<GraphicsOutput>() {
-        Err(error) if error.status() == Status::NOT_FOUND => Vec::new(),
-        result => result.map_err(LoaderError::firmware("list displays"))?,
-    };
-    for handle in handles {
-        let mut display = open_display(handle).map_err(LoaderError::firmware("open a display"))?;
-        if set_drawable_mode(&mut display)? {
-            return describe_framebuffer(&mut display);
+        Ok(handles) => handles,
+        Err(error) => {
+            log!("no display: {}", error.status());
+            return None;
         }
-    }
-    Err(LoaderError::NoLinearFramebuffer)
+    };
+    handles.into_iter().find_map(|handle| match prepare_display(handle) {
+        Ok(framebuffer) => Some(framebuffer),
+        Err(error) => {
+            log!("display left out: {error}");
+            None
+        }
+    })
+}
+
+fn prepare_display(handle: Handle) -> Result<FramebufferInfo, LoaderError> {
+    let mut display = open_display(handle).map_err(LoaderError::firmware("open the display"))?;
+    set_drawable_mode(&mut display)?;
+    describe_framebuffer(&mut display)
 }
 
 fn open_display(handle: Handle) -> uefi::Result<ScopedProtocol<GraphicsOutput>> {
@@ -34,18 +44,16 @@ fn open_display(handle: Handle) -> uefi::Result<ScopedProtocol<GraphicsOutput>> 
     unsafe { firmware::open_protocol(params, OpenProtocolAttributes::GetProtocol) }
 }
 
-/// Returns false if the display has no mode the kernel can draw in.
-fn set_drawable_mode(display: &mut GraphicsOutput) -> Result<bool, LoaderError> {
+fn set_drawable_mode(display: &mut GraphicsOutput) -> Result<(), LoaderError> {
     let modes: Vec<Mode> = display.modes().collect();
     let available: Vec<DisplayMode> = modes.iter().map(|mode| describe_mode(mode.info())).collect();
     match choose_mode(&describe_mode(&display.current_mode_info()), &available) {
-        None => return Ok(false),
-        Some(ModeChoice::KeepCurrent) => {}
-        Some(ModeChoice::Switch(index)) => display
-            .set_mode(&modes[index])
-            .map_err(LoaderError::firmware("set the display mode"))?,
+        None => Err(LoaderError::NoLinearFramebuffer),
+        Some(ModeChoice::KeepCurrent) => Ok(()),
+        Some(ModeChoice::Switch(index)) => {
+            display.set_mode(&modes[index]).map_err(LoaderError::firmware("set the display mode"))
+        }
     }
-    Ok(true)
 }
 
 fn describe_mode(info: &ModeInfo) -> DisplayMode {

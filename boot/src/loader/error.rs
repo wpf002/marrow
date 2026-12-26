@@ -42,7 +42,7 @@ impl fmt::Display for LoaderError {
                 write!(formatter, "memory ending at {end:#x} doesn't fit the direct map")
             }
             Self::NoLinearFramebuffer => {
-                write!(formatter, "no display offers a linear 32-bit RGB or BGR framebuffer")
+                write!(formatter, "it has no linear 32-bit RGB or BGR framebuffer")
             }
             Self::InconsistentFramebuffer { address, byte_length } => write!(
                 formatter,

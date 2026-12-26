@@ -76,7 +76,7 @@ check: programs guest-test-programs ## Check formatting and lints for host and t
 	cargo clippy --workspace --all-targets -- -D warnings
 	cargo clippy --package boot --target x86_64-unknown-uefi -- -D warnings
 	cargo clippy $(PROGRAM_PACKAGES) --target x86_64-unknown-none -- -D warnings
-	cargo clippy --package user --target x86_64-unknown-none --features test-programs -- -D warnings
+	cargo clippy $(PROGRAM_PACKAGES) --target x86_64-unknown-none --features test-programs -- -D warnings
 	MARROW_PROGRAMS="$(CURDIR)/$(PROGRAMS)" \
 		cargo clippy --package kernel --target x86_64-unknown-none -- -D warnings
 	MARROW_PROGRAMS="$(CURDIR)/$(GUEST_TEST_PROGRAMS)" \

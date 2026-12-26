@@ -12,7 +12,7 @@ pub const TEST_PROGRAMS: [&str; 18] = [
     "exiter",
     "family",
     "file-calls",
-    "files",
+    "file-work",
     "fresh",
     "fuzz",
     "guard",

@@ -33,7 +33,7 @@ pub mod layout {
 }
 
 pub const MAGIC: u64 = u64::from_le_bytes(*b"MARROWBI");
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RegionKind {
@@ -106,6 +106,16 @@ pub struct FramebufferInfo {
 
 impl FramebufferInfo {
     pub const BYTES_PER_PIXEL: u64 = 4;
+    /// Stands for a machine without a screen.
+    pub const ABSENT: Self = Self {
+        physical_address: 0,
+        virtual_address: 0,
+        byte_length: 0,
+        width: 0,
+        height: 0,
+        stride: 0,
+        pixel_format: 0,
+    };
 
     pub const fn new(
         physical_address: u64,
@@ -127,6 +137,16 @@ impl FramebufferInfo {
             2 => Some(PixelFormat::Bgrx),
             _ => None,
         }
+    }
+
+    const fn is_absent(&self) -> bool {
+        self.physical_address == 0
+            && self.virtual_address == 0
+            && self.byte_length == 0
+            && self.width == 0
+            && self.height == 0
+            && self.stride == 0
+            && self.pixel_format == 0
     }
 
     /// True if every visible pixel lies inside `byte_length`.
@@ -152,6 +172,7 @@ pub struct BootInfo {
     pub direct_map_size: u64,
     /// Physical address of the ACPI root pointer, or 0 if the firmware reported none.
     pub rsdp_address: u64,
+    /// [`FramebufferInfo::ABSENT`] if there is no screen. Read it through [`BootInfo::screen`].
     pub framebuffer: FramebufferInfo,
 }
 
@@ -179,10 +200,16 @@ impl BootInfo {
         if !self.regions_lie_in_direct_map() {
             return Err(BootInfoError::MemoryRegions);
         }
-        if !self.framebuffer.is_consistent() || self.framebuffer.pixel_format().is_none() {
+        if let Some(framebuffer) = self.screen()
+            && (!framebuffer.is_consistent() || framebuffer.pixel_format().is_none())
+        {
             return Err(BootInfoError::Framebuffer);
         }
         Ok(())
+    }
+
+    pub const fn screen(&self) -> Option<&FramebufferInfo> {
+        if self.framebuffer.is_absent() { None } else { Some(&self.framebuffer) }
     }
 
     const fn regions_lie_in_direct_map(&self) -> bool {
@@ -259,6 +286,16 @@ mod tests {
         assert_eq!(info.validate(), Err(BootInfoError::Framebuffer));
         info.framebuffer.byte_length = u64::MAX;
         info.framebuffer.stride = info.framebuffer.width - 1;
+        assert_eq!(info.validate(), Err(BootInfoError::Framebuffer));
+    }
+
+    #[test]
+    fn a_missing_screen_is_valid_but_half_a_description_is_not() {
+        assert_eq!(valid().screen(), Some(&valid().framebuffer));
+        let mut info = BootInfo { framebuffer: FramebufferInfo::ABSENT, ..valid() };
+        assert_eq!(info.validate(), Ok(()));
+        assert_eq!(info.screen(), None);
+        info.framebuffer.physical_address = 0x8000_0000;
         assert_eq!(info.validate(), Err(BootInfoError::Framebuffer));
     }
 

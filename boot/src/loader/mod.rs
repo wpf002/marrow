@@ -26,8 +26,8 @@ use uefi::{Status, boot as firmware, entry, system};
 /// Descriptors the final memory map may have beyond those counted when space for the regions is
 /// reserved. Exceeding it stops the boot with an error.
 const DESCRIPTOR_SLACK: usize = 64;
-/// Kernel image, boot stack, page tables, handoff code, `BootInfo`, region array and framebuffer.
-const HANDOFF_CLAIM_COUNT: usize = 7;
+/// Kernel image, boot stack, page tables, handoff code, `BootInfo` and region array.
+const HANDOFF_CLAIM_COUNT: usize = 6;
 
 /// Everything the jump into the kernel needs, ready before boot services end.
 struct Handoff {
@@ -37,6 +37,7 @@ struct Handoff {
     regions: &'static mut [MemoryRegion],
     /// Memory the kernel must not treat as free although the firmware map may say so.
     claims_in_use: [Claim; HANDOFF_CLAIM_COUNT],
+    framebuffer_claim: Option<Claim>,
 }
 
 #[entry]
@@ -73,7 +74,7 @@ fn prepare() -> Result<Handoff, LoaderError> {
         physical_address(kernel_memory),
         image.entry
     );
-    let framebuffer = graphics::select_framebuffer()?;
+    let framebuffer = graphics::select_framebuffer();
     let rsdp_address = system::with_config_table(find_rsdp);
     log!("ACPI root pointer at {rsdp_address:#x}");
 
@@ -82,8 +83,9 @@ fn prepare() -> Result<Handoff, LoaderError> {
     let layout = PhysicalLayout {
         kernel_image: physical_address(kernel_memory),
         boot_stack: physical_address(stack),
-        framebuffer: framebuffer.physical_address
-            ..framebuffer.physical_address.saturating_add(framebuffer.byte_length),
+        framebuffer: framebuffer.map(|info| {
+            info.physical_address..info.physical_address.saturating_add(info.byte_length)
+        }),
         handoff_code: cpu::handoff_code(),
     };
     let tables = build_page_tables(&image, &layout, direct_map_size)?;
@@ -97,18 +99,17 @@ fn prepare() -> Result<Handoff, LoaderError> {
         Claim::from_bytes(code.start, code.end - code.start, RegionKind::Loader),
         loader_claim(boot_info),
         loader_claim(regions),
-        Claim::from_bytes(
-            framebuffer.physical_address,
-            framebuffer.byte_length,
-            RegionKind::Reserved,
-        ),
     ];
+    let framebuffer_claim = framebuffer.map(|info| {
+        Claim::from_bytes(info.physical_address, info.byte_length, RegionKind::Reserved)
+    });
     Ok(Handoff {
         entry: image.entry,
         page_table_root: physical_address(tables),
         boot_info: &mut boot_info[0],
         regions,
         claims_in_use,
+        framebuffer_claim,
     })
 }
 
@@ -151,7 +152,7 @@ fn reserve_regions() -> Result<&'static mut [MemoryRegion], LoaderError> {
 fn new_boot_info(
     direct_map_size: u64,
     rsdp_address: u64,
-    framebuffer: FramebufferInfo,
+    framebuffer: Option<FramebufferInfo>,
 ) -> BootInfo {
     BootInfo {
         magic: MAGIC,
@@ -161,14 +162,15 @@ fn new_boot_info(
         memory_region_count: 0,
         direct_map_size,
         rsdp_address,
-        framebuffer,
+        framebuffer: framebuffer.unwrap_or(FramebufferInfo::ABSENT),
     }
 }
 
 /// Ends boot services and enters the kernel. Any failure from here on is a panic, since there is
 /// no firmware left to return to.
 fn launch(handoff: Handoff) -> ! {
-    let Handoff { entry, page_table_root, boot_info, regions, claims_in_use } = handoff;
+    let Handoff { entry, page_table_root, boot_info, regions, claims_in_use, framebuffer_claim } =
+        handoff;
     log!("exiting boot services");
     // SAFETY: `prepare` has returned, so its protocols and heap allocations are gone. `Handoff`
     // only refers to pages the firmware no longer manages after this call.
@@ -180,8 +182,11 @@ fn launch(handoff: Handoff) -> ! {
         memory_end <= boot_info.direct_map_size,
         "memory grew to {memory_end:#x}, past the direct map"
     );
-    let claims =
-        memory_map.entries().map(Claim::from_descriptor).chain(claims_in_use.iter().cloned());
+    let claims = memory_map
+        .entries()
+        .map(Claim::from_descriptor)
+        .chain(claims_in_use.iter().cloned())
+        .chain(framebuffer_claim.iter().cloned());
     let region_count = match build_regions(claims, regions) {
         Ok(count) => count,
         Err(error) => panic!("{error}"),

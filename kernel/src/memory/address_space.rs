@@ -7,7 +7,8 @@ use super::memory_map::MemoryMap;
 use super::{MemoryError, direct_map_address};
 use crate::arch::{mmu, physical_address_limit};
 use bootinfo::layout::{
-    BOOT_STACK_BOTTOM, BOOT_STACK_TOP, KERNEL_HEAP_BASE, KERNEL_IMAGE_BASE, PAGE_SIZE,
+    BOOT_STACK_BOTTOM, BOOT_STACK_TOP, FRAMEBUFFER_BASE, KERNEL_HEAP_BASE, KERNEL_IMAGE_BASE,
+    PAGE_SIZE,
 };
 use bootinfo::{BootInfo, FramebufferInfo, MemoryRegion};
 use core::ops::Range;
@@ -96,11 +97,14 @@ impl AddressSpace {
     ) -> Result<Self, MemoryError> {
         // SAFETY: passed on to the caller.
         let frames = unsafe { create_frame_allocator(memory) }?;
-        let framebuffer = framebuffer_mapping(&boot_info.framebuffer);
+        let framebuffer = boot_info.screen().map(framebuffer_mapping);
+        let framebuffer_end = framebuffer
+            .as_ref()
+            .map_or(FRAMEBUFFER_BASE, |mapping| mapping.virtual_address + mapping.byte_length);
         let mut space = Self {
             tables: PageTables::new(FrameTables { frames })?,
             memory,
-            devices: DeviceWindow::after(framebuffer.virtual_address + framebuffer.byte_length),
+            devices: DeviceWindow::after(framebuffer_end),
         };
         let loader_root = mmu::page_table_root();
 
@@ -111,7 +115,9 @@ impl AddressSpace {
             Permissions::ReadWrite,
         )?;
         for_each_mapping(memory, &constant_image, |mapping| space.tables.map(mapping))?;
-        space.tables.map(&framebuffer)?;
+        if let Some(framebuffer) = &framebuffer {
+            space.tables.map(framebuffer)?;
+        }
         // The direct map below never changes, so processes can share the whole upper half.
         space.tables.complete_root(KERNEL_HEAP_BASE)?;
 

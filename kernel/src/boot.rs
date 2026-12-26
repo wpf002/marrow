@@ -6,7 +6,7 @@ use crate::log;
 use crate::log::Level;
 use crate::memory::stack::KernelStack;
 use crate::memory::{self, MemoryError};
-use crate::{arch, drivers, error, info, memory_summary, task, time};
+use crate::{arch, drivers, error, info, memory_summary, task, time, warning};
 #[cfg(not(feature = "guest-tests"))]
 use crate::{
     descriptors::Descriptor,
@@ -47,17 +47,19 @@ pub unsafe fn run(boot_info: *const BootInfo) -> ! {
     };
     let Handoff { info, regions } = handoff;
 
-    // SAFETY: the loader mapped the framebuffer at the address in `info`, which the handoff checks
-    // placed in the MMIO range. Nothing else uses that memory.
-    if let Err(error) = unsafe { log::attach_screen(&info.framebuffer) } {
-        error!("no screen output: {error:?}");
+    if let Some(framebuffer) = info.screen() {
+        // SAFETY: the loader mapped the framebuffer at the address in `info`, which the handoff
+        // checks placed in the MMIO range. Nothing else uses that memory.
+        if let Err(error) = unsafe { log::attach_screen(framebuffer) } {
+            error!("no screen output: {error:?}");
+        }
     }
     log::write_to_screen(format_args!("MarrowOS {VERSION}"));
     if serial.is_err() {
         error!("no serial output: COM1 not found");
     }
 
-    report_framebuffer(&info.framebuffer);
+    report_framebuffer(info.screen());
     report_memory(regions);
 
     // SAFETY: `arch::init` loaded the kernel's descriptor tables, and the loader made `handoff`
@@ -166,7 +168,11 @@ fn start_init() -> Result<ProcessId, SpawnError> {
     process::spawn_file(path, &Setup { relations, descriptors, argument, before_program })
 }
 
-fn report_framebuffer(framebuffer: &FramebufferInfo) {
+fn report_framebuffer(framebuffer: Option<&FramebufferInfo>) {
+    let Some(framebuffer) = framebuffer else {
+        warning!("no screen, going on with the serial port");
+        return;
+    };
     let FramebufferInfo { width, height, stride, physical_address, .. } = framebuffer;
     info!("framebuffer {width}x{height}, stride {stride}, at {physical_address:#x}");
 }
