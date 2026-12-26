@@ -1,0 +1,229 @@
+//! Sockets, ARP and ICMP over a link between two stacks.
+
+mod common;
+
+use abi::{DatagramKind, Error, RawNetworkConfiguration, SocketAddress};
+use common::{Link, OWN, PEER, milliseconds, seconds, static_configuration};
+use netstack::{DatagramId, Stack};
+
+const NOBODY: [u8; 4] = [10, 0, 0, 99];
+
+fn send(
+    stack: &mut Stack,
+    id: DatagramId,
+    peer: SocketAddress,
+    data: &[u8],
+) -> Result<bool, Error> {
+    let now = milliseconds(0);
+    stack.send_to(id, peer, data.len(), now, |target| {
+        target.copy_from_slice(data);
+        Ok(())
+    })
+}
+
+fn receive(stack: &mut Stack, id: DatagramId) -> Result<Option<(Vec<u8>, SocketAddress)>, Error> {
+    let mut data = Vec::new();
+    let received = stack.receive_from(id, 2000, |bytes| {
+        data.extend_from_slice(bytes);
+        Ok(())
+    })?;
+    Ok(received.map(|(length, sender)| {
+        assert_eq!(length, data.len());
+        (data, sender)
+    }))
+}
+
+fn open(stack: &mut Stack, address: [u8; 4], port: u16) -> DatagramId {
+    stack.open_datagram(DatagramKind::Udp, SocketAddress::new(address, port)).unwrap()
+}
+
+#[test]
+fn datagrams_cross_the_link_and_the_loopback() {
+    let mut link = Link::new(1);
+    let server = open(&mut link.stacks[1], [0; 4], 7);
+    let client = open(&mut link.stacks[0], [0; 4], 0);
+    for length in [0, 1, 1471, 1472] {
+        let data: Vec<u8> = (0..length).map(|index| index as u8).collect();
+        assert_eq!(send(&mut link.stacks[0], client, SocketAddress::new(PEER, 7), &data), Ok(true));
+        link.run(milliseconds(10));
+        let (received, sender) = receive(&mut link.stacks[1], server).unwrap().unwrap();
+        assert!(received == data && sender.address == OWN && sender.port >= 49152);
+        assert_eq!(receive(&mut link.stacks[1], server), Ok(None));
+    }
+    let long = [0; 1473];
+    let peer = SocketAddress::new(PEER, 7);
+    assert_eq!(send(&mut link.stacks[0], client, peer, &long), Err(Error::TooLong));
+
+    let local = open(&mut link.stacks[0], [127, 0, 0, 1], 9);
+    for address in [[127, 0, 0, 1], OWN] {
+        let id = open(&mut link.stacks[0], address, 10);
+        assert_eq!(
+            send(&mut link.stacks[0], local, SocketAddress::new(address, 10), b"x"),
+            Ok(true)
+        );
+        link.run(milliseconds(1));
+        let sender = SocketAddress::new([127, 0, 0, 1], 9);
+        assert_eq!(receive(&mut link.stacks[0], id), Ok(Some((b"x".to_vec(), sender))));
+        link.stacks[0].close_datagram(id);
+    }
+    assert_eq!(send(&mut link.stacks[0], local, peer, b"x"), Err(Error::Unreachable));
+}
+
+#[test]
+fn ports_belong_to_one_socket() {
+    let mut link = Link::new(2);
+    let stack = &mut link.stacks[0];
+    let mut try_open =
+        |address, port| stack.open_datagram(DatagramKind::Udp, SocketAddress::new(address, port));
+    assert!(try_open(OWN, 5).is_ok());
+    assert!(try_open([127, 0, 0, 1], 5).is_ok());
+    assert_eq!(try_open([0; 4], 5), Err(Error::AddressInUse));
+    assert_eq!(try_open(OWN, 5), Err(Error::AddressInUse));
+    assert_eq!(try_open(PEER, 6), Err(Error::AddressInUse));
+    assert_eq!(try_open([0; 4], 68), Err(Error::AddressInUse));
+    for _ in 2..abi::limits::DATAGRAM_SOCKETS {
+        assert!(try_open([0; 4], 0).is_ok());
+    }
+    assert_eq!(try_open([0; 4], 0), Err(Error::LimitReached));
+}
+
+#[test]
+fn echo_requests_are_answered_and_errors_reported_once() {
+    let mut link = Link::new(3);
+    let echo =
+        link.stacks[0].open_datagram(DatagramKind::Echo, SocketAddress::new([0; 4], 0)).unwrap();
+    for (sequence, address) in [(0, PEER), (1, OWN), (65535, [127, 0, 0, 1])] {
+        let peer = SocketAddress::new(address, sequence);
+        assert_eq!(send(&mut link.stacks[0], echo, peer, b"data"), Ok(true));
+        link.run(milliseconds(10));
+        assert_eq!(receive(&mut link.stacks[0], echo), Ok(Some((b"data".to_vec(), peer))));
+        assert_eq!(receive(&mut link.stacks[0], echo), Ok(None));
+    }
+    let socket = open(&mut link.stacks[0], [0; 4], 0);
+    assert_eq!(send(&mut link.stacks[0], socket, SocketAddress::new(PEER, 7), b"x"), Ok(true));
+    link.run(milliseconds(10));
+    assert!(link.stacks[0].can_receive(socket));
+    assert_eq!(receive(&mut link.stacks[0], socket), Err(Error::ConnectionRefused));
+    assert_eq!(receive(&mut link.stacks[0], socket), Ok(None));
+}
+
+#[test]
+fn machines_that_do_not_answer_are_unreachable_and_do_not_stop_others() {
+    let mut link = Link::new(4);
+    let socket = open(&mut link.stacks[0], [0; 4], 0);
+    let server = open(&mut link.stacks[1], [0; 4], 7);
+    for _ in 0..5 {
+        assert_eq!(
+            send(&mut link.stacks[0], socket, SocketAddress::new(NOBODY, 7), b"x"),
+            Ok(true)
+        );
+    }
+    assert_eq!(send(&mut link.stacks[0], socket, SocketAddress::new(PEER, 7), b"y"), Ok(true));
+    link.run(milliseconds(100));
+    assert!(receive(&mut link.stacks[1], server).unwrap().is_some());
+    link.run(milliseconds(2800));
+    assert_eq!(receive(&mut link.stacks[0], socket), Ok(None));
+    link.run(milliseconds(200));
+    let requests = link.frames(0).filter(|frame| frame[12..14] == [8, 6] && frame[41] == 99);
+    assert_eq!(requests.count(), 3);
+    assert_eq!(receive(&mut link.stacks[0], socket), Err(Error::Unreachable));
+    // Within five seconds nobody is asked again.
+    let before = link.frames(0).count();
+    let now = link.now();
+    let sent = link.stacks[0].send_to(socket, SocketAddress::new(NOBODY, 7), 0, now, |_| Ok(()));
+    assert_eq!(sent, Ok(true));
+    link.run(milliseconds(100));
+    assert_eq!(receive(&mut link.stacks[0], socket), Err(Error::Unreachable));
+    assert_eq!(link.frames(0).count(), before);
+}
+
+#[test]
+fn a_flood_of_requests_does_not_stop_a_socket() {
+    let mut link = Link::new(5);
+    let socket = open(&mut link.stacks[0], [0; 4], 0);
+    let server = open(&mut link.stacks[1], [0; 4], 7);
+    assert_eq!(send(&mut link.stacks[0], socket, SocketAddress::new(PEER, 7), b"1"), Ok(true));
+    link.run(milliseconds(10));
+    let now = link.now();
+    for sender in 0..100 {
+        let mut request = [0; 42];
+        request[..6].fill(0xff);
+        request[6..12].copy_from_slice(&[2, 0, 0, 0, 9, sender]);
+        request[12..22].copy_from_slice(&[8, 6, 0, 1, 8, 0, 6, 4, 0, 1]);
+        request[22..28].copy_from_slice(&[2, 0, 0, 0, 9, sender]);
+        request[28..32].copy_from_slice(&[10, 0, 0, 100 + sender % 50]);
+        request[38..].copy_from_slice(&OWN);
+        link.stacks[0].receive_frame(&request, now);
+    }
+    assert_eq!(link.stacks[0].status(now).dropped, 92);
+    assert_eq!(send(&mut link.stacks[0], socket, SocketAddress::new(PEER, 7), b"2"), Ok(true));
+    let mut frame = [0; netstack::LARGEST_FRAME];
+    let sent = (0..2)
+        .any(|_| link.stacks[0].next_frame(now, &mut frame).is_some() && frame[12..14] == [8, 0]);
+    assert!(sent, "the datagram waits for too long");
+    assert!(receive(&mut link.stacks[1], server).unwrap().is_some());
+}
+
+#[test]
+fn learned_addresses_expire_and_are_refreshed_while_in_use() {
+    let mut link = Link::new(6);
+    let socket = open(&mut link.stacks[0], [0; 4], 0);
+    let _server = open(&mut link.stacks[1], [0; 4], 7);
+    let requests = |link: &Link| {
+        let requests = link.frames(0).filter(|frame| frame[12..14] == [8, 6]);
+        requests.map(|frame| frame[0] == 0xff).collect::<Vec<_>>()
+    };
+    for wait in [0, 239, 2] {
+        link.run(seconds(wait));
+        assert_eq!(send(&mut link.stacks[0], socket, SocketAddress::new(PEER, 7), b""), Ok(true));
+        link.run(milliseconds(10));
+    }
+    assert_eq!(requests(&link), [true, false]);
+    link.run(seconds(301));
+    let now = link.now();
+    let peer = SocketAddress::new(PEER, 7);
+    assert_eq!(link.stacks[0].send_to(socket, peer, 0, now, |_| Ok(())), Ok(true));
+    link.run(milliseconds(10));
+    assert_eq!(requests(&link), [true, false, true]);
+}
+
+#[test]
+fn configurations_are_checked_and_applied() {
+    let mut link = Link::new(7);
+    let now = link.now();
+    let good = static_configuration(OWN);
+    let bad = [
+        RawNetworkConfiguration { mode: 3, ..good },
+        RawNetworkConfiguration { mode: 0, ..good },
+        RawNetworkConfiguration { mode: 1, prefix_length: 1, ..Default::default() },
+        RawNetworkConfiguration { prefix_length: 0, ..good },
+        RawNetworkConfiguration { prefix_length: 31, ..good },
+        RawNetworkConfiguration { prefix_length: u32::MAX, ..good },
+        RawNetworkConfiguration { address: [10, 0, 0, 0], ..good },
+        RawNetworkConfiguration { address: [10, 0, 0, 255], ..good },
+        RawNetworkConfiguration { address: [127, 0, 0, 1], ..good },
+        RawNetworkConfiguration { address: [224, 0, 0, 1], ..good },
+        RawNetworkConfiguration { gateway: [10, 0, 1, 1], ..good },
+        RawNetworkConfiguration { gateway: OWN, ..good },
+        RawNetworkConfiguration { name_servers: [[0; 4], [255; 4], [0; 4]], ..good },
+    ];
+    let stack = &mut link.stacks[0];
+    for configuration in bad {
+        assert_eq!(stack.configure(&configuration, now), Err(Error::InvalidArgument));
+    }
+    assert_eq!(stack.status(now).configuration, good);
+    let bound = open(stack, OWN, 5);
+    let free = open(stack, [0; 4], 6);
+    let new = static_configuration([10, 0, 0, 9]);
+    assert_eq!(stack.configure(&new, now), Ok(()));
+    let peer = SocketAddress::new(PEER, 7);
+    assert_eq!(send(stack, bound, peer, b""), Err(Error::Unreachable));
+    assert_eq!(receive(stack, bound), Err(Error::Unreachable));
+    assert_eq!(send(stack, free, peer, b""), Ok(true));
+    let elsewhere = SocketAddress::new([192, 168, 0, 1], 7);
+    assert_eq!(send(stack, free, elsewhere, b""), Err(Error::Unreachable));
+    let off = RawNetworkConfiguration::default();
+    assert_eq!(stack.configure(&off, now), Ok(()));
+    assert_eq!(send(stack, free, peer, b""), Err(Error::NoNetwork));
+    assert_eq!(stack.next_deadline(now), None);
+}

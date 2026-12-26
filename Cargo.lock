@@ -114,6 +114,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "netstack"
+version = "0.1.0"
+dependencies = [
+ "abi",
+ "random",
+]
+
+[[package]]
 name = "paging"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,15 @@
+[package]
+name = "netstack"
+description = "The network protocols of MarrowOS, without input, output, threads or a clock"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+abi = { path = "../abi" }
+
+[dev-dependencies]
+random = { path = "../random" }

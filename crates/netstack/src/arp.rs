@@ -1,0 +1,273 @@
+//! Finds the hardware addresses of machines on the same network (RFC 826).
+
+use alloc::vec::Vec;
+use core::time::Duration;
+
+use abi::Address;
+
+use crate::ethernet::{self, HardwareAddress};
+use crate::wire::{UNSPECIFIED, read, read_u16};
+
+pub(crate) const PACKET_BYTES: usize = 28;
+pub(crate) const ENTRIES: usize = 32;
+/// Requests of other machines that wait for the reply.
+const WAITING_REPLIES: usize = 8;
+
+const LIFETIME: Duration = Duration::from_secs(5 * 60);
+const REFRESH_AFTER: Duration = Duration::from_secs(4 * 60);
+const REQUEST_INTERVAL: Duration = Duration::from_secs(1);
+const REQUESTS: u32 = 3;
+const FAILURE_TIME: Duration = Duration::from_secs(5);
+
+/// Ethernet and IPv4, with addresses of 6 and 4 bytes.
+const FORMAT: [u8; 6] = [0, 1, 8, 0, 6, 4];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Operation {
+    Request = 1,
+    Reply = 2,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Packet {
+    pub operation: Operation,
+    pub sender_hardware: HardwareAddress,
+    pub sender: Address,
+    pub target_hardware: HardwareAddress,
+    pub target: Address,
+}
+
+impl Packet {
+    pub fn parse(bytes: &[u8]) -> Option<Self> {
+        if read(bytes, 0)? != FORMAT {
+            return None;
+        }
+        Some(Self {
+            operation: match read_u16(bytes, 6)? {
+                1 => Operation::Request,
+                2 => Operation::Reply,
+                _ => return None,
+            },
+            sender_hardware: read(bytes, 8)?,
+            sender: read(bytes, 14)?,
+            target_hardware: read(bytes, 18)?,
+            target: read(bytes, 24)?,
+        })
+    }
+
+    pub fn to_bytes(self) -> [u8; PACKET_BYTES] {
+        let mut bytes = [0; PACKET_BYTES];
+        bytes[..6].copy_from_slice(&FORMAT);
+        bytes[6..8].copy_from_slice(&(self.operation as u16).to_be_bytes());
+        bytes[8..14].copy_from_slice(&self.sender_hardware);
+        bytes[14..18].copy_from_slice(&self.sender);
+        bytes[18..24].copy_from_slice(&self.target_hardware);
+        bytes[24..].copy_from_slice(&self.target);
+        bytes
+    }
+
+    pub fn request(hardware: HardwareAddress, sender: Address, target: Address) -> Self {
+        Self {
+            operation: Operation::Request,
+            sender_hardware: hardware,
+            sender,
+            target_hardware: [0; 6],
+            target,
+        }
+    }
+}
+
+/// The requests for one address, sent and to come.
+#[derive(Clone, Copy, Debug)]
+struct Asking {
+    sent: u32,
+    /// When the next request is due, or after the last one, when to give up.
+    next: Duration,
+}
+
+impl Asking {
+    const fn from(now: Duration) -> Self {
+        Self { sent: 0, next: now }
+    }
+
+    /// A reply counts only while a request is out.
+    fn expects_reply(self, now: Duration) -> bool {
+        self.sent > 0 && now < self.next + REQUEST_INTERVAL
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum State {
+    Resolving(Asking),
+    Resolved { hardware: HardwareAddress, since: Duration, refresh: Option<Asking> },
+    Failed { until: Duration },
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Entry {
+    address: Address,
+    state: State,
+    used: Duration,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Lookup {
+    Found(HardwareAddress),
+    /// The answer isn't here yet.
+    Waiting,
+    Failed,
+    /// Nobody has asked for this address yet.
+    Unknown,
+}
+
+pub(crate) struct Resolver {
+    entries: Vec<Entry>,
+    replies: Vec<Packet>,
+}
+
+impl Resolver {
+    pub fn new() -> Self {
+        Self { entries: Vec::with_capacity(ENTRIES), replies: Vec::with_capacity(WAITING_REPLIES) }
+    }
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.replies.clear();
+    }
+
+    pub fn peek(&self, address: Address, now: Duration) -> Lookup {
+        match self.entries.iter().find(|entry| entry.address == address).map(|entry| entry.state) {
+            Some(State::Resolving(_)) => Lookup::Waiting,
+            Some(State::Resolved { hardware, since, .. }) if now < since + LIFETIME => {
+                Lookup::Found(hardware)
+            }
+            Some(State::Failed { until }) if now < until => Lookup::Failed,
+            _ => Lookup::Unknown,
+        }
+    }
+
+    /// Starts to ask for the address if it isn't known, and asks again if it has been for long.
+    pub fn look_up(&mut self, address: Address, now: Duration) -> Lookup {
+        let found = self.peek(address, now);
+        if found == Lookup::Unknown {
+            self.begin(address, now);
+            return Lookup::Waiting;
+        }
+        if let Some(entry) = self.entries.iter_mut().find(|entry| entry.address == address) {
+            entry.used = now;
+            if let State::Resolved { since, refresh: refresh @ None, .. } = &mut entry.state
+                && now >= *since + REFRESH_AFTER
+            {
+                *refresh = Some(Asking::from(now));
+            }
+        }
+        found
+    }
+
+    fn begin(&mut self, address: Address, now: Duration) {
+        self.entries.retain(|entry| entry.address != address);
+        if self.entries.len() >= ENTRIES
+            && let Some((oldest, _)) =
+                self.entries.iter().enumerate().min_by_key(|(_, entry)| entry.used)
+        {
+            self.entries.swap_remove(oldest);
+        }
+        let state = State::Resolving(Asking::from(now));
+        self.entries.push(Entry { address, state, used: now });
+    }
+
+    /// Whether the reply was one to a request of this stack.
+    pub fn receive_reply(&mut self, packet: &Packet, now: Duration) -> bool {
+        let Some(entry) = self.entries.iter_mut().find(|entry| entry.address == packet.sender)
+        else {
+            return false;
+        };
+        let (State::Resolving(asking) | State::Resolved { refresh: Some(asking), .. }) =
+            entry.state
+        else {
+            return false;
+        };
+        let is_expected = asking.expects_reply(now) && ethernet::is_single(packet.sender_hardware);
+        if is_expected {
+            entry.state =
+                State::Resolved { hardware: packet.sender_hardware, since: now, refresh: None };
+        }
+        is_expected
+    }
+
+    /// Whether there was room for the reply. A machine that asks twice gets one.
+    pub fn answer(&mut self, request: &Packet, hardware: HardwareAddress) -> bool {
+        let reply = Packet {
+            operation: Operation::Reply,
+            sender_hardware: hardware,
+            sender: request.target,
+            target_hardware: request.sender_hardware,
+            target: request.sender,
+        };
+        if self.replies.contains(&reply) {
+            return true;
+        }
+        let has_room = self.replies.len() < WAITING_REPLIES;
+        if has_room {
+            self.replies.push(reply);
+        }
+        has_room
+    }
+
+    /// Ends what has waited for too long.
+    pub fn run_timers(&mut self, now: Duration) {
+        for entry in &mut self.entries {
+            match &mut entry.state {
+                State::Resolving(asking) if asking.sent >= REQUESTS && now >= asking.next => {
+                    entry.state = State::Failed { until: now + FAILURE_TIME };
+                }
+                // The next packet to this address starts again.
+                State::Resolved { refresh, .. }
+                    if refresh
+                        .is_some_and(|asking| asking.sent >= REQUESTS && now >= asking.next) =>
+                {
+                    *refresh = None;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The next request or reply to send, with the hardware address that it goes to.
+    pub fn next_packet(
+        &mut self,
+        hardware: HardwareAddress,
+        own: Option<Address>,
+        now: Duration,
+    ) -> Option<(HardwareAddress, Packet)> {
+        let sender = own.unwrap_or(UNSPECIFIED);
+        for entry in &mut self.entries {
+            let (destination, asking) = match &mut entry.state {
+                State::Resolving(asking) => (ethernet::BROADCAST, asking),
+                State::Resolved { hardware, refresh: Some(asking), .. } => (*hardware, asking),
+                _ => continue,
+            };
+            if asking.sent < REQUESTS && now >= asking.next {
+                *asking = Asking { sent: asking.sent + 1, next: now + REQUEST_INTERVAL };
+                return Some((destination, Packet::request(hardware, sender, entry.address)));
+            }
+        }
+        if self.replies.is_empty() {
+            return None;
+        }
+        let reply = self.replies.remove(0);
+        Some((reply.target_hardware, reply))
+    }
+
+    pub fn next_deadline(&self, now: Duration) -> Option<Duration> {
+        if !self.replies.is_empty() {
+            return Some(now);
+        }
+        let times = self.entries.iter().filter_map(|entry| match entry.state {
+            State::Resolving(asking) => Some(asking.next),
+            State::Resolved { refresh, .. } => refresh.map(|asking| asking.next),
+            State::Failed { .. } => None,
+        });
+        times.min()
+    }
+}

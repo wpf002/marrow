@@ -10,6 +10,7 @@ members = [
     "crates/font",
     "crates/heap",
     "crates/marrowfs",
+    "crates/netstack",
     "crates/paging",
     "crates/random",
     "crates/terminal",
@@ -42,6 +43,10 @@ panic = "abort"
 opt-level = 3
 
 [profile.dev.package.marrowfs]
+opt-level = 2
+
+# Its tests move many transfers over bad links and give the stack a million broken frames.
+[profile.dev.package.netstack]
 opt-level = 2
 
 [profile.release]
