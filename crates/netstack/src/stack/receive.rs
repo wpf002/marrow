@@ -11,7 +11,7 @@ use crate::ipv4::{self, Packet};
 use crate::outbox::Owner;
 use crate::tcp::{self, Sequence};
 use crate::udp;
-use crate::wire::{is_host, read_u16, read_u32};
+use crate::wire::{UNSPECIFIED, is_host, read_u16, read_u32};
 
 use super::Stack;
 
@@ -55,7 +55,13 @@ impl Stack {
             self.dropped += 1;
             return;
         };
-        let (Some(hardware), Some(own)) = (self.hardware, self.own_address()) else { return };
+        let Some(hardware) = self.hardware else { return };
+        if packet.sender_hardware != hardware {
+            // A machine that asks whether it can have an address says so with a sender of zeros.
+            let user = if packet.sender == UNSPECIFIED { packet.target } else { packet.sender };
+            self.dhcp.report_user(user, now, &mut self.generator);
+        }
+        let Some(own) = self.own_address() else { return };
         if packet.sender_hardware != source || packet.target != own || packet.sender == own {
             return;
         }
@@ -87,6 +93,9 @@ impl Stack {
     ) -> Handled {
         let mut is_broadcast = false;
         if let Origin::Card { is_broadcast: is_link_broadcast } = origin {
+            if packet.protocol == ipv4::UDP && self.receive_dhcp(packet, now) {
+                return Ok(());
+            }
             let network = self.settings.network.ok_or(Refusal::ForOthers)?;
             if !is_host(packet.source)
                 || packet.source == network.address
@@ -201,6 +210,10 @@ impl Stack {
             .ok_or(Refusal::Dropped)?;
         let local = SocketAddress::new(packet.destination, datagram.destination_port);
         let peer = SocketAddress::new(packet.source, datagram.source_port);
+        let changes = &mut self.changes;
+        if self.dns.receive(local.port, peer, datagram.payload, now, changes) {
+            return Ok(());
+        }
         if let Some(handled) = self.deliver(DatagramKind::Udp, local, peer, datagram.payload) {
             return handled;
         }

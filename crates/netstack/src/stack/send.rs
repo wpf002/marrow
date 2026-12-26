@@ -198,6 +198,8 @@ impl Stack {
     }
 
     fn run_timers(&mut self, now: Duration) {
+        self.run_dhcp(now);
+        self.run_resolver(now);
         self.arp.run_timers(now);
         self.change_connections(|connection| connection.run_timers(now));
     }
@@ -223,7 +225,11 @@ impl Stack {
             .filter_map(|index| self.tcp.sender(index))
             .any(|(_, peer)| self.route(peer.address).map_or(true, |hop| self.can_go(hop, now)));
         let is_ready = has_packet || has_segment;
-        [is_ready.then_some(now), arp, self.tcp.next_deadline()].into_iter().flatten().min()
+        let dhcp = self.dhcp.next_deadline(now).filter(|_| self.hardware.is_some());
+        [is_ready.then_some(now), arp, self.tcp.next_deadline(), dhcp, self.dns.next_deadline()]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     /// Whether a packet can be sent now, or is known not to arrive.

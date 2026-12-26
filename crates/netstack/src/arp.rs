@@ -123,16 +123,28 @@ pub(crate) enum Lookup {
 pub(crate) struct Resolver {
     entries: Vec<Entry>,
     replies: Vec<Packet>,
+    /// An address of which the card wants to know whether another machine has it.
+    probe: Option<Address>,
 }
 
 impl Resolver {
     pub fn new() -> Self {
-        Self { entries: Vec::with_capacity(ENTRIES), replies: Vec::with_capacity(WAITING_REPLIES) }
+        Self {
+            entries: Vec::with_capacity(ENTRIES),
+            replies: Vec::with_capacity(WAITING_REPLIES),
+            probe: None,
+        }
     }
 
     pub fn clear(&mut self) {
         self.entries.clear();
         self.replies.clear();
+        self.probe = None;
+    }
+
+    /// Asks once for an address that the card wants to use. The caller looks at the replies.
+    pub fn probe(&mut self, address: Address) {
+        self.probe = Some(address);
     }
 
     pub fn peek(&self, address: Address, now: Duration) -> Lookup {
@@ -240,6 +252,9 @@ impl Resolver {
         own: Option<Address>,
         now: Duration,
     ) -> Option<(HardwareAddress, Packet)> {
+        if let Some(address) = self.probe.take() {
+            return Some((ethernet::BROADCAST, Packet::request(hardware, UNSPECIFIED, address)));
+        }
         let sender = own.unwrap_or(UNSPECIFIED);
         for entry in &mut self.entries {
             let (destination, asking) = match &mut entry.state {
@@ -260,7 +275,7 @@ impl Resolver {
     }
 
     pub fn next_deadline(&self, now: Duration) -> Option<Duration> {
-        if !self.replies.is_empty() {
+        if !self.replies.is_empty() || self.probe.is_some() {
             return Some(now);
         }
         let times = self.entries.iter().filter_map(|entry| match entry.state {

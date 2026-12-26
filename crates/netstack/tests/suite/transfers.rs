@@ -1,11 +1,9 @@
 //! Connections that move data in both directions at once, over good and bad links.
 
-mod common;
-
 use std::time::Duration;
 
+use crate::link::{Faults, Link, OWN, PEER, milliseconds, seconds};
 use abi::SocketAddress;
-use common::{Faults, Link, OWN, PEER, milliseconds, seconds};
 use netstack::{ConnectionId, ListenerId, Stack, Step};
 use random::Random;
 

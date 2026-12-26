@@ -1,9 +1,7 @@
 //! Sockets, ARP and ICMP over a link between two stacks.
 
-mod common;
-
+use crate::link::{Link, OWN, PEER, milliseconds, seconds, static_configuration};
 use abi::{DatagramKind, Error, RawNetworkConfiguration, SocketAddress};
-use common::{Link, OWN, PEER, milliseconds, seconds, static_configuration};
 use netstack::{DatagramId, Stack};
 
 const NOBODY: [u8; 4] = [10, 0, 0, 99];

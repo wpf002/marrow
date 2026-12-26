@@ -3,6 +3,7 @@
 mod connections;
 mod receive;
 mod send;
+mod services;
 mod sockets;
 
 use alloc::vec;
@@ -17,6 +18,8 @@ use abi::{
 use crate::arp;
 use crate::changes::Changes;
 use crate::datagram::Sockets;
+use crate::dhcp;
+use crate::dns;
 use crate::ethernet::HardwareAddress;
 use crate::ipv4::{LARGEST_PACKET, Network};
 use crate::outbox::{Hop, Outbox, Owner};
@@ -26,6 +29,7 @@ use crate::tcp;
 use crate::wire::{LOOPBACK, UNSPECIFIED, is_host, is_loopback};
 
 pub use connections::{ConnectionId, ListenerId};
+pub use services::QueryId;
 pub use sockets::DatagramId;
 
 /// The addresses that the card works with.
@@ -48,6 +52,8 @@ pub struct Stack {
     outbox: Outbox,
     sockets: Sockets,
     tcp: tcp::Table,
+    dhcp: dhcp::Client,
+    dns: dns::Resolver,
     /// Of the next packet of IPv4.
     identification: u16,
     /// For errors of ICMP that the stack sends.
@@ -71,6 +77,8 @@ impl Stack {
     /// All that others mustn't be able to guess depends on `seed`.
     pub fn new(seed: [u8; 32]) -> Self {
         let mut generator = Generator::new(seed);
+        let mut dhcp = dhcp::Client::new();
+        dhcp.start(Duration::ZERO, &mut generator);
         Self {
             identification: generator.next_u16(),
             generator,
@@ -82,6 +90,8 @@ impl Stack {
             outbox: Outbox::new(),
             sockets: Sockets::new(),
             tcp: tcp::Table::new(),
+            dhcp,
+            dns: dns::Resolver::new(),
             errors: RateLimit::default(),
             turn: 0,
             connection_turn: 0,
@@ -110,7 +120,8 @@ impl Stack {
         }
         self.is_link_up = is_up;
         self.arp.clear();
-        self.discard_outgoing();
+        self.discard_outgoing(|_| true);
+        self.dhcp.set_link(is_up, now, &mut self.generator);
         if is_up {
             self.change_connections(|connection| {
                 connection.hurry(now);
@@ -139,15 +150,24 @@ impl Stack {
             }
         };
         self.mode = mode;
-        self.apply(settings, now);
+        if mode == NetworkMode::Dhcp {
+            self.dhcp.start(now, &mut self.generator);
+        } else {
+            self.dhcp.stop();
+        }
+        self.discard_outgoing(|owner| owner == Owner::Dhcp);
+        self.apply(settings);
         Ok(())
     }
 
-    fn apply(&mut self, settings: Settings, _now: Duration) {
+    fn apply(&mut self, settings: Settings) {
         let old = core::mem::replace(&mut self.settings, settings);
         if old.network != settings.network || old.gateway != settings.gateway {
             self.arp.clear();
-            self.discard_outgoing();
+            self.discard_outgoing(|owner| owner != Owner::Dhcp);
+        }
+        if old != settings {
+            self.dns.reset(&mut self.changes);
         }
         if let Some(address) = old.network.map(|network| network.address)
             && !self.is_own(address)
@@ -162,8 +182,10 @@ impl Stack {
         }
     }
 
-    pub fn status(&self, _now: Duration) -> RawNetworkStatus {
+    pub fn status(&self, now: Duration) -> RawNetworkStatus {
         let network = self.settings.network;
+        let lease_state = if self.has_link() { self.dhcp.state() } else { LeaseState::Idle };
+        let lease_end = self.dhcp.end_of_lease();
         let mut hardware_address = [0; 8];
         if let Some(hardware) = self.hardware {
             hardware_address[..hardware.len()].copy_from_slice(&hardware);
@@ -176,10 +198,10 @@ impl Stack {
                 gateway: self.settings.gateway.unwrap_or(UNSPECIFIED),
                 name_servers: self.settings.name_servers,
             },
-            lease_state: LeaseState::Idle as u32,
+            lease_state: lease_state as u32,
             has_card: u32::from(self.hardware.is_some()),
             is_link_up: u32::from(self.has_link()),
-            lease_seconds: u64::MAX,
+            lease_seconds: lease_end.map_or(u64::MAX, |end| end.saturating_sub(now).as_secs()),
             hardware_address,
             frames_sent: self.frames_sent,
             frames_received: self.frames_received,
@@ -235,10 +257,10 @@ impl Stack {
     }
 
     /// Throws away packets for the card.
-    fn discard_outgoing(&mut self) {
+    fn discard_outgoing(&mut self, is_unwanted: impl Fn(Owner) -> bool) {
         let changes = &mut self.changes;
         self.outbox.discard(|entry| {
-            let is_unwanted = entry.hop != Hop::Loopback;
+            let is_unwanted = entry.hop != Hop::Loopback && is_unwanted(entry.owner);
             if let (true, Owner::Socket(index)) = (is_unwanted, entry.owner) {
                 changes.datagrams.insert(index);
             }

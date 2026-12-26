@@ -11,6 +11,8 @@ mod arp;
 mod changes;
 mod checksum;
 mod datagram;
+mod dhcp;
+mod dns;
 mod ethernet;
 mod icmp;
 mod ipv4;
@@ -23,7 +25,8 @@ mod udp;
 mod wire;
 
 pub use changes::Changes;
-pub use stack::{ConnectionId, DatagramId, ListenerId, Stack};
+pub use dns::{QUERIES, ResolvedAddresses};
+pub use stack::{ConnectionId, DatagramId, ListenerId, QueryId, Stack};
 pub use tcp::Step;
 
 /// A frame with a full packet of IPv4, without its checksum.

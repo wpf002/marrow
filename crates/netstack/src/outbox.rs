@@ -23,17 +23,24 @@ pub(crate) enum Owner {
     Socket(usize),
     /// Answers to packets that came in.
     Control,
+    Resolver,
+    Dhcp,
 }
 
 const SOCKET_PACKETS: usize = 4;
 const CONTROL_PACKETS: usize = 16;
-const PACKETS: usize = limits::DATAGRAM_SOCKETS * SOCKET_PACKETS + CONTROL_PACKETS;
+const RESOLVER_PACKETS: usize = 8;
+const DHCP_PACKETS: usize = 2;
+const PACKETS: usize =
+    limits::DATAGRAM_SOCKETS * SOCKET_PACKETS + CONTROL_PACKETS + RESOLVER_PACKETS + DHCP_PACKETS;
 
 impl Owner {
     const fn share(self) -> usize {
         match self {
             Self::Socket(_) => SOCKET_PACKETS,
             Self::Control => CONTROL_PACKETS,
+            Self::Resolver => RESOLVER_PACKETS,
+            Self::Dhcp => DHCP_PACKETS,
         }
     }
 }

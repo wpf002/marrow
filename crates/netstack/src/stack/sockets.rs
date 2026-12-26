@@ -4,6 +4,7 @@ use core::time::Duration;
 
 use abi::{DatagramKind, Error, RawSocketAddresses, SocketAddress, limits};
 
+use crate::dhcp;
 use crate::icmp::{self, Direction};
 use crate::ipv4;
 use crate::outbox::{Hop, Owner};
@@ -11,8 +12,6 @@ use crate::wire::{UNSPECIFIED, is_loopback};
 
 use super::Stack;
 
-/// The DHCP client has this port.
-pub(super) const DHCP_CLIENT_PORT: u16 = 68;
 const FIRST_EPHEMERAL_PORT: u16 = 49152;
 const EPHEMERAL_PORTS: u16 = u16::MAX - FIRST_EPHEMERAL_PORT + 1;
 
@@ -39,7 +38,8 @@ impl Stack {
                 .choose_port(|stack, port| !stack.has_datagram_port(kind, port))
                 .ok_or(Error::LimitReached)?;
         }
-        let is_reserved = kind == DatagramKind::Udp && local.port == DHCP_CLIENT_PORT;
+        let is_reserved = kind == DatagramKind::Udp
+            && (local.port == dhcp::CLIENT_PORT || self.dns.has_port(local.port));
         if is_reserved || self.sockets.is_in_use(kind, local) {
             return Err(Error::AddressInUse);
         }
@@ -52,8 +52,9 @@ impl Stack {
         if is_valid { Ok(()) } else { Err(Error::AddressInUse) }
     }
 
-    fn has_datagram_port(&self, kind: DatagramKind, port: u16) -> bool {
+    pub(super) fn has_datagram_port(&self, kind: DatagramKind, port: u16) -> bool {
         self.sockets.is_in_use(kind, SocketAddress::new(UNSPECIFIED, port))
+            || kind == DatagramKind::Udp && self.dns.has_port(port)
     }
 
     /// A random port among those that `is_free` accepts.

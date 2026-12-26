@@ -20,6 +20,7 @@ pub struct Changes {
     pub(crate) connections: Indexes,
     pub(crate) listeners: Indexes,
     pub(crate) datagrams: Indexes,
+    pub(crate) queries: Indexes,
 }
 
 impl Changes {
@@ -37,5 +38,9 @@ impl Changes {
 
     pub fn datagrams(&self) -> impl Iterator<Item = usize> + use<> {
         self.datagrams.iter()
+    }
+
+    pub fn queries(&self) -> impl Iterator<Item = usize> + use<> {
+        self.queries.iter()
     }
 }
