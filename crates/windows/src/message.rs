@@ -11,7 +11,8 @@ pub const MESSAGE_BYTES: usize = 128;
 /// What a program tells the desktop.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToDesktop {
-    /// Must come first. The desktop answers with [`ToProgram::Configure`].
+    /// Must come first. The sizes are in pixels at scale 1. The desktop answers with
+    /// [`ToProgram::Configure`].
     Open {
         title: Title,
         width: u32,

@@ -2,6 +2,7 @@
 
 mod args;
 mod cases;
+mod desktop;
 mod evidence;
 mod fault;
 mod guest;

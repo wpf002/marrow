@@ -84,6 +84,18 @@ impl<'a> Canvas<'a> {
         Self { clip: self.clip.intersection(area), ..self }
     }
 
+    /// Only the pixels in `area`, whose corner becomes the origin.
+    pub fn part(self, area: Rectangle) -> Self {
+        let area = area.intersection(self.bounds);
+        let start = area.y() as usize * self.stride + area.x() as usize;
+        Self {
+            pixels: self.pixels.get(start..).unwrap_or_default(),
+            stride: self.stride,
+            bounds: Rectangle::new(0, 0, area.width(), area.height()),
+            clip: self.clip.intersection(area).moved(-area.x(), -area.y()),
+        }
+    }
+
     /// The pixels of row `y` from `left` to before `right`, which must be in the bounds.
     fn row(&self, y: i32, left: i32, right: i32) -> &'a [AtomicU32] {
         let start = y as usize * self.stride;
@@ -230,6 +242,17 @@ mod tests {
         });
         assert_eq!(count(&rows, INK), 2 * 4);
         assert_eq!((rows[3][0], rows[6][1], rows[7][0]), (INK.0, INK.0, UNTOUCHED));
+    }
+
+    #[test]
+    fn a_part_has_its_own_origin_and_ends() {
+        let rows = draw(|canvas| {
+            let part = canvas.clipped(Rectangle::new(0, 0, 9, 9)).part(Rectangle::new(5, 6, 99, 7));
+            assert_eq!(part.bounds(), Rectangle::new(0, 0, WIDTH - 5, 7));
+            part.fill(Rectangle::new(-9, -9, 99, 99), INK);
+        });
+        assert_eq!(count(&rows, INK), 4 * 3);
+        assert_eq!((rows[6][5], rows[8][8]), (INK.0, INK.0));
     }
 
     #[test]

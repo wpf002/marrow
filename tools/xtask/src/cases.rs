@@ -1,5 +1,6 @@
 //! The QEMU test cases. Each one boots a fresh copy of an image.
 
+mod desktop;
 mod devices;
 mod files;
 mod input;
@@ -70,6 +71,7 @@ pub fn all() -> impl Iterator<Item = &'static TestCase> {
         .chain(network::ALL)
         .chain(shell::all())
         .chain(sockets::all())
+        .chain(desktop::ALL)
 }
 
 const KERNEL_CASES: &[TestCase] = &[

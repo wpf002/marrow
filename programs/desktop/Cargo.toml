@@ -21,3 +21,24 @@ abi = { path = "../../crates/abi" }
 
 [dev-dependencies]
 random = { path = "../../crates/random" }
+
+[[bin]]
+name = "desktop"
+path = "src/bin/desktop/main.rs"
+
+[[bin]]
+name = "files"
+path = "src/bin/files/main.rs"
+
+[[bin]]
+name = "terminal"
+path = "src/bin/terminal.rs"
+
+# The Makefile puts only those programs into /bin whose name is the first line.
+[[bin]]
+required-features = ["test-programs"]
+name = "hostile-window"
+path = "src/bin/hostile-window.rs"
+
+[features]
+test-programs = []

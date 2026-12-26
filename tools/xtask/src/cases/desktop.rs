@@ -1,0 +1,360 @@
+//! The desktop of the released system, used as a person uses it.
+
+use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::Duration;
+
+use super::{BOOT_COMPLETE, TIME_LIMIT};
+use crate::desktop::Desktop;
+use crate::guest::Guest;
+use crate::harness::{Expectation, Startup, TestCase};
+use crate::qemu::{DEFAULT_CPU, DEFAULT_IMAGE_INTERFACE, DEFAULT_MACHINE};
+use crate::rig::{BuildRig, Rig};
+
+const NAME: &str = "ada";
+/// Made up for these tests. The accounts exist only on the disposable disks of the cases.
+const PASSWORD: &str = "tin-Kettle 42";
+const OTHER_NAME: &str = "bela";
+const OTHER_PASSWORD: &str = "wax_Lantern 17";
+
+const USB_INPUT: &[&str] = &["-device", "qemu-xhci", "-device", "usb-kbd", "-device", "usb-mouse"];
+
+type Exercise = fn(&mut Desktop) -> Result<(), String>;
+
+/// Hands the guest to a person made of code.
+struct Person {
+    directory: PathBuf,
+    arguments: &'static [&'static str],
+    exercise: Exercise,
+}
+
+impl Rig for Person {
+    fn arguments(&self) -> Result<Vec<String>, String> {
+        Ok(self.arguments.iter().map(|&argument| argument.to_owned()).collect())
+    }
+
+    fn exercise(&mut self, guest: &mut Guest) -> Result<(), String> {
+        (self.exercise)(&mut Desktop::new(guest, &self.directory))
+    }
+
+    fn verify(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+fn person(
+    directory: &Path,
+    arguments: &'static [&'static str],
+    exercise: Exercise,
+) -> Result<Box<dyn Rig>, String> {
+    Ok(Box::new(Person { directory: directory.to_owned(), arguments, exercise }))
+}
+
+const fn case(name: &'static str, rig: BuildRig) -> TestCase {
+    TestCase {
+        name,
+        guest_test: None,
+        startup: Startup::Login,
+        machine: DEFAULT_MACHINE,
+        cpu: DEFAULT_CPU,
+        memory: "512M",
+        image_interface: DEFAULT_IMAGE_INTERFACE,
+        rig: Some(rig),
+        earlier_boots: &[],
+        time_limit: TIME_LIMIT,
+        is_timed: false,
+        counts_instructions: false,
+        nmi_after: None,
+        required_line: None,
+        warnings: &[],
+        expectation: Expectation::Completion { line: BOOT_COMPLETE, check: |_| Ok(()) },
+    }
+}
+
+pub const ALL: &[TestCase] = &[
+    case("desktop-first-boot-ps2", |directory| person(directory, &[], first_boot)),
+    case("desktop-first-boot-usb", |directory| person(directory, USB_INPUT, first_boot)),
+    case("desktop-size-800", |directory| {
+        person(directory, &["-global", "VGA.xres=800", "-global", "VGA.yres=600"], size_800)
+    }),
+    case("desktop-size-2560", |directory| {
+        person(directory, &["-global", "VGA.xres=2560", "-global", "VGA.yres=1440"], size_2560)
+    }),
+    case("desktop-files", |directory| person(directory, &[], files)),
+    case("desktop-login", |directory| person(directory, &[], logins)),
+    case("desktop-no-mouse", |directory| person(directory, &[], keyboard_only)),
+    TestCase { is_timed: true, ..case("desktop-rest", |directory| person(directory, &[], rest)) },
+];
+
+fn create_first_user(desktop: &mut Desktop) -> Result<(), String> {
+    desktop.wait_for("Create Account")?;
+    desktop.capture("create")?;
+    desktop.type_text(NAME)?;
+    desktop.press(&["tab"])?;
+    desktop.type_text(PASSWORD)?;
+    desktop.press(&["tab"])?;
+    desktop.type_text(PASSWORD)?;
+    desktop.wait_for(NAME)?;
+    desktop.expect_hidden(PASSWORD)?;
+    desktop.press(&["ret"])?;
+    desktop.wait_for("Log Out").map(drop)
+}
+
+fn log_in(desktop: &mut Desktop, name: &str, password: &str) -> Result<(), String> {
+    desktop.wait_for("Password")?;
+    desktop.enter(name)?;
+    desktop.enter(password)
+}
+
+/// Opens a program from the panel, whose button is below all windows.
+fn open(desktop: &mut Desktop, program: &str) -> Result<(), String> {
+    let (x, y) = desktop.wait_for_lowest(program)?.center();
+    desktop.click(x, y)?;
+    desktop.wait_for_window(program).map(drop)
+}
+
+fn check_password_is_nowhere(desktop: &mut Desktop) -> Result<(), String> {
+    desktop.expect_hidden(PASSWORD)?;
+    match desktop.serial()?.iter().find(|line| line.contains(PASSWORD)) {
+        Some(line) => Err(format!("the password is on serial: {line:?}")),
+        None => Ok(()),
+    }
+}
+
+fn first_boot(desktop: &mut Desktop) -> Result<(), String> {
+    create_first_user(desktop)?;
+    desktop.capture("desktop")?;
+    open(desktop, "Files")?;
+    desktop.wait_for("Empty Folder")?;
+    open(desktop, "Terminal")?;
+    desktop.wait_for("/home/ada$")?;
+    desktop.capture("programs")?;
+
+    let before = desktop.wait_for_window("Terminal")?;
+    let (x, y) = (before.x as i32 + 200, before.y as i32 + 14);
+    desktop.drag((x, y), (x + 130, y + 70))?;
+    let moved = desktop.wait_for_frame("Terminal", |frame| frame.x != before.x)?;
+    if (moved.x, moved.y) != (before.x + 130, before.y + 70)
+        || (moved.width, moved.height) != (before.width, before.height)
+    {
+        return Err(format!("the mouse moved the window from {before:?} to {moved:?}"));
+    }
+
+    let corner = ((moved.x + moved.width) as i32 - 1, (moved.y + moved.height) as i32 - 1);
+    desktop.drag(corner, (corner.0 - 160, corner.1 - 64))?;
+    let smaller = desktop.wait_for_frame("Terminal", |frame| frame.width != moved.width)?;
+    if (smaller.width, smaller.height) != (moved.width - 160, moved.height - 64) {
+        return Err(format!("the mouse changed the size from {moved:?} to {smaller:?}"));
+    }
+    desktop.enter("echo kept | wc -c")?;
+    desktop.wait_for("5")?;
+
+    desktop.enter("yes | head -n 60; echo at the end")?;
+    desktop.wait_for("at the end")?;
+    desktop.turn_wheel(-30)?;
+    desktop.wait_for("5")?;
+    desktop.turn_wheel(30)?;
+    desktop.wait_for("at the end")?;
+
+    desktop.press(&["alt", "tab"])?;
+    let before = desktop.wait_for_window("Files")?;
+    desktop.press(&["alt", "f7"])?;
+    for _ in 0..3 {
+        desktop.press(&["right"])?;
+    }
+    desktop.press(&["down"])?;
+    desktop.press(&["ret"])?;
+    desktop.wait_for_frame("Files", |frame| {
+        (frame.x, frame.y) == (before.x + 3 * 16, before.y + 16)
+    })?;
+    desktop.press(&["alt", "f4"])?;
+    desktop.wait_for_window("Terminal")?;
+
+    desktop.click_text("Log Out")?;
+    desktop.wait_for("1 window is open")?;
+    desktop.capture("dialog")?;
+    desktop.press(&["ret"])?;
+    desktop.wait_for("Password")?;
+    desktop.wait_until_gone("Terminal")?;
+    check_password_is_nowhere(desktop)
+}
+
+fn keyboard_only(desktop: &mut Desktop) -> Result<(), String> {
+    create_first_user(desktop)?;
+    desktop.press(&["ctrl", "esc"])?;
+    desktop.press(&["ret"])?;
+    desktop.wait_for_window("Terminal")?;
+    desktop.wait_for("/home/ada$")?;
+    let before = desktop.wait_for_window("Terminal")?;
+    desktop.press(&["alt", "f8"])?;
+    desktop.press(&["right"])?;
+    desktop.press(&["ret"])?;
+    desktop.wait_for_frame("Terminal", |frame| frame.width == before.width + 16)?;
+    desktop.press(&["ctrl", "esc"])?;
+    desktop.press(&["left"])?;
+    desktop.press(&["ret"])?;
+    desktop.wait_for("1 window is open")?;
+    desktop.press(&["ret"])?;
+    desktop.wait_for("Password")?;
+    log_in(desktop, NAME, PASSWORD)?;
+    desktop.wait_for("Log Out").map(drop)
+}
+
+fn use_size(
+    desktop: &mut Desktop,
+    width: usize,
+    height: usize,
+    scale: usize,
+) -> Result<(), String> {
+    create_first_user(desktop)?;
+    let image = desktop.capture("desktop")?;
+    if (image.width, image.height) != (width, height) {
+        return Err(format!("the screen has {}x{} pixels", image.width, image.height));
+    }
+    let button = desktop.wait_for("Log Out")?;
+    if button.height != 16 * scale {
+        return Err(format!("text is {} pixels high", button.height));
+    }
+    open(desktop, "Terminal")?;
+    desktop.wait_for("/home/ada$")?;
+    desktop.press(&["alt", "f10"])?;
+    desktop
+        .wait_for_frame("Terminal", |frame| {
+            (frame.x, frame.y, frame.width, frame.height) == (0, 0, width, height - 36 * scale)
+        })
+        .map(drop)
+}
+
+fn size_800(desktop: &mut Desktop) -> Result<(), String> {
+    use_size(desktop, 800, 600, 1)
+}
+
+fn size_2560(desktop: &mut Desktop) -> Result<(), String> {
+    use_size(desktop, 2560, 1440, 2)
+}
+
+/// Fills the only field of a dialog.
+fn fill(desktop: &mut Desktop, heading: &str, text: &str) -> Result<(), String> {
+    desktop.wait_for(heading)?;
+    desktop.press(&["home"])?;
+    for _ in 0..40 {
+        desktop.press(&["delete"])?;
+    }
+    desktop.enter(text)
+}
+
+fn files(desktop: &mut Desktop) -> Result<(), String> {
+    create_first_user(desktop)?;
+    open(desktop, "Terminal")?;
+    desktop.wait_for("/home/ada$")?;
+    desktop.enter("mkdir box; echo Marrow and bone > box/note; echo x > spare; sync")?;
+    open(desktop, "Files")?;
+    desktop.wait_for("box/")?;
+    desktop.wait_for("2 B")?;
+
+    desktop.press(&["down"])?;
+    desktop.press(&["f2"])?;
+    fill(desktop, "Rename", "box")?;
+    desktop.wait_for("Choose another name, this one is taken")?;
+    desktop.capture("error")?;
+    fill(desktop, "Rename", "other")?;
+    desktop.wait_until_gone("spare")?;
+    desktop.wait_for("other")?;
+    desktop.press(&["f5"])?;
+    fill(desktop, "Target Folder", "box")?;
+    desktop.wait_until_gone("Target Folder")?;
+    desktop.press(&["f6"])?;
+    fill(desktop, "Target Folder", "/bin")?;
+    desktop.wait_for("Move")?;
+    desktop.press(&["esc"])?;
+    desktop.wait_until_gone("Target Folder")?;
+    desktop.press(&["delete"])?;
+    desktop.wait_for("Delete?")?;
+    desktop.press(&["tab"])?;
+    desktop.press(&["ret"])?;
+    desktop.wait_until_gone("other")?;
+
+    desktop.press(&["ret"])?;
+    desktop.wait_for("note")?;
+    desktop.wait_for("other")?;
+    desktop.double_click_text("note")?;
+    desktop.wait_for("Marrow and bone")?;
+    desktop.capture("viewer")?;
+    desktop.press(&["alt", "tab"])?;
+    desktop.wait_for_window("Terminal")?;
+    desktop.enter("sync")?;
+    thread::sleep(Duration::from_secs(1));
+    desktop.restart()?;
+    log_in(desktop, NAME, PASSWORD)?;
+    open(desktop, "Files")?;
+    desktop.wait_for("box/")?;
+    desktop.expect_hidden("other")?;
+
+    desktop.press(&["delete"])?;
+    desktop.wait_for("Delete?")?;
+    desktop.press(&["tab"])?;
+    desktop.press(&["ret"])?;
+    desktop.wait_for("Empty Folder")?;
+    desktop.capture("empty")?;
+    desktop.press(&["backspace"])?;
+    desktop.wait_for("ada/")?;
+    desktop.press(&["delete"])?;
+    desktop.wait_for("Delete?")?;
+    desktop.press(&["tab"])?;
+    desktop.press(&["ret"])?;
+    desktop.wait_for("ada: ")?;
+    desktop.capture("row-error").map(drop)
+}
+
+fn logins(desktop: &mut Desktop) -> Result<(), String> {
+    create_first_user(desktop)?;
+    open(desktop, "Terminal")?;
+    desktop.wait_for("/home/ada$")?;
+    desktop.enter("echo hidden-words > secret; sync")?;
+    desktop.enter(&format!("user add {OTHER_NAME}"))?;
+    desktop.wait_for("assword")?;
+    for _ in 0..3 {
+        thread::sleep(Duration::from_secs(3));
+        let is_new = desktop.has("New password")?;
+        desktop.enter(if is_new { OTHER_PASSWORD } else { PASSWORD })?;
+    }
+    desktop.click_text("Log Out")?;
+    desktop.press(&["ret"])?;
+    for name in ["nobody", OTHER_NAME] {
+        log_in(desktop, name, "a wrong password")?;
+        desktop.wait_for("Wrong name or password")?;
+        desktop.press(&["shift", "tab"])?;
+        for _ in 0..10 {
+            desktop.press(&["backspace"])?;
+        }
+    }
+    log_in(desktop, OTHER_NAME, OTHER_PASSWORD)?;
+    desktop.wait_for("Log Out")?;
+    open(desktop, "Terminal")?;
+    desktop.wait_for("/home/bela$")?;
+    desktop.enter("cat /home/ada/secret; echo x > /home/ada/secret; echo done")?;
+    desktop.wait_for("done")?;
+    desktop.expect_hidden("hidden-words")?;
+    desktop.capture("denied").map(drop)
+}
+
+/// Looks at the processor while nothing happens, and how many of them may find it at work.
+const LOOKS: usize = 200;
+const MOST_AT_WORK: usize = 10;
+
+fn rest(desktop: &mut Desktop) -> Result<(), String> {
+    create_first_user(desktop)?;
+    open(desktop, "Files")?;
+    open(desktop, "Terminal")?;
+    desktop.wait_for("/home/ada$")?;
+    thread::sleep(Duration::from_secs(3));
+    let mut at_work = 0;
+    for _ in 0..LOOKS {
+        at_work += usize::from(!desktop.guest.qmp()?.is_halted()?);
+        thread::sleep(Duration::from_millis(37));
+    }
+    if at_work > MOST_AT_WORK {
+        return Err(format!("the processor was at work in {at_work} of {LOOKS} looks"));
+    }
+    Ok(())
+}

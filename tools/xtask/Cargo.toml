@@ -18,3 +18,7 @@ marrowfs = { path = "../../crates/marrowfs" }
 netstack = { path = "../../crates/netstack" }
 random = { path = "../../crates/random" }
 usertests = { path = "../../crates/usertests" }
+
+[dev-dependencies]
+graphics = { path = "../../crates/graphics" }
+windows = { path = "../../crates/windows" }

@@ -12,6 +12,24 @@ use crate::json::{self, Value};
 /// Covers a loaded host. QEMU normally answers within milliseconds.
 const REPLY_TIME_LIMIT: Duration = Duration::from_secs(30);
 
+/// Turning the wheel by one step is a button for QEMU.
+#[derive(Clone, Copy, Debug)]
+pub enum MouseButton {
+    Left,
+    WheelUp,
+    WheelDown,
+}
+
+impl MouseButton {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::WheelUp => "wheel-up",
+            Self::WheelDown => "wheel-down",
+        }
+    }
+}
+
 pub struct Client<W> {
     commands: W,
     messages: Receiver<io::Result<String>>,
@@ -65,13 +83,28 @@ impl<W: Write> Client<W> {
 
     /// Whether the processor runs in ring 3. Means something only while the machine is stopped.
     pub fn is_in_user_mode(&mut self) -> Result<bool, String> {
+        self.register("CPL=").map(|level| level == '3')
+    }
+
+    /// Whether the processor waits for an interrupt.
+    pub fn is_halted(&mut self) -> Result<bool, String> {
+        self.register("HLT=").map(|flag| flag == '1')
+    }
+
+    /// The first digit of a register, named as QEMU shows it.
+    fn register(&mut self, name: &str) -> Result<char, String> {
         let answer = self.execute(
             "{\"execute\":\"human-monitor-command\",\
              \"arguments\":{\"command-line\":\"info registers\"}}",
         )?;
         let registers = answer.as_str().ok_or("QEMU shows no registers")?;
-        let level = registers.split_once("CPL=").and_then(|(_, rest)| rest.chars().next());
-        level.map(|level| level == '3').ok_or_else(|| "QEMU shows no privilege level".to_owned())
+        let value = registers.split_once(name).and_then(|(_, rest)| rest.chars().next());
+        value.ok_or_else(|| format!("QEMU shows no {name}"))
+    }
+
+    /// Starts the machine anew with the disks as they are, as its reset button does.
+    pub fn reset(&mut self) -> Result<(), String> {
+        self.execute("{\"execute\":\"system_reset\"}").map(drop)
     }
 
     /// Saves the display as a PPM file. QEMU answers once the file is complete.
@@ -96,6 +129,29 @@ impl<W: Write> Client<W> {
                 )
             })
             .collect();
+        self.send_input(&events)
+    }
+
+    /// Moves the mouse to the right and down.
+    pub fn move_mouse(&mut self, right: i32, down: i32) -> Result<(), String> {
+        let events = [("x", right), ("y", down)].map(|(axis, distance)| {
+            format!("{{\"type\":\"rel\",\"data\":{{\"axis\":\"{axis}\",\"value\":{distance}}}}}")
+        });
+        self.send_input(&events)
+    }
+
+    pub fn press_mouse_button(
+        &mut self,
+        button: MouseButton,
+        is_pressed: bool,
+    ) -> Result<(), String> {
+        let name = button.name();
+        self.send_input(&[format!(
+            "{{\"type\":\"btn\",\"data\":{{\"button\":\"{name}\",\"down\":{is_pressed}}}}}"
+        )])
+    }
+
+    fn send_input(&mut self, events: &[String]) -> Result<(), String> {
         self.execute(&format!(
             "{{\"execute\":\"input-send-event\",\"arguments\":{{\"events\":[{}]}}}}",
             events.join(",")
