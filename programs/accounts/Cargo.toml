@@ -1,0 +1,38 @@
+[package]
+name = "account-programs"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+build = "../../user/build.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+abi = { path = "../../crates/abi" }
+accounts = { path = "../../crates/accounts" }
+argon2 = { path = "../../crates/argon2" }
+user = { path = "../../user" }
+
+[build-dependencies]
+abi = { path = "../../crates/abi" }
+
+[[bin]]
+name = "admin"
+path = "src/bin/admin.rs"
+
+[[bin]]
+name = "authenticate"
+path = "src/bin/authenticate.rs"
+
+[[bin]]
+name = "login"
+path = "src/bin/login.rs"
+
+[[bin]]
+name = "session"
+path = "src/bin/session.rs"
+
+[[bin]]
+name = "user"
+path = "src/bin/user.rs"

@@ -134,11 +134,11 @@ A pipe holds 16 KiB. Reading waits for data and writing waits for room, both asl
 
 After the kernel has logged `boot complete`, it starts `/bin/init` from the root filesystem, with the terminal as descriptors 0 to 2. If there is no root filesystem, or the file is missing or no executable, or `init` ends, the kernel says so on the screen and in the log. It then goes on without `init`, since restarting a program that has just failed on its own would only repeat that.
 
-`init` starts `/bin/sh`, waits for every child it has, and starts the shell again when it ends. If the shell ran for less than a second, `init` waits a second first.
+`init` keeps the programs under [Start](#start) running and waits for every child it has. It starts each at most once a second.
 
 ### Terminal
 
-The terminal is a device of the kernel that takes keys and shows text. The shell knows it only as a descriptor. M9 can make further terminals, whose keys come from a window and whose text goes there, with the same line editor.
+The terminal is a device of the kernel that takes keys and shows text. The shell knows it only as a descriptor. Besides the one of the machine there can be terminals whose keys come from a window and whose text goes there, with the same line editor.
 
 - Keys come from every keyboard and from the serial port. Text goes to the screen and to the serial port. Characters that aren't printable ASCII, a line feed or a tab are shown as `?`, so programs can't send control sequences.
 - `Read` gives at most one line, once Enter is pressed. A line has up to 1024 characters. Ctrl+D on an empty line gives 0 bytes, which means the end of the input.
@@ -419,7 +419,7 @@ The table of open files of a process is part of its entry in the process table, 
 
 ## Userland
 
-Programs are static ELF files linked against a small runtime in `user/`. It provides arguments, a heap, buffered input and output, files, directories, processes, the current directory, and a message for every error. The heap uses `crates/heap`, as the kernel does, on pages from `Map`. The programs are in `programs/`: `init`, `shell` and `utilities`.
+Programs are static ELF files linked against a small runtime in `user/`. It provides arguments, a heap, buffered input and output, files, directories, processes, the current directory, and a message for every error. The heap uses `crates/heap`, as the kernel does, on pages from `Map`. The programs are in `programs/`: `init`, `accounts`, `desktop`, `shell` and `utilities`.
 
 There is no environment. The shell looks for a command without a slash in `/bin`.
 
@@ -488,7 +488,7 @@ A user is a number. 0 is the system, which `init`, the desktop and the login run
 - A process has the user of its parent. Only the system can start one as another user. A child of `RUNS_AS_OWNER` runs as the owner of its file, and `UserId` tells it who started it. `/bin/admin` and `/bin/user` are the only such files.
 - A file or directory has an owner and a mode: read, write and run for the owner, and the same for everybody else. The owner's own rights count for the owner. Reading a directory lists it, writing it adds, removes and renames entries, and running it leads to what lies below. Rights are checked when a path is resolved and a file is opened, not at each read.
 - What a user makes belongs to them, with mode `rw- r--` for files and `rwx r-x` for directories. The owner can change the mode. Only the system can change the owner or set `RUNS_AS_OWNER`, and a write or a new owner takes that bit away.
-- `/`, `/bin` and `/system` belong to the system. `/system/accounts` is readable for nobody else. Each account has `/home/NAME`, which is closed to others.
+- `/`, `/bin`, `/home` and `/system` belong to the system, and nobody else can enter `/system`. `init` makes the last two if they are missing and closes `/system` at each start, before anybody can log in. Each account has `/home/NAME`, which is closed to others.
 - `Terminate` reaches the caller itself and processes of the same user. The system can end all but `init`. Within one user nothing is protected, because all of that user's programs can change the same files anyway.
 - `ConfigureNetwork` and `OpenDisplay` are for the system. One user can have 48 of the 64 processes and 48 of the 64 connections, so the login and the system can always go on.
 
@@ -497,11 +497,12 @@ A user is a number. 0 is the system, which `init`, the desktop and the login run
 `/system/accounts` has one line for each account: name, number, whether it is an administrator, and the password as `argon2id`, version 19, memory, passes, lanes, salt and hash in hexadecimal. Names have 1 to 32 characters out of `a` to `z`, `0` to `9`, `-` and `_`, and begin with a letter. Passwords have 8 to 128 printable ASCII characters.
 
 - The hash is Argon2id (RFC 9106) with 19 MiB, 2 passes and 1 lane, a salt of 16 random bytes and a hash of 32 bytes. `crates/argon2` implements the RFC with BLAKE2b (RFC 7693) and passes the test vectors of both. Its memory is a shared memory object that nobody else has.
-- The file is replaced by a rename after a `Sync`, so it is always whole. A lock file with the id of its process keeps changes apart. A lock whose process has ended doesn't count, and `init` removes any at the start.
+- The file is replaced by a rename after a `Sync`, so it is always whole. If it is damaged anyway, or has lost its administrator, nobody can log in, and it never counts as that of a new system.
+- Whoever wants to change the files makes `/system/lock-ID` with its own process id and then looks for those of other running processes. If there is one, it takes its own away and tries again, for up to 5 seconds. Of two at the same time at least one sees the other. A process that is ended leaves a file that no longer counts, because no id is used twice, and `init` removes all of them at the start.
 - `/bin/authenticate` checks a password or makes an account for the login and the desktop. Name and password come through a pipe, never as arguments, which `ps` could show. An unknown name costs the same time and gives the same answer as a wrong password.
 - Each attempt is counted in `/system/failures` before the password is checked, and a right one sets the count back. From the third failure in a row on, the answer waits 1, 2, 4 and so on up to 30 seconds. Unknown names share one count. Attempts at the same time each count, and the count survives a restart.
 - Without any account the first screen asks for a name and a password. That account is an administrator. There is no default password.
-- `/bin/admin COMMAND` lets an administrator run one command as the system after their password. `/bin/user` lists, adds and removes accounts and changes passwords.
+- `/bin/admin COMMAND` lets an administrator run one command as the system after their password. `/bin/user` lists, adds and removes accounts and changes passwords. Whoever starts them as the system needs no password. An account can be removed when it has no running process and isn't the last administrator. Its files stay, its number is never given to anybody else, and a new account can have the name once `/home/NAME` is empty.
 
 #### Sessions
 

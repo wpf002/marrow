@@ -3,6 +3,8 @@ resolver = "3"
 members = [
     "boot",
     "crates/abi",
+    "crates/accounts",
+    "crates/argon2",
     "crates/bootinfo",
     "crates/chacha20",
     "crates/crc32",
@@ -19,6 +21,7 @@ members = [
     "crates/usertests",
     "crates/windows",
     "kernel",
+    "programs/accounts",
     "programs/desktop",
     "programs/init",
     "programs/shell",
@@ -47,6 +50,10 @@ panic = "abort"
 opt-level = 3
 
 [profile.dev.package.marrowfs]
+opt-level = 2
+
+# Its tests fill much memory.
+[profile.dev.package.argon2]
 opt-level = 2
 
 # Its tests move many transfers over bad links and give the stack a million broken frames.

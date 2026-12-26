@@ -6,11 +6,12 @@ LOADER := target/x86_64-unknown-uefi/release/boot.efi
 PROGRAMS := target/x86_64-unknown-none/release
 KERNEL := $(PROGRAMS)/kernel
 IMAGE  := build/marrow.img
-PROGRAM_PACKAGES := --package user --package init --package shell --package utilities \
-	--package desktop
+PROGRAM_PACKAGES := --package user --package init --package account-programs --package shell \
+	--package utilities --package desktop
 # What goes into /bin of both images: every program that the manifests of these packages name.
 BIN_PROGRAMS := init $(shell sed -n '/^\[\[bin\]\]/{n;s/^name = "\(.*\)"/\1/p;}' \
-	programs/shell/Cargo.toml programs/utilities/Cargo.toml programs/desktop/Cargo.toml)
+	programs/accounts/Cargo.toml programs/shell/Cargo.toml programs/utilities/Cargo.toml \
+	programs/desktop/Cargo.toml)
 BIN_ARGUMENTS := $(foreach program,$(BIN_PROGRAMS),--program "$(PROGRAMS)/$(program)")
 # What `make run` boots. It keeps what the system writes.
 RUN_DISK := build/run.img

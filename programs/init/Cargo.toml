@@ -9,6 +9,8 @@ build = "../../user/build.rs"
 workspace = true
 
 [dependencies]
+abi = { path = "../../crates/abi" }
+account-programs = { path = "../accounts" }
 user = { path = "../../user" }
 
 [build-dependencies]
