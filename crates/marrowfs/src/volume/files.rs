@@ -104,7 +104,6 @@ impl<D: BlockDevice> Volume<D> {
         Ok(())
     }
 
-    /// Cuts a file to zero bytes.
     /// Changes the owner and mode of a file or directory.
     pub fn set_attributes(&mut self, node: NodeId, attributes: Attributes) -> Result<(), D> {
         if attributes.mode & !Attributes::MODE_BITS != 0 {
@@ -120,6 +119,7 @@ impl<D: BlockDevice> Volume<D> {
         self.finish(Ok(()))
     }
 
+    /// Cuts a file to zero bytes.
     pub fn truncate(&mut self, file: NodeId) -> Result<(), D> {
         self.prepare_change()?;
         if self.file(file)?.size == 0 {
