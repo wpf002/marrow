@@ -34,8 +34,8 @@ pub fn cpu_share(duration: Duration) -> Share {
     Share { percent, longest_gap }
 }
 
-/// Measures beside a program that produces output without pause. The machine that runs the test can
-/// have pauses of its own, so the best of several times counts.
+/// Measures several times beside a program that produces output without pause. Every time counts, so
+/// the machine must not have pauses of its own.
 pub fn beside(role: &str) {
     const ROUNDS: usize = 5;
     const ROUND: Duration = Duration::from_secs(2);
@@ -50,5 +50,5 @@ pub fn beside(role: &str) {
     for Share { percent, longest_gap } in rounds {
         user::log!("beside {role}: {percent} % and a gap of {longest_gap:?}");
     }
-    assert!(rounds.iter().any(is_fair), "a program doesn't get its share beside {role}");
+    assert!(rounds.iter().all(is_fair), "a program doesn't get its share beside {role}");
 }

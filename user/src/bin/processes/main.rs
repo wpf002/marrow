@@ -68,7 +68,10 @@ mod program {
             scenario::TERMINAL_INTERRUPTED => terminal::read_until_interrupted(),
             scenario::TERMINAL_CHILDREN => terminal::hand_over(),
             scenario::TERMINAL_BACKGROUND => terminal::stay_in_background(),
-            scenario::SHARE_OF_TERMINAL => share::beside("flood"),
+            scenario::SHARE_OF_TERMINAL => {
+                share::beside("flood");
+                share::beside("flood-wide");
+            }
             scenario::SHARE_OF_LOG => share::beside("log"),
             scenario::TERMINAL_WRITER => terminal::write_much(),
             stranger if stranger & scenario::TERMINATE_STRANGER != 0 => {

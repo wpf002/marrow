@@ -8,7 +8,7 @@ use usertests::{Access, BYTES_PER_LINE, Kind, PAGE_CROSSING_TEXT, spinner};
 use super::{DEFAULT_MEMORY, check_case, fault_case};
 use crate::evidence::Evidence;
 use crate::fault::ExpectedFault;
-use crate::harness::{Expectation, TestCase};
+use crate::harness::{Expectation, NmiMoment, TestCase};
 
 /// A CPU without the protections that would hide a missing check in the kernel.
 const OLD_CPU: &str = "max,smep=off,smap=off,umip=off";
@@ -48,7 +48,7 @@ pub const ALL: &[TestCase] = &[
     }),
     old_cpu_case("user-fuzz-old-cpu", "user-fuzz", FUZZ_PASSED, check_no_kills),
     TestCase {
-        nmi_after: Some("[user] 1 spinner: spinning"),
+        nmi_after: Some(NmiMoment::LineInUserMode("[user] 1 spinner: spinning")),
         ..fault_case(
             "user-nmi",
             ExpectedFault::ExceptionInProgram {

@@ -54,6 +54,26 @@ impl<W: Write> Client<W> {
         self.execute("{\"execute\":\"inject-nmi\"}").map(drop)
     }
 
+    /// Halts the processor until [`Self::resume`].
+    pub fn stop(&mut self) -> Result<(), String> {
+        self.execute("{\"execute\":\"stop\"}").map(drop)
+    }
+
+    pub fn resume(&mut self) -> Result<(), String> {
+        self.execute("{\"execute\":\"cont\"}").map(drop)
+    }
+
+    /// Whether the processor runs in ring 3. Means something only while the machine is stopped.
+    pub fn is_in_user_mode(&mut self) -> Result<bool, String> {
+        let answer = self.execute(
+            "{\"execute\":\"human-monitor-command\",\
+             \"arguments\":{\"command-line\":\"info registers\"}}",
+        )?;
+        let registers = answer.as_str().ok_or("QEMU shows no registers")?;
+        let level = registers.split_once("CPL=").and_then(|(_, rest)| rest.chars().next());
+        level.map(|level| level == '3').ok_or_else(|| "QEMU shows no privilege level".to_owned())
+    }
+
     /// Saves the display as a PPM file. QEMU answers once the file is complete.
     pub fn screendump(&mut self, path: &Path) -> Result<(), String> {
         let path = path.to_str().ok_or_else(|| format!("{} is not UTF-8", path.display()))?;
@@ -227,6 +247,19 @@ mod tests {
         assert!(lines.iter().all(|line| json::parse(line).is_ok()));
         assert_eq!(lines[0].matches("\"qcode\",\"data\":\"a\"").count(), 2);
         assert!(lines[1].ends_with("{\"driver\":\"usb-kbd\",\"id\":\"k\"}}"));
+    }
+
+    #[test]
+    fn the_privilege_level_comes_from_the_registers() {
+        let registers = |level: u8| {
+            format!(
+                "{{\"return\": \"CPU#0\\r\\nRIP=01 RFL=02 [-------] CPL={level} II=0\\r\\n\"}}\n"
+            )
+        };
+        let mut client = client(&[registers(3), registers(0)].concat());
+        assert_eq!(client.is_in_user_mode(), Ok(true));
+        assert_eq!(client.is_in_user_mode(), Ok(false));
+        assert!(self::client("{\"return\": \"\"}\n").is_in_user_mode().is_err());
     }
 
     #[test]

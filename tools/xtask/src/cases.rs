@@ -18,7 +18,7 @@ use crate::evidence::Evidence;
 use crate::fault::{ExpectedFault, Hit, Target};
 use crate::guest::Guest;
 use crate::guest::session::{FIRST_PROMPT, INIT_LINE, Session};
-use crate::harness::{Expectation, TestCase};
+use crate::harness::{Expectation, NmiMoment, TestCase};
 use crate::qemu::{DEFAULT_CPU, DEFAULT_IMAGE_INTERFACE, DEFAULT_MACHINE};
 use crate::rig::Rig;
 
@@ -180,7 +180,7 @@ const KERNEL_CASES: &[TestCase] = &[
     ),
     // Shows that NMIs from the host arrive, which every fault case relies on after its report.
     TestCase {
-        nmi_after: Some("[test] host-nmi: waiting"),
+        nmi_after: Some(NmiMoment::Line("[test] host-nmi: waiting")),
         ..fault_case(
             "host-nmi",
             ExpectedFault::Exception {
@@ -261,6 +261,7 @@ const fn boot_case(name: &'static str, check: fn(&Evidence) -> Result<(), String
         earlier_boots: &[],
         time_limit: TIME_LIMIT,
         is_timed: false,
+        counts_instructions: false,
         nmi_after: None,
         required_line: None,
         warnings: &[],

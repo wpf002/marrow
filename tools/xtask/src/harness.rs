@@ -15,9 +15,11 @@ use crate::qemu::{self, Machine, Setup};
 use crate::rig::{BuildRig, Rig};
 use crate::{ppm, screen, serial};
 
-/// The line is on serial before the call that logged it returns to the program, and that call gives
-/// other threads the processor. The NMI is meant for the program.
-const NMI_DELAY: Duration = Duration::from_millis(300);
+/// How long the guest runs before the host looks again whether it is in user mode, and how often.
+const USER_MODE_PAUSE: Duration = Duration::from_millis(7);
+const USER_MODE_TRIES: usize = 500;
+/// Lets the guest's clock advance by 2 ns for each instruction, and skip the time in which it idles.
+const COUNT_INSTRUCTIONS: [&str; 2] = ["-icount", "shift=1,sleep=off,align=off"];
 /// How long a kernel that wrongly reacts to an NMI gets to show it on serial.
 const NMI_GRACE: Duration = Duration::from_millis(300);
 const REPORTED_LINES: usize = 25;
@@ -61,13 +63,23 @@ pub struct TestCase {
     pub time_limit: Duration,
     /// The case measures time, so nothing else may run beside it.
     pub is_timed: bool,
-    /// The host sends the guest an NMI once this line is on serial.
-    pub nmi_after: Option<&'static str>,
+    /// The guest's clock follows the instructions that it runs, so pauses of the host don't show.
+    pub counts_instructions: bool,
+    /// The host sends the guest an NMI after this.
+    pub nmi_after: Option<NmiMoment>,
     /// A line that must be on serial besides what `expectation` asks for.
     pub required_line: Option<&'static str>,
     /// How the warnings start that must be on serial. Any other warning is a failure.
     pub warnings: &'static [&'static str],
     pub expectation: Expectation,
+}
+
+/// When the host sends an NMI.
+pub enum NmiMoment {
+    /// Once this line is on serial.
+    Line(&'static str),
+    /// Once this line is on serial and the processor is in user mode.
+    LineInUserMode(&'static str),
 }
 
 /// A boot whose only purpose is what it leaves on the disks. It must not log a warning.
@@ -220,6 +232,9 @@ impl Run<'_> {
         if let Some(rig) = &self.rig {
             extra_arguments = rig.arguments()?;
         }
+        if self.case.counts_instructions {
+            extra_arguments.extend(COUNT_INSTRUCTIONS.map(str::to_owned));
+        }
         let serial_socket = SocketPath::new();
         let command = qemu::headless_command(&Setup {
             firmware: self.firmware,
@@ -245,10 +260,16 @@ impl Run<'_> {
         if let Some(rig) = &mut self.rig {
             rig.exercise(&mut guest)?;
         }
-        if let Some(line) = case.nmi_after {
-            guest.wait_for_line(line)?;
-            thread::sleep(NMI_DELAY);
-            guest.qmp()?.inject_nmi()?;
+        match case.nmi_after {
+            Some(NmiMoment::Line(line)) => {
+                guest.wait_for_line(line)?;
+                guest.qmp()?.inject_nmi()?;
+            }
+            Some(NmiMoment::LineInUserMode(line)) => {
+                guest.wait_for_line(line)?;
+                inject_nmi_in_user_mode(&mut guest)?;
+            }
+            None => {}
         }
         guest.wait(|lines| progress(lines, &case.expectation))?;
         if let Expectation::Fault(_) = case.expectation {
@@ -262,6 +283,24 @@ impl Run<'_> {
         let image = ppm::parse(&read(&self.files.screen)?)?;
         Ok(Evidence { serial, screen: screen::decode(&image, font::glyph) })
     }
+}
+
+/// Stops the guest to see where it is, so that it can't enter the kernel before the NMI arrives.
+fn inject_nmi_in_user_mode(guest: &mut Guest) -> Result<(), String> {
+    let qmp = guest.qmp()?;
+    for _ in 0..USER_MODE_TRIES {
+        qmp.stop()?;
+        let is_in_user_mode = qmp.is_in_user_mode()?;
+        if is_in_user_mode {
+            qmp.inject_nmi()?;
+        }
+        qmp.resume()?;
+        if is_in_user_mode {
+            return Ok(());
+        }
+        thread::sleep(USER_MODE_PAUSE);
+    }
+    Err("the guest never ran in user mode".to_owned())
 }
 
 fn judge(case: &TestCase, evidence: &Evidence) -> Result<(), String> {
@@ -464,6 +503,7 @@ mod tests {
                 earlier_boots: &[],
                 time_limit: Duration::ZERO,
                 is_timed: false,
+                counts_instructions: false,
                 nmi_after: None,
                 required_line: None,
                 warnings: &[],
