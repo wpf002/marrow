@@ -9,6 +9,7 @@ workspace = true
 
 [dependencies]
 abi = { path = "../crates/abi" }
+heap = { path = "../crates/heap" }
 usertests = { path = "../crates/usertests", optional = true }
 
 [build-dependencies]
