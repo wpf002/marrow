@@ -12,10 +12,7 @@ Last updated: 2026-12-26
 - M5: PCI Express, memory for DMA, MSI and MSI-X, PS/2 and USB keyboards, NVMe and SATA disks, virtio-net and Intel 82574L network cards
 - M6: MarrowFS, file system calls with descriptors for each process, a root volume on NVMe and SATA disks that survives reboots and losses of power, `hello` started from its file
 - M7: `init`, a shell with pipelines, redirections, variables and scripts, 20 utilities, a runtime with heap, buffered streams, files and processes, and in the kernel pipes, inherited descriptors, a terminal with line editing and Ctrl+C, sessions, and a way to end processes
-
-## In progress
-
-- M8: ARP, IPv4, ICMP, UDP, TCP, DHCP and DNS, sockets as descriptors, `network`, `ping`, `lookup`, `connect` and `serve`. Built, under review
+- M8: ARP, IPv4, ICMP, UDP, TCP, DHCP and DNS, sockets as descriptors, a configuration by DHCP or by hand, the commands `network`, `ping`, `lookup`, `connect` and `serve`, and tests against a virtual host and QEMU's own network
 
 ## Blocked
 
@@ -193,3 +190,7 @@ Unverified:
 | 2026-12-26 | If the CPU has no random numbers, the key comes from the jitter of two clocks, with a warning | The network works in every virtual machine, and the log says what is weaker |
 | 2026-12-26 | The harness has a virtual host that uses the same crate for TCP, and QEMU's network as a second one | The first can fail and attack as the test says. The second shows that the TCP also works with a foreign one |
 | 2026-12-26 | `make run` gives the machine a network card, and forwards ports only from 127.0.0.1 | The network can be tried, and nobody else on the host's network can reach the guest |
+| 2026-12-26 | The stack looks for one machine at a time, and packets and connections take turns | Otherwise traffic to machines that don't exist takes every free place in the ARP table, and a new connection never sends its first segment |
+| 2026-12-26 | An address that is being asked for keeps its place in the ARP table | If it lost its place to the next one, more than 32 of them would push each other out and ask without end |
+| 2026-12-26 | Packets of closed sockets share one part of the queue | A new socket can't inherit the errors or use up the share of the one before it |
+| 2026-12-26 | The new process itself logs the start of `init`, before its program runs | A program that ends at once could be logged before its own start |
