@@ -168,6 +168,7 @@ mod program {
         }
         match call {
             Call::Exit => true,
+            Call::Terminate => *first == system::process_id(),
             Call::Sleep => *first > LONGEST_SLEEP,
             Call::Unmap => {
                 let end = first.saturating_add(*second);
