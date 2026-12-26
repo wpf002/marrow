@@ -140,7 +140,6 @@ fn finish() -> ! {
     net::start(network_devices());
     match start_init() {
         Ok(id) => {
-            info!("process {id} runs {INIT_FILE} from the root filesystem");
             terminal::start();
             if let Some(status) = process::wait(id) {
                 let status = Ended(status);
@@ -161,7 +160,8 @@ fn start_init() -> Result<ProcessId, SpawnError> {
         Relations { is_init: true, takes_foreground: true, ..Relations::child_of(Parent::Kernel) };
     let descriptors = [Some(Descriptor::Terminal); 3];
     let argument = Argument::Block(INIT_ARGUMENTS);
-    process::spawn_file(path, &Setup { relations, descriptors, argument })
+    let before_program = |id| info!("process {id} runs {INIT_FILE} from the root filesystem");
+    process::spawn_file(path, &Setup { relations, descriptors, argument, before_program })
 }
 
 fn report_framebuffer(framebuffer: &FramebufferInfo) {

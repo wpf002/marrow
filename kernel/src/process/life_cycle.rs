@@ -53,7 +53,13 @@ pub struct Setup<'a> {
     /// Its descriptors 0, 1 and 2. The caller keeps its references.
     pub descriptors: [Option<Descriptor>; 3],
     pub argument: Argument<'a>,
+    /// Runs in the new process before its program, so what it logs comes before all that the
+    /// program causes.
+    pub before_program: fn(ProcessId),
 }
+
+/// For [`Setup::before_program`].
+pub fn do_nothing(_: ProcessId) {}
 
 impl Setup<'_> {
     /// Without descriptors, and in the group of the parent.
@@ -62,6 +68,7 @@ impl Setup<'_> {
             relations: Relations::child_of(parent),
             descriptors: [None; 3],
             argument: Argument::Number(argument),
+            before_program: do_nothing,
         }
     }
 }
@@ -176,8 +183,12 @@ fn start(id: ProcessId, image: &Image, setup: &Setup) -> Result<(), SpawnError> 
     if !PROCESSES.lock().can_start(id) {
         return Err(SpawnError::NotPermitted);
     }
-    let thread = task::spawn(THREAD_NAME, move || run(id, root, entry, registers))
-        .map_err(|_| SpawnError::OutOfMemory)?;
+    let before_program = setup.before_program;
+    let thread = task::spawn(THREAD_NAME, move || {
+        before_program(id);
+        run(id, root, entry, registers);
+    })
+    .map_err(|_| SpawnError::OutOfMemory)?;
     setup.descriptors.into_iter().flatten().for_each(descriptors::retain);
     let resources = Resources {
         pages: space.page_count(),

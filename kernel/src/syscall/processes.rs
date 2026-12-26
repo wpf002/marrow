@@ -57,7 +57,10 @@ pub fn start(request: u64) -> CallResult {
     let block = read_arguments(request.arguments, request.arguments_length)?;
     let relations = Relations { parent: as_parent(), group, takes_foreground, is_init: false };
     let argument = Argument::Block(&block);
-    started(process::spawn_file(path, &Setup { relations, descriptors, argument }))
+    started(process::spawn_file(
+        path,
+        &Setup { relations, descriptors, argument, before_program: process::do_nothing },
+    ))
 }
 
 fn named_descriptors(numbers: [u32; 3]) -> Result<[Option<Descriptor>; 3], Error> {

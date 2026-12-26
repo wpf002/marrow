@@ -64,7 +64,12 @@ fn start_at_terminal(number: u64, is_init: bool) -> Option<ProcessId> {
     let relations =
         Relations { takes_foreground: true, is_init, ..Relations::child_of(Parent::Kernel) };
     let descriptors = [Some(Descriptor::Terminal); 3];
-    let setup = Setup { relations, descriptors, argument: Argument::Number(number) };
+    let setup = Setup {
+        relations,
+        descriptors,
+        argument: Argument::Number(number),
+        before_program: process::do_nothing,
+    };
     process::spawn_embedded(PROGRAM, &setup)
         .inspect_err(|error| error!("processes: {number} didn't start: {error}"))
         .ok()
@@ -156,7 +161,12 @@ fn try_start(streams: [Descriptor; 3]) -> Result<Option<ProcessId>, SpawnError> 
     let relations = Relations { takes_foreground: true, ..Relations::child_of(Parent::Kernel) };
     // The program needs no memory of its own to count this.
     let argument = Argument::Block(b"x");
-    let setup = Setup { relations, descriptors: streams.map(Some), argument };
+    let setup = Setup {
+        relations,
+        descriptors: streams.map(Some),
+        argument,
+        before_program: process::do_nothing,
+    };
     match process::spawn_embedded(PROGRAM, &setup) {
         Ok(child) => Ok(Some(child)),
         Err(SpawnError::OutOfMemory) if before.are_back("a start without memory") => Ok(None),
