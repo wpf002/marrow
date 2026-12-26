@@ -13,7 +13,7 @@ use crate::fault::{self, ExpectedFault};
 use crate::guest::{Guest, Progress, SocketPath};
 use crate::qemu::{self, Machine, Setup};
 use crate::rig::{BuildRig, Rig};
-use crate::{ppm, screen, serial};
+use crate::{ppm, root_volume, screen, serial};
 
 /// How long the guest runs before the host looks again whether it is in user mode, and how often.
 const USER_MODE_PAUSE: Duration = Duration::from_millis(7);
@@ -60,6 +60,8 @@ pub struct TestCase {
     /// What the same machine must do before. After each of these, and before the boot that is
     /// judged, it is started anew with the disks as they are.
     pub earlier_boots: &'static [EarlierBoot],
+    /// What the released system starts.
+    pub startup: Startup,
     pub time_limit: Duration,
     /// The case measures time, so nothing else may run beside it.
     pub is_timed: bool,
@@ -72,6 +74,15 @@ pub struct TestCase {
     /// How the warnings start that must be on serial. Any other warning is a failure.
     pub warnings: &'static [&'static str],
     pub expectation: Expectation,
+}
+
+/// What `init` starts after the boot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Startup {
+    /// A shell at the terminal of the machine, which runs as the system.
+    Shell,
+    /// What the image starts for its users.
+    Login,
 }
 
 /// When the host sends an NMI.
@@ -170,6 +181,9 @@ fn run_case(case: &TestCase, options: &TestOptions, firmware: &Path) -> Result<(
     };
     let directory = options.artifacts.join(case.name);
     let files = CaseFiles::prepare(&directory, image, case.earlier_boots.len())?;
+    if case.guest_test.is_none() && case.startup == Startup::Shell {
+        root_volume::start_shell(&files.disk)?;
+    }
     let mut run = Run {
         case,
         files: &files,
@@ -501,6 +515,7 @@ mod tests {
                 image_interface: "",
                 rig: None,
                 earlier_boots: &[],
+                startup: Startup::Shell,
                 time_limit: Duration::ZERO,
                 is_timed: false,
                 counts_instructions: false,

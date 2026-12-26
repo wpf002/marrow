@@ -4,8 +4,12 @@
 pub const SYSTEM_USER: u32 = 0;
 /// The number of the first account. Those below are kept for the system.
 pub const FIRST_USER: u32 = 1000;
+/// Larger numbers are no users, so that [`Call::UserId`](crate::Call::UserId) can return two.
+pub const LAST_USER: u32 = i32::MAX as u32;
 /// Not a user. Stands for "as it is" in calls that take one.
 pub const SAME_USER: u32 = u32::MAX;
+/// Stands for "as it is" in calls that take the bits of a [`Mode`].
+pub const SAME_MODE: u32 = u32::MAX;
 
 /// What the owner of a file or directory and everybody else may do with it.
 ///

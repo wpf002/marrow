@@ -6,6 +6,7 @@ members = [
     "crates/accounts",
     "crates/argon2",
     "crates/bootinfo",
+    "crates/chacha20",
     "crates/crc32",
     "crates/diskimage",
     "crates/elf",

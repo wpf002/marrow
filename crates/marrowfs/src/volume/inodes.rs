@@ -5,11 +5,11 @@ use crate::cache::Place;
 use crate::error::{Damage, Error};
 use crate::layout::{
     INODE_SIZE, INODES_PER_BLOCK, Inode, ROOT_INODE, ROOT_POINTER_OFFSET, Tree, height_for,
-    set_inode_parent, set_inode_size,
+    set_inode_attributes, set_inode_parent, set_inode_size,
 };
 use crate::name::Entry;
 use crate::volume::commit::FILE_RANK;
-use crate::{BlockDevice, Kind, NodeId};
+use crate::{Attributes, BlockDevice, Kind, NodeId};
 
 /// An inode in a block that was prepared for changes.
 #[derive(Clone, Copy)]
@@ -128,6 +128,10 @@ impl<D: BlockDevice> Volume<D> {
 
     pub(super) fn set_size(&mut self, place: InodePlace, size: u64) {
         set_inode_size(self.inode_bytes(place), size);
+    }
+
+    pub(super) fn set_inode_attributes(&mut self, place: InodePlace, attributes: Attributes) {
+        set_inode_attributes(self.inode_bytes(place), attributes);
     }
 
     pub(super) fn set_parent(&mut self, place: InodePlace, parent: NodeId) {

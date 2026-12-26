@@ -1,6 +1,6 @@
 //! Volumes without room.
 
-use marrowfs::{Error, Kind, Name, NodeId, Volume};
+use marrowfs::{Attributes, Error, Kind, Name, NodeId, Volume};
 
 use crate::disk::Disk;
 use crate::model::{Operation, Pair, mount, resolve};
@@ -74,7 +74,7 @@ fn a_volume_full_of_directories_gives_all_blocks_back() {
     let mut directory = ROOT;
     let name = Name::new("d").unwrap();
     loop {
-        match pair.volume.create(directory, name, Kind::Directory) {
+        match pair.volume.create(directory, name, Kind::Directory, Attributes::DEFAULT) {
             Ok(node) => directory = node,
             Err(error) => break assert_eq!(error, Error::NoSpace),
         }

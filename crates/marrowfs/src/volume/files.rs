@@ -3,7 +3,7 @@ use super::trees::Depth;
 use super::{KEPT_BLOCKS, PATH_BLOCKS, Result, Status, Volume, WRITE_OVERHEAD_BLOCKS};
 use crate::error::{Damage, Error};
 use crate::layout::{Inode, MAXIMUM_FILE_BYTES, height_for};
-use crate::{BLOCK_SIZE, BlockDevice, NodeId, WRITE_BYTES};
+use crate::{Attributes, BLOCK_SIZE, BlockDevice, NodeId, WRITE_BYTES};
 
 const BLOCK_BYTES: u64 = BLOCK_SIZE as u64;
 
@@ -30,7 +30,7 @@ impl Piece {
 impl<D: BlockDevice> Volume<D> {
     pub fn status(&mut self, node: NodeId) -> Result<Status, D> {
         let inode = self.inode(node)?;
-        Ok(Status { node, kind: inode.kind, size: inode.size })
+        Ok(inode.status(node))
     }
 
     /// Returns how many bytes were read, which are less than asked for only at the end of the file.
@@ -105,6 +105,21 @@ impl<D: BlockDevice> Volume<D> {
     }
 
     /// Cuts a file to zero bytes.
+    /// Changes the owner and mode of a file or directory.
+    pub fn set_attributes(&mut self, node: NodeId, attributes: Attributes) -> Result<(), D> {
+        if attributes.mode & !Attributes::MODE_BITS != 0 {
+            return Err(Error::InvalidMode);
+        }
+        self.prepare_change()?;
+        if self.inode(node)?.attributes == attributes {
+            return Ok(());
+        }
+        self.reserve(PATH_BLOCKS, 0)?;
+        let place = self.prepare_inode(node)?;
+        self.set_inode_attributes(place, attributes);
+        self.finish(Ok(()))
+    }
+
     pub fn truncate(&mut self, file: NodeId) -> Result<(), D> {
         self.prepare_change()?;
         if self.file(file)?.size == 0 {

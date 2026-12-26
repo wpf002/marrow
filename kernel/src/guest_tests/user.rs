@@ -28,6 +28,8 @@ pub struct Resources {
     processes: usize,
     open_files: usize,
     pipes: usize,
+    channels: usize,
+    shared_objects: usize,
 }
 
 impl Resources {
@@ -39,6 +41,8 @@ impl Resources {
             processes: process::count(),
             open_files: descriptors::open_file_count(),
             pipes: descriptors::pipe_count(),
+            channels: descriptors::channel_count(),
+            shared_objects: memory::shared_memory::count(),
         }
     }
 

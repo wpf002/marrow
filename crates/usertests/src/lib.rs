@@ -111,7 +111,7 @@ pub mod processes {
         pub const PIPES: u64 = 1;
         pub const PIPES_WITHOUT_MEMORY: u64 = 2;
         pub const TERMINATE: u64 = 3;
-        /// `TERMINATE_STRANGER | id`: tries to end a process of another session.
+        /// `TERMINATE_STRANGER | id`: tries to end a process of another user.
         pub const TERMINATE_STRANGER: u64 = 1 << 32;
         pub const BOMB: u64 = 4;
         pub const LEAKS: u64 = 5;
@@ -128,6 +128,7 @@ pub mod processes {
         pub const NETWORK_CALLS: u64 = 15;
         pub const NETWORK_LEAKS: u64 = 16;
         pub const NETWORK_IDLE: u64 = 17;
+        pub const DESKTOP_CALLS: u64 = 18;
     }
 
     /// The keys that `TERMINAL_LINES` needs, in an order that its reads follow.

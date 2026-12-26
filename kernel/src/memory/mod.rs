@@ -9,6 +9,8 @@ pub mod error;
 pub mod frames;
 pub mod map_window;
 pub mod memory_map;
+pub mod objects;
+pub mod shared_window;
 pub mod stack_slots;
 pub mod user_buffer;
 
@@ -16,6 +18,10 @@ pub mod user_buffer;
 mod address_space;
 #[cfg(target_os = "none")]
 pub mod global_heap;
+#[cfg(target_os = "none")]
+pub mod shared_frames;
+#[cfg(target_os = "none")]
+pub mod shared_memory;
 #[cfg(target_os = "none")]
 pub mod stack;
 #[cfg(all(target_os = "none", feature = "guest-tests"))]
@@ -50,6 +56,9 @@ mod kernel_memory {
     /// Physical address of the kernel's root page table. Zero until [`init`] has loaded it.
     static KERNEL_ROOT: AtomicU64 = AtomicU64::new(0);
 
+    /// Frames that were free when [`init`] had finished.
+    static FRAMES_AFTER_BOOT: AtomicU64 = AtomicU64::new(0);
+
     /// Replaces the loader's page tables and makes frames, heap and kernel stacks available.
     ///
     /// # Safety
@@ -74,6 +83,7 @@ mod kernel_memory {
         KERNEL_ROOT.store(address_space.root(), Ordering::Relaxed);
         let frames = address_space.frames();
         info!("frames: {} usable, {} free", frames.usable_count(), frames.free_count());
+        FRAMES_AFTER_BOOT.store(frames.free_count(), Ordering::Relaxed);
         *current = Some(address_space);
         Ok(())
     }
@@ -81,6 +91,10 @@ mod kernel_memory {
     /// The page tables of every thread that has no process.
     pub fn kernel_root() -> u64 {
         KERNEL_ROOT.load(Ordering::Relaxed)
+    }
+
+    pub fn frames_after_boot() -> u64 {
+        FRAMES_AFTER_BOOT.load(Ordering::Relaxed)
     }
 
     pub(super) fn with_address_space<Value>(

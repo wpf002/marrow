@@ -88,6 +88,16 @@ pub struct RawStartRequest {
     /// [`Self::SAME_GROUP`], [`Self::NEW_GROUP`], or the group of a child that the caller hasn't waited
     /// for.
     pub group: u64,
+    /// [`Self::SAME_SESSION`], [`Self::NEW_SESSION`], or the id of a session whose first process still
+    /// runs. Only the system can ask for the last two.
+    pub session: u64,
+    /// The user that the program runs as. Only the system can give one that isn't
+    /// [`SAME_USER`](crate::SAME_USER). A program with
+    /// [`Mode::RUNS_AS_OWNER`](crate::Mode::RUNS_AS_OWNER) runs as the owner of its file, started by
+    /// this one.
+    pub user: u32,
+    /// Must be zero.
+    pub reserved: u32,
 }
 
 impl RawStartRequest {
@@ -96,13 +106,18 @@ impl RawStartRequest {
     pub const SAME_GROUP: u64 = 0;
     /// The child starts a group, which has the process id of the child as its id.
     pub const NEW_GROUP: u64 = u64::MAX;
+    /// The child joins the session of the caller. One of `init` starts a session.
+    pub const SAME_SESSION: u64 = 0;
+    /// The child starts a session, which has the process id of the child as its id and ends with it.
+    pub const NEW_SESSION: u64 = u64::MAX;
 
     pub fn from_bytes(bytes: [u8; size_of::<Self>()]) -> Self {
         let mut words = [0; size_of::<Self>() / 8];
         for (word, source) in words.iter_mut().zip(bytes.as_chunks().0) {
             *word = u64::from_le_bytes(*source);
         }
-        let [path, path_length, arguments, arguments_length, first, second, group] = words;
+        let [path, path_length, arguments, arguments_length, first, second, group, session, last] =
+            words;
         Self {
             path,
             path_length,
@@ -111,6 +126,9 @@ impl RawStartRequest {
             descriptors: [first as u32, (first >> 32) as u32, second as u32],
             flags: (second >> 32) as u32,
             group,
+            session,
+            user: last as u32,
+            reserved: (last >> 32) as u32,
         }
     }
 }
@@ -132,14 +150,25 @@ impl StartFlags {
     /// Only `init`, a process in the terminal's current group, and the one that this group would
     /// go back to can ask for this. Others get [`Error::NotPermitted`](crate::Error::NotPermitted).
     pub const FOREGROUND: Self = Self(1);
+    /// The terminal at the child's descriptor 0 becomes the terminal of the child and of what it
+    /// starts, with the child's group in front. Ctrl+C there never ends the child itself. Needs
+    /// [`RawStartRequest::NEW_GROUP`]. Except for the system, the terminal must be one of a window that
+    /// has no group in front yet.
+    pub const OWN_TERMINAL: Self = Self(2);
+
+    const ALL: u32 = Self::FOREGROUND.0 | Self::OWN_TERMINAL.0;
 
     /// `None` if a bit has no meaning.
     pub const fn from_bits(bits: u32) -> Option<Self> {
-        if bits & !Self::FOREGROUND.0 == 0 { Some(Self(bits)) } else { None }
+        if bits & !Self::ALL == 0 { Some(Self(bits)) } else { None }
     }
 
     pub const fn bits(self) -> u32 {
         self.0
+    }
+
+    pub const fn with(self, flags: Self) -> Self {
+        Self(self.0 | flags.0)
     }
 
     /// Whether all of `flags` are set.
@@ -190,8 +219,14 @@ pub struct RawProcessEntry {
     /// Zero if it has none.
     pub parent: u64,
     pub group: u64,
+    /// The id of the first process of its session.
+    pub session: u64,
     /// Pages of memory that the program itself can use.
     pub pages: u64,
+    /// The user it runs as.
+    pub user: u32,
+    /// Zero.
+    pub reserved: u32,
     /// A [`ProcessState`].
     pub state: u32,
     pub name_length: u32,
@@ -204,7 +239,10 @@ impl RawProcessEntry {
         id: 0,
         parent: 0,
         group: 0,
+        session: 0,
         pages: 0,
+        user: 0,
+        reserved: 0,
         state: 0,
         name_length: 0,
         name: [0; FILE_NAME_BYTES],
@@ -219,7 +257,9 @@ impl RawProcessEntry {
         const NAME_START: usize = size_of::<RawProcessEntry>() - FILE_NAME_BYTES;
         let mut bytes = [0; size_of::<Self>()];
         let state_and_length = u64::from(self.name_length) << u32::BITS | u64::from(self.state);
-        let words = [self.id, self.parent, self.group, self.pages, state_and_length];
+        let user = u64::from(self.reserved) << u32::BITS | u64::from(self.user);
+        let words =
+            [self.id, self.parent, self.group, self.session, self.pages, user, state_and_length];
         for (target, word) in bytes.chunks_exact_mut(8).zip(words) {
             target.copy_from_slice(&word.to_le_bytes());
         }
@@ -266,9 +306,12 @@ mod tests {
             descriptors: [5, 6, 7],
             flags: 8,
             group: 9,
+            session: 10,
+            user: 11,
+            reserved: 12,
         };
         // SAFETY: the structure has no padding, which its size shows.
-        let bytes = unsafe { transmute::<RawStartRequest, [u8; 56]>(request) };
+        let bytes = unsafe { transmute::<RawStartRequest, [u8; 72]>(request) };
         assert_eq!(RawStartRequest::from_bytes(bytes), request);
 
         let pipe = RawPipe { reader: 3, writer: 4 };
@@ -279,7 +322,9 @@ mod tests {
             id: 1,
             parent: 2,
             group: 3,
+            session: 5,
             pages: 4,
+            user: 6,
             state: ProcessState::Ended as u32,
             name_length: 2,
             ..RawProcessEntry::EMPTY
@@ -287,7 +332,7 @@ mod tests {
         entry.name[..2].copy_from_slice(b"sh");
         assert_eq!(entry.name(), Some("sh"));
         // SAFETY: as above.
-        assert_eq!(entry.to_bytes(), unsafe { transmute::<RawProcessEntry, [u8; 152]>(entry) });
+        assert_eq!(entry.to_bytes(), unsafe { transmute::<RawProcessEntry, [u8; 168]>(entry) });
         entry.name_length = FILE_NAME_BYTES as u32 + 1;
         assert_eq!(entry.name(), None);
     }
@@ -296,6 +341,7 @@ mod tests {
     fn unknown_flags_are_refused() {
         assert_eq!(StartFlags::from_bits(1), Some(StartFlags::FOREGROUND));
         assert_eq!(StartFlags::from_bits(0), Some(StartFlags::NONE));
-        assert_eq!(StartFlags::from_bits(2), None);
+        assert_eq!(StartFlags::from_bits(3).map(StartFlags::bits), Some(3));
+        assert_eq!(StartFlags::from_bits(4), None);
     }
 }

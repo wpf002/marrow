@@ -20,53 +20,62 @@ fn write(root: &mut FileSystem<Partition>, file: &mut OpenFile, data: &[u8]) {
 }
 
 fn make_file(root: &mut FileSystem<Partition>, name: &str, data: &[u8]) -> OpenFile {
-    let mut file = root.open(path(name), WRITE | CREATE).unwrap();
+    let mut file = root.open(SYSTEM_USER, path(name), WRITE | CREATE).unwrap();
     write(root, &mut file, data);
     file
 }
 
 fn contents(root: &mut FileSystem<Partition>, name: &str) -> Vec<u8> {
-    let file = root.open(path(name), READ).unwrap();
+    let file = root.open(SYSTEM_USER, path(name), READ).unwrap();
     root.read(&file, TRANSFER_BYTES).unwrap().to_vec()
 }
 
 #[test]
 fn flags_decide_what_open_does() {
     let mut root = filesystem();
-    assert_eq!(root.open(path("/f"), READ).unwrap_err(), Error::NotFound);
-    assert_eq!(root.open(path("/f"), READ | WRITE).unwrap_err(), Error::NotFound);
+    assert_eq!(root.open(SYSTEM_USER, path("/f"), READ).unwrap_err(), Error::NotFound);
+    assert_eq!(root.open(SYSTEM_USER, path("/f"), READ | WRITE).unwrap_err(), Error::NotFound);
     let first = make_file(&mut root, "/f", b"text");
-    let again = root.open(path("/f"), WRITE | CREATE).unwrap();
+    let again = root.open(SYSTEM_USER, path("/f"), WRITE | CREATE).unwrap();
     assert_eq!((again.node, again.position, again.kind), (first.node, 0, Kind::File));
     assert_eq!(contents(&mut root, "/f"), b"text", "opening keeps the contents");
     let exclusive = WRITE | CREATE | OpenFlags::EXCLUSIVE;
     assert_eq!(
-        root.open(path("/f"), exclusive | OpenFlags::TRUNCATE).unwrap_err(),
+        root.open(SYSTEM_USER, path("/f"), exclusive | OpenFlags::TRUNCATE).unwrap_err(),
         Error::AlreadyExists
     );
     assert_eq!(contents(&mut root, "/f"), b"text");
-    assert_eq!(root.open(path("/f"), WRITE | OpenFlags::TRUNCATE).unwrap().node, first.node);
+    assert_eq!(
+        root.open(SYSTEM_USER, path("/f"), WRITE | OpenFlags::TRUNCATE).unwrap().node,
+        first.node
+    );
     assert_eq!(contents(&mut root, "/f"), b"");
-    assert!(root.open(path("/new"), exclusive).is_ok());
+    assert!(root.open(SYSTEM_USER, path("/new"), exclusive).is_ok());
 }
 
 #[test]
 fn directories_open_for_reading_only() {
     let mut root = filesystem();
-    root.make_directory(path("/d")).unwrap();
+    root.make_directory(SYSTEM_USER, path("/d")).unwrap();
     for name in ["/", "/d", "/d/"] {
-        assert_eq!(root.open(path(name), READ).unwrap().kind, Kind::Directory);
+        assert_eq!(root.open(SYSTEM_USER, path(name), READ).unwrap().kind, Kind::Directory);
         for flags in [WRITE, READ | WRITE, WRITE | CREATE, WRITE | OpenFlags::TRUNCATE] {
-            assert_eq!(root.open(path(name), flags).unwrap_err(), Error::IsDirectory);
+            assert_eq!(root.open(SYSTEM_USER, path(name), flags).unwrap_err(), Error::IsDirectory);
         }
         let exclusive = WRITE | CREATE | OpenFlags::EXCLUSIVE;
-        assert_eq!(root.open(path(name), exclusive).unwrap_err(), Error::AlreadyExists);
-        assert_eq!(root.make_directory(path(name)), Err(Error::AlreadyExists));
+        assert_eq!(
+            root.open(SYSTEM_USER, path(name), exclusive).unwrap_err(),
+            Error::AlreadyExists
+        );
+        assert_eq!(root.make_directory(SYSTEM_USER, path(name)), Err(Error::AlreadyExists));
     }
     make_file(&mut root, "/f", b"");
-    assert_eq!(root.open(path("/f/x"), WRITE | CREATE).unwrap_err(), Error::NotDirectory);
-    assert_eq!(root.status(path("/f/x")).unwrap_err(), Error::NotDirectory);
-    assert_eq!(root.open(path("/x/f"), WRITE | CREATE).unwrap_err(), Error::NotFound);
+    assert_eq!(
+        root.open(SYSTEM_USER, path("/f/x"), WRITE | CREATE).unwrap_err(),
+        Error::NotDirectory
+    );
+    assert_eq!(root.status(SYSTEM_USER, path("/f/x")).unwrap_err(), Error::NotDirectory);
+    assert_eq!(root.open(SYSTEM_USER, path("/x/f"), WRITE | CREATE).unwrap_err(), Error::NotFound);
 }
 
 #[test]
@@ -80,7 +89,7 @@ fn writes_go_to_the_position_or_to_the_end() {
     file.position = 8;
     write(&mut root, &mut file, b"z");
     assert_eq!(contents(&mut root, "/f"), b"abXYef\0\0z");
-    let mut end = root.open(path("/f"), WRITE | OpenFlags::APPEND).unwrap();
+    let mut end = root.open(SYSTEM_USER, path("/f"), WRITE | OpenFlags::APPEND).unwrap();
     write(&mut root, &mut end, b"1");
     write(&mut root, &mut file, b"2");
     write(&mut root, &mut end, b"3");
@@ -96,36 +105,52 @@ fn what_is_open_stays() {
     let mut root = filesystem();
     let open = make_file(&mut root, "/open", b"open").node;
     let other = make_file(&mut root, "/other", b"other").node;
-    root.make_directory(path("/d")).unwrap();
+    root.make_directory(SYSTEM_USER, path("/d")).unwrap();
     let is_open = |node| node == open;
-    assert_eq!(root.remove(path("/open"), is_open), Err(Error::Busy));
-    assert_eq!(root.rename(path("/other"), path("/open"), is_open), Err(Error::Busy));
+    assert_eq!(root.remove(SYSTEM_USER, path("/open"), is_open), Err(Error::Busy));
+    assert_eq!(root.rename(SYSTEM_USER, path("/other"), path("/open"), is_open), Err(Error::Busy));
     assert_eq!(contents(&mut root, "/open"), b"open");
     assert_eq!(contents(&mut root, "/other"), b"other");
-    assert_eq!(root.rename(path("/d"), path("/open"), is_open), Err(Error::AlreadyExists));
-    assert_eq!(root.rename(path("/open"), path("/open"), is_open), Ok(()), "nothing changes");
-    assert_eq!(root.rename(path("/open"), path("/d/moved"), is_open), Ok(()));
-    assert_eq!(root.status(path("/d/moved")).unwrap().node, open);
-    assert_eq!(root.rename(path("/d/moved"), path("/other"), is_open), Ok(()));
+    assert_eq!(
+        root.rename(SYSTEM_USER, path("/d"), path("/open"), is_open),
+        Err(Error::AlreadyExists)
+    );
+    assert_eq!(
+        root.rename(SYSTEM_USER, path("/open"), path("/open"), is_open),
+        Ok(()),
+        "nothing changes"
+    );
+    assert_eq!(root.rename(SYSTEM_USER, path("/open"), path("/d/moved"), is_open), Ok(()));
+    assert_eq!(root.status(SYSTEM_USER, path("/d/moved")).unwrap().node, open);
+    assert_eq!(root.rename(SYSTEM_USER, path("/d/moved"), path("/other"), is_open), Ok(()));
     assert_eq!(contents(&mut root, "/other"), b"open");
-    assert_eq!(root.remove(path("/d"), |node| node == other), Ok(()));
+    assert_eq!(root.remove(SYSTEM_USER, path("/d"), |node| node == other), Ok(()));
 }
 
 #[test]
 fn the_root_stays_where_it_is() {
     let mut root = filesystem();
-    root.make_directory(path("/d")).unwrap();
+    root.make_directory(SYSTEM_USER, path("/d")).unwrap();
     let nothing_is_open = |_| false;
-    assert_eq!(root.remove(path("/"), nothing_is_open), Err(Error::Busy));
-    assert_eq!(root.rename(path("/"), path("/d/x"), nothing_is_open), Err(Error::Busy));
-    assert_eq!(root.rename(path("/d"), path("/"), nothing_is_open), Err(Error::AlreadyExists));
+    assert_eq!(root.remove(SYSTEM_USER, path("/"), nothing_is_open), Err(Error::Busy));
     assert_eq!(
-        root.rename(path("/d"), path("/d/x"), nothing_is_open),
+        root.rename(SYSTEM_USER, path("/"), path("/d/x"), nothing_is_open),
+        Err(Error::Busy)
+    );
+    assert_eq!(
+        root.rename(SYSTEM_USER, path("/d"), path("/"), nothing_is_open),
+        Err(Error::AlreadyExists)
+    );
+    assert_eq!(
+        root.rename(SYSTEM_USER, path("/d"), path("/d/x"), nothing_is_open),
         Err(Error::InvalidArgument),
         "a directory can't lie in itself"
     );
-    assert_eq!(root.rename(path("/x"), path("/y"), nothing_is_open), Err(Error::NotFound));
-    assert!(root.status(path("/d")).is_ok());
+    assert_eq!(
+        root.rename(SYSTEM_USER, path("/x"), path("/y"), nothing_is_open),
+        Err(Error::NotFound)
+    );
+    assert!(root.status(SYSTEM_USER, path("/d")).is_ok());
 }
 
 #[test]
@@ -133,18 +158,19 @@ fn a_program_is_read_whole_or_not_at_all() {
     let mut root = filesystem();
     let mut file = make_file(&mut root, "/p", &[1; TRANSFER_BYTES]);
     write(&mut root, &mut file, &[2; 10]);
-    root.make_directory(path("/d")).unwrap();
+    root.make_directory(SYSTEM_USER, path("/d")).unwrap();
     let size = TRANSFER_BYTES + 10;
     let allocate = |byte_length| Some(vec![0; byte_length]);
-    let program = root.read_program(path("/p"), size, allocate).unwrap();
-    assert_eq!(program.len(), size);
-    assert!(program.ends_with(&[1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]));
+    let program = root.read_program(SYSTEM_USER, path("/p"), size, allocate).unwrap();
+    assert_eq!(program.contents.len(), size);
+    assert!(program.contents.ends_with(&[1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]));
     let never = |_| panic!("nothing should be allocated");
-    let mut fails = |name, size| root.read_program(path(name), size, never).unwrap_err();
+    let mut fails =
+        |name, size| root.read_program(SYSTEM_USER, path(name), size, never).unwrap_err();
     assert_eq!(fails("/p", size - 1), Error::BadExecutable);
     assert_eq!(fails("/d", size), Error::IsDirectory);
     assert_eq!(fails("/x", size), Error::NotFound);
-    assert_eq!(root.read_program(path("/p"), size, |_| None), Err(Error::OutOfMemory));
+    assert_eq!(root.read_program(SYSTEM_USER, path("/p"), size, |_| None), Err(Error::OutOfMemory));
 }
 
 #[test]
@@ -176,12 +202,12 @@ fn a_listing_goes_on_where_it_stopped() {
     for name in ["/a", "/b", "/c"] {
         make_file(&mut root, name, b"");
     }
-    let mut directory = root.open(path("/"), READ).unwrap();
+    let mut directory = root.open(SYSTEM_USER, path("/"), READ).unwrap();
     let mut names = Vec::new();
     while let Some((entry, position)) = root.read_directory(&directory).unwrap() {
         names.push(entry.name().to_owned());
         directory.position = position;
-        root.remove(path(&format!("/{}", entry.name())), |_| false).unwrap();
+        root.remove(SYSTEM_USER, path(&format!("/{}", entry.name())), |_| false).unwrap();
     }
     assert_eq!(names, ["a", "b", "c"]);
 }

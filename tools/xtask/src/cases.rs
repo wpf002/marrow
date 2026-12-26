@@ -20,7 +20,7 @@ use crate::evidence::Evidence;
 use crate::fault::{ExpectedFault, Hit, Target};
 use crate::guest::Guest;
 use crate::guest::session::{FIRST_PROMPT, INIT_LINE, Session};
-use crate::harness::{Expectation, NmiMoment, TestCase};
+use crate::harness::{Expectation, NmiMoment, Startup, TestCase};
 use crate::qemu::{DEFAULT_CPU, DEFAULT_IMAGE_INTERFACE, DEFAULT_MACHINE};
 use crate::rig::Rig;
 
@@ -75,6 +75,7 @@ pub fn all() -> impl Iterator<Item = &'static TestCase> {
 const KERNEL_CASES: &[TestCase] = &[
     boot_case("boot", check_boot),
     TestCase { memory: LARGE_MEMORY, ..boot_case("boot-6g", check_large_boot) },
+    TestCase { startup: Startup::Login, rig: None, ..boot_case("boot-login", |_| Ok(())) },
     check_case("cpu-tables", "cpu-tables", "[info] test passed: cpu-tables", DEFAULT_MEMORY),
     check_case(
         "exception-stacks",
@@ -270,6 +271,7 @@ const fn boot_case(name: &'static str, check: fn(&Evidence) -> Result<(), String
         image_interface: DEFAULT_IMAGE_INTERFACE,
         rig: Some(|_| Ok(Box::new(UntilPrompt))),
         earlier_boots: &[],
+        startup: Startup::Shell,
         time_limit: TIME_LIMIT,
         is_timed: false,
         counts_instructions: false,

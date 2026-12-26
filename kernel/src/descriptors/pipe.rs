@@ -95,6 +95,14 @@ impl Pipe {
         self.length < PIPE_BYTES || self.readers == 0
     }
 
+    /// Whether nobody has this end.
+    pub fn is_closed(&self, end: End) -> bool {
+        match end {
+            End::Reader => self.readers == 0,
+            End::Writer => self.writers == 0,
+        }
+    }
+
     fn references(&mut self, end: End) -> &mut usize {
         match end {
             End::Reader => &mut self.readers,

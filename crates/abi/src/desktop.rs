@@ -73,6 +73,11 @@ pub struct RawPair {
 }
 
 impl RawPair {
+    pub fn from_bytes(bytes: [u8; size_of::<Self>()]) -> Self {
+        let word = u64::from_le_bytes(bytes);
+        Self { first: word as u32, second: (word >> 32) as u32 }
+    }
+
     pub fn to_bytes(self) -> [u8; size_of::<Self>()] {
         (u64::from(self.second) << 32 | u64::from(self.first)).to_le_bytes()
     }
@@ -89,6 +94,11 @@ pub struct RawDisplay {
 }
 
 impl RawDisplay {
+    pub fn from_bytes(bytes: [u8; size_of::<Self>()]) -> Self {
+        let word = u64::from_le_bytes(bytes);
+        Self { width: word as u32, height: (word >> 32) as u32 }
+    }
+
     pub fn to_bytes(self) -> [u8; size_of::<Self>()] {
         (u64::from(self.height) << 32 | u64::from(self.width)).to_le_bytes()
     }
@@ -184,6 +194,15 @@ pub struct RawInputEvent {
 }
 
 impl RawInputEvent {
+    pub fn from_bytes(bytes: [u8; size_of::<Self>()]) -> Self {
+        let mut fields = [0; 6];
+        for (field, bytes) in fields.iter_mut().zip(bytes.as_chunks().0) {
+            *field = u32::from_le_bytes(*bytes);
+        }
+        let [kind, code, x, y, modifiers, character] = fields;
+        Self { kind, code, x: x as i32, y: y as i32, modifiers, character }
+    }
+
     pub fn to_bytes(self) -> [u8; size_of::<Self>()] {
         let fields =
             [self.kind, self.code, self.x as u32, self.y as u32, self.modifiers, self.character];
@@ -214,6 +233,9 @@ mod tests {
         assert_eq!(RawPollEntry::from_bytes(entry.to_bytes()), entry);
 
         let pair = RawPair { first: 1, second: 2 };
+        assert_eq!(RawPair::from_bytes(pair.to_bytes()), pair);
+        let size = RawDisplay { width: 1, height: 2 };
+        assert_eq!(RawDisplay::from_bytes(size.to_bytes()), size);
         assert_eq!(pair.to_bytes(), [1, 0, 0, 0, 2, 0, 0, 0]);
         assert_eq!(RawDisplay { width: 1, height: 2 }.to_bytes(), pair.to_bytes());
 
@@ -224,6 +246,7 @@ mod tests {
 
         let event = RawInputEvent { kind: 4, code: 0, x: -1, y: 2, modifiers: 3, character: 5 };
         let bytes = event.to_bytes();
+        assert_eq!(RawInputEvent::from_bytes(bytes), event);
         assert_eq!(bytes[..4], [4, 0, 0, 0]);
         assert_eq!(bytes[8..], [255, 255, 255, 255, 2, 0, 0, 0, 3, 0, 0, 0, 5, 0, 0, 0]);
     }

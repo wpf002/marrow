@@ -80,11 +80,16 @@ impl Origin {
 pub enum FileKind {
     File = 1,
     Directory = 2,
-    /// Only [`Call::StatusOfOpen`](crate::Call::StatusOfOpen) gives this and those after it. Their size
-    /// and node are zero.
+    /// Only [`Call::StatusOfOpen`](crate::Call::StatusOfOpen) gives this and those after it. All else
+    /// about them is zero, except for the size of shared memory.
     Terminal = 3,
     Pipe = 4,
     Socket = 5,
+    Channel = 6,
+    SharedMemory = 7,
+    Display = 8,
+    /// The side of a terminal that a window has.
+    TerminalWindow = 9,
 }
 
 impl FileKind {
@@ -95,6 +100,10 @@ impl FileKind {
             3 => Some(Self::Terminal),
             4 => Some(Self::Pipe),
             5 => Some(Self::Socket),
+            6 => Some(Self::Channel),
+            7 => Some(Self::SharedMemory),
+            8 => Some(Self::Display),
+            9 => Some(Self::TerminalWindow),
             _ => None,
         }
     }
@@ -111,12 +120,18 @@ pub struct RawFileStatus {
     pub size: u64,
     /// Names the file or directory as long as it exists. Can be used again after that.
     pub node: u64,
+    /// The user it belongs to.
+    pub owner: u32,
+    /// Bits of [`Mode`](crate::Mode).
+    pub mode: u32,
 }
 
 impl RawFileStatus {
     pub fn to_bytes(self) -> [u8; size_of::<Self>()] {
         let mut bytes = [0; size_of::<Self>()];
-        for (target, field) in bytes.chunks_exact_mut(8).zip([self.kind, self.size, self.node]) {
+        let owner_and_mode = u64::from(self.mode) << u32::BITS | u64::from(self.owner);
+        let words = [self.kind, self.size, self.node, owner_and_mode];
+        for (target, field) in bytes.chunks_exact_mut(8).zip(words) {
             target.copy_from_slice(&field.to_le_bytes());
         }
         bytes
@@ -165,7 +180,7 @@ impl RawDirectoryEntry {
 }
 
 const _: () = {
-    assert!(size_of::<RawFileStatus>() == 24);
+    assert!(size_of::<RawFileStatus>() == 32);
     assert!(size_of::<RawDirectoryEntry>() == 16 + FILE_NAME_BYTES);
 };
 
@@ -206,21 +221,26 @@ mod tests {
             FileKind::Terminal,
             FileKind::Pipe,
             FileKind::Socket,
+            FileKind::Channel,
+            FileKind::SharedMemory,
+            FileKind::Display,
+            FileKind::TerminalWindow,
         ] {
             assert_eq!(FileKind::from_number(kind as u32), Some(kind));
         }
         assert_eq!(Origin::from_number(3), None);
         assert_eq!(Origin::from_number(1 << 32), None);
         assert_eq!(FileKind::from_number(0), None);
-        assert_eq!(FileKind::from_number(6), None);
+        assert_eq!(FileKind::from_number(10), None);
     }
 
     #[test]
     fn bytes_lie_where_the_fields_do() {
-        let status = RawFileStatus { kind: 1, size: 0x0203, node: 0x0405 };
+        let status = RawFileStatus { kind: 1, size: 0x0203, node: 0x0405, owner: 6, mode: 7 };
         let bytes = status.to_bytes();
         assert_eq!((bytes[0], bytes[8], bytes[9], bytes[16], bytes[17]), (1, 3, 2, 5, 4));
-        assert_eq!(bytes.iter().filter(|&&byte| byte != 0).count(), 5);
+        assert_eq!((bytes[24], bytes[28]), (6, 7));
+        assert_eq!(bytes.iter().filter(|&&byte| byte != 0).count(), 7);
 
         let entry = RawDirectoryEntry::new(FileKind::Directory, 0x0708, "ab").unwrap();
         let bytes = entry.to_bytes();

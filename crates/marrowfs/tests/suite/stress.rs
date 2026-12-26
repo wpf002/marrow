@@ -1,6 +1,6 @@
 //! Random operations, compared with the model.
 
-use marrowfs::{Error, Kind, Options, Volume};
+use marrowfs::{Attributes, Error, Kind, Options, Volume};
 
 use crate::disk::Disk;
 use crate::model::{Contents, Model, Node, Operation, Pair, compare, mount};
@@ -157,7 +157,10 @@ fn a_full_directory_takes_no_more() {
     let directory = crate::model::resolve(&mut volume, "/full").unwrap();
     assert_eq!(volume.status(directory).unwrap().size, ENTRIES * 128);
     let name = marrowfs::Name::new("one more").unwrap();
-    assert_eq!(volume.create(directory, name, Kind::File), Err(Error::DirectoryFull));
+    assert_eq!(
+        volume.create(directory, name, Kind::File, Attributes::DEFAULT),
+        Err(Error::DirectoryFull)
+    );
     let other = marrowfs::Name::new("other").unwrap();
     let root = Volume::<Disk>::ROOT;
     assert_eq!(volume.rename(root, other, directory, name), Err(Error::DirectoryFull));

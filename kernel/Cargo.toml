@@ -11,6 +11,7 @@ workspace = true
 abi = { path = "../crates/abi" }
 acpi = { version = "=5.2.0", default-features = false }
 bootinfo = { path = "../crates/bootinfo" }
+chacha20 = { path = "../crates/chacha20" }
 diskimage = { path = "../crates/diskimage" }
 elf = { path = "../crates/elf" }
 font = { path = "../crates/font" }

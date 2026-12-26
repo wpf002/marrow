@@ -146,9 +146,8 @@ grep: missing: not found
 2
 grep: too few arguments
 2
-/$ kill 1 2 99999 x; echo $?
+/$ kill 1 99999 x; echo $?
 kill: 1: not permitted
-kill: 2: not permitted
 kill: 99999: no such process
 kill: x: not a process id
 1
@@ -202,4 +201,6 @@ sh: the words or variables take too much room
 1 3 24579
 /$ rm file script a crash; ls
 bin
+home
+system
 /$

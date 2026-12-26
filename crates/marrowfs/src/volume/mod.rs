@@ -14,7 +14,7 @@ use crate::cache::Cache;
 use crate::error::{Damage, Error};
 use crate::layout::{MAXIMUM_HEIGHT, ROOT_INODE, Superblock};
 use crate::space::Space;
-use crate::{BLOCK_SIZE, BlockDevice, Kind, NodeId, VolumeId, WRITE_BYTES};
+use crate::{Attributes, BLOCK_SIZE, BlockDevice, Kind, NodeId, VolumeId, WRITE_BYTES};
 
 pub use check::Summary;
 
@@ -77,6 +77,7 @@ pub struct Status {
     pub kind: Kind,
     /// For a directory, the bytes that its entries take up.
     pub size: u64,
+    pub attributes: Attributes,
 }
 
 /// A mounted volume. Changes collect in memory until `sync`, or until there is no room for more.

@@ -3,13 +3,22 @@
 //! A process has a table of [`Descriptor`]s. Each is a reference to something that several processes
 //! can share, and that goes away with the last reference.
 
+pub mod channel;
 pub mod pipe;
 
+#[cfg(target_os = "none")]
+pub mod display;
+#[cfg(target_os = "none")]
+pub mod poll;
+
 use crate::fs::open_files::OpenFileId;
+use crate::memory::objects::ObjectId;
 #[cfg(target_os = "none")]
 use crate::net::sockets::Socket;
+use crate::terminal::TerminalId;
 use abi::Error;
 use abi::limits::OPEN_FILES;
+use channel::ChannelEnd;
 use pipe::PipeId;
 
 #[cfg(target_os = "none")]
@@ -21,10 +30,15 @@ pub use shared::*;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Descriptor {
     File(OpenFileId),
-    /// There is one terminal, which is never closed.
-    Terminal,
+    /// The side of a terminal that programs have.
+    Terminal(TerminalId),
+    TerminalWindow(TerminalId),
     PipeReader(PipeId),
     PipeWriter(PipeId),
+    Channel(ChannelEnd),
+    SharedMemory(ObjectId),
+    /// There is only one.
+    Display,
     #[cfg(target_os = "none")]
     Socket(Socket),
 }
@@ -74,22 +88,24 @@ impl Descriptors {
 mod tests {
     use super::*;
 
+    const TERMINAL: Descriptor = Descriptor::Terminal(TerminalId::MACHINE);
+
     #[test]
     fn the_lowest_free_number_is_used() {
         let mut descriptors = Descriptors::EMPTY;
         for expected in 0..OPEN_FILES as u32 {
             assert!(descriptors.has_room_for(OPEN_FILES - expected as usize));
             assert!(!descriptors.has_room_for(OPEN_FILES - expected as usize + 1));
-            assert_eq!(descriptors.insert(Descriptor::Terminal), Ok(expected));
+            assert_eq!(descriptors.insert(TERMINAL), Ok(expected));
         }
-        assert_eq!(descriptors.insert(Descriptor::Terminal), Err(Error::LimitReached));
+        assert_eq!(descriptors.insert(TERMINAL), Err(Error::LimitReached));
         for number in [20, 7] {
-            assert_eq!(descriptors.take(number), Ok(Descriptor::Terminal));
+            assert_eq!(descriptors.take(number), Ok(TERMINAL));
             assert_eq!(descriptors.take(number), Err(Error::BadDescriptor));
             assert_eq!(descriptors.get(number), Err(Error::BadDescriptor));
         }
-        assert_eq!(descriptors.insert(Descriptor::Terminal), Ok(7));
-        assert_eq!(descriptors.insert(Descriptor::Terminal), Ok(20));
+        assert_eq!(descriptors.insert(TERMINAL), Ok(7));
+        assert_eq!(descriptors.insert(TERMINAL), Ok(20));
         for wrong in [OPEN_FILES as u64, 1 << 32, u64::MAX] {
             assert_eq!(descriptors.get(wrong), Err(Error::BadDescriptor));
             assert_eq!(descriptors.take(wrong), Err(Error::BadDescriptor));
@@ -98,11 +114,11 @@ mod tests {
 
     #[test]
     fn a_new_process_can_lack_the_ones_in_the_middle() {
-        let terminal = Some(Descriptor::Terminal);
+        let terminal = Some(TERMINAL);
         let mut descriptors = Descriptors::starting_with([terminal, None, terminal]);
         assert_eq!(descriptors.get(1), Err(Error::BadDescriptor));
         assert_eq!(descriptors.iter().count(), 2);
-        assert_eq!(descriptors.insert(Descriptor::Terminal), Ok(1));
-        assert_eq!(descriptors.insert(Descriptor::Terminal), Ok(3));
+        assert_eq!(descriptors.insert(TERMINAL), Ok(1));
+        assert_eq!(descriptors.insert(TERMINAL), Ok(3));
     }
 }

@@ -1,19 +1,19 @@
 //! The calls for processes.
 
 use super::files::read_path;
-use super::{CallResult, read_bytes};
+use super::{CallResult, NO_LIMIT, read_bytes};
 use crate::descriptors::Descriptor;
 use crate::memory;
 use crate::memory::user_buffer::{UserBuffer, copy_from_user};
-use crate::process::table::{Group, Parent, Relations};
+use crate::process::table::{Group, Identity, Parent, Relations, Session};
 use crate::process::{self, Argument, ProcessId, Setup, SpawnError};
+use crate::terminal::TerminalId;
 use abi::limits::{ARGUMENT_BYTES, NAME_BYTES, PATH_BYTES};
-use abi::{Error, RawExitStatus, RawProcessEntry, RawStartRequest, StartFlags};
+use abi::{
+    Error, LAST_USER, RawExitStatus, RawProcessEntry, RawStartRequest, SAME_USER, StartFlags,
+};
 use alloc::vec::Vec;
 use core::time::Duration;
-
-/// A time limit that stands for none.
-const NO_LIMIT: u64 = u64::MAX;
 
 fn as_parent() -> Parent {
     Parent::Process(process::current())
@@ -40,27 +40,65 @@ pub fn start(request: u64) -> CallResult {
     let path = read_path(request.path, request.path_length, &mut storage)?;
     let flags = StartFlags::from_bits(request.flags).ok_or(Error::InvalidArgument)?;
     let descriptors = named_descriptors(request.descriptors)?;
-    let takes_foreground = flags.contains(StartFlags::FOREGROUND);
-    let caller_has_terminal =
-        || process::with_descriptors(|open| open.iter().any(|open| open == Descriptor::Terminal));
-    if takes_foreground
-        && !descriptors.contains(&Some(Descriptor::Terminal))
-        && !caller_has_terminal()
-    {
-        return Err(Error::NotTerminal);
+    let own_terminal = own_terminal(&request, flags, descriptors)?;
+    let takes_foreground = flags.contains(StartFlags::FOREGROUND) && own_terminal.is_none();
+    if takes_foreground {
+        let terminal = Descriptor::Terminal(process::current_terminal());
+        let caller_has_it =
+            process::with_descriptors(|open| open.iter().any(|open| open == terminal));
+        if !caller_has_it && !descriptors.contains(&Some(terminal)) {
+            return Err(Error::NotTerminal);
+        }
     }
     let group = match request.group {
         RawStartRequest::SAME_GROUP => Group::OfParent,
         RawStartRequest::NEW_GROUP => Group::New,
         group => Group::OfChild(ProcessId::from_number(group)),
     };
+    let session = match request.session {
+        RawStartRequest::SAME_SESSION => Session::OfParent,
+        RawStartRequest::NEW_SESSION => Session::New,
+        session => Session::Of(ProcessId::from_number(session)),
+    };
+    let user = (request.user != SAME_USER).then_some(request.user);
+    if user.is_some_and(|user| user > LAST_USER) {
+        return Err(Error::InvalidArgument);
+    }
     let block = read_arguments(request.arguments, request.arguments_length)?;
-    let relations = Relations { parent: as_parent(), group, takes_foreground, is_init: false };
+    let relations = Relations {
+        group,
+        takes_foreground,
+        session,
+        user,
+        own_terminal,
+        ..Relations::child_of(as_parent())
+    };
     let argument = Argument::Block(&block);
     started(process::spawn_file(
         path,
         &Setup { relations, descriptors, argument, before_program: process::do_nothing },
     ))
+}
+
+/// The terminal that becomes that of the child, if the request says so.
+fn own_terminal(
+    request: &RawStartRequest,
+    flags: StartFlags,
+    descriptors: [Option<Descriptor>; 3],
+) -> Result<Option<TerminalId>, Error> {
+    if request.reserved != 0 {
+        return Err(Error::InvalidArgument);
+    }
+    if !flags.contains(StartFlags::OWN_TERMINAL) {
+        return Ok(None);
+    }
+    if request.group != RawStartRequest::NEW_GROUP {
+        return Err(Error::InvalidArgument);
+    }
+    match descriptors[0] {
+        Some(Descriptor::Terminal(terminal)) => Ok(Some(terminal)),
+        _ => Err(Error::NotTerminal),
+    }
 }
 
 fn named_descriptors(numbers: [u32; 3]) -> Result<[Option<Descriptor>; 3], Error> {
@@ -95,6 +133,7 @@ fn started(child: Result<ProcessId, SpawnError>) -> CallResult {
         SpawnError::OutOfMemory => Error::OutOfMemory,
         SpawnError::NotPermitted => Error::NotPermitted,
         SpawnError::ParentEnds | SpawnError::GroupInterrupted => Error::Interrupted,
+        SpawnError::TerminalClosed => Error::BrokenPipe,
     })?;
     Ok(child.get())
 }
@@ -121,6 +160,12 @@ pub fn wait_any(status_address: u64, nanoseconds: u64) -> CallResult {
 
 pub fn terminate(target: u64) -> CallResult {
     process::terminate(ProcessId::from_number(target)).map(|()| 0)
+}
+
+/// The one who started the program is in the upper half.
+pub fn user_id() -> CallResult {
+    let Identity { user, started_by, .. } = process::current_identity();
+    Ok(u64::from(started_by) << u32::BITS | u64::from(user))
 }
 
 pub fn next_process(id: u64, address: u64) -> CallResult {

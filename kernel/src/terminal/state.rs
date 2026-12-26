@@ -4,7 +4,7 @@ use super::output::OutputBuffer;
 use crate::process::ProcessId;
 use abi::Error;
 use terminal::output::NEW_LINE;
-use terminal::{Edit, History, Key, LINE_BYTES, LineEditor};
+use terminal::{Decoder, Edit, History, Key, LINE_BYTES, LineEditor};
 
 const _: () = assert!(LINE_BYTES == abi::limits::LINE_BYTES);
 
@@ -35,7 +35,8 @@ impl KeyQueue {
         if self.length == 0 {
             return None;
         }
-        let key = self.keys[self.start];
+        // Nothing stays of what may be part of a password.
+        let key = core::mem::replace(&mut self.keys[self.start], Key::Enter);
         self.start = (self.start + 1) % KEYS;
         self.length -= 1;
         Some(key)
@@ -52,11 +53,21 @@ struct FinishedLine {
     taken: usize,
 }
 
+/// Which call reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadKind {
+    Line,
+    /// Earlier lines can be brought back.
+    WithHistory,
+    /// Nothing of the line is shown or kept.
+    Secret,
+}
+
 /// Which read of a program is being served.
 #[derive(Clone, Copy)]
 pub struct Reader {
     pub group: ProcessId,
-    pub uses_history: bool,
+    pub kind: ReadKind,
     /// [`State::interruptions`] when the read began.
     pub interruptions: u64,
 }
@@ -65,12 +76,22 @@ pub struct State {
     keys: KeyQueue,
     editor: LineEditor,
     history: History,
-    /// The group for which a line is being edited. A reader of another one starts a new line.
-    edited_for: Option<ProcessId>,
+    /// The group for which a line is being edited, and whether it is secret. Another reader starts a
+    /// new line.
+    edited_for: Option<(ProcessId, bool)>,
     finished: Option<FinishedLine>,
     /// How often the user has pressed Ctrl+C or Ctrl+\.
     interruptions: u64,
     pub output: OutputBuffer,
+    /// For keys that a window sends.
+    decoder: Decoder,
+}
+
+/// Where the editor writes what nobody may see.
+struct Nowhere;
+
+impl Extend<u8> for Nowhere {
+    fn extend<Bytes: IntoIterator<Item = u8>>(&mut self, _: Bytes) {}
 }
 
 impl Default for State {
@@ -89,7 +110,38 @@ impl State {
             finished: None,
             interruptions: 0,
             output: OutputBuffer::new(),
+            decoder: Decoder::new(),
         }
+    }
+
+    /// Makes it that of a new terminal, without a copy of the whole on the stack.
+    pub fn reset(&mut self, columns: usize) {
+        while self.keys.pop().is_some() {}
+        self.drop_line();
+        self.history.clear();
+        self.editor.set_columns(columns);
+        self.output = OutputBuffer::new();
+        self.decoder = Decoder::new();
+    }
+
+    /// Takes the next byte that a window sends.
+    pub fn decode(&mut self, byte: u8) -> Option<Key> {
+        self.decoder.decode(byte)
+    }
+
+    pub fn resize(&mut self, columns: usize) {
+        match self.edited_for {
+            Some((_, false)) => self.editor.resize(columns, &mut self.output),
+            Some((_, true)) => self.editor.resize(columns, &mut Nowhere),
+            None => self.editor.set_columns(columns),
+        }
+    }
+
+    /// Forgets the line that is being edited or read.
+    fn drop_line(&mut self) {
+        self.editor.wipe();
+        self.edited_for = None;
+        self.finished = None;
     }
 
     pub fn interruptions(&self) -> u64 {
@@ -105,9 +157,8 @@ impl State {
     /// isn't shown any more.
     pub fn interrupt(&mut self, key: Key, has_ended_any: bool) {
         self.interruptions += 1;
-        self.keys.length = 0;
-        self.edited_for = None;
-        self.finished = None;
+        while self.keys.pop().is_some() {}
+        self.drop_line();
         if has_ended_any {
             self.output.clear();
         }
@@ -127,13 +178,19 @@ impl State {
         if self.interruptions != reader.interruptions {
             return Some(Err(Error::Interrupted));
         }
+        self.finish_line(reader)?;
+        Some(self.take(limit, copy))
+    }
+
+    /// Edits the line with the waiting keys. `None` if that doesn't complete it.
+    pub fn finish_line(&mut self, reader: Reader) -> Option<()> {
         if self.finished.as_ref().is_some_and(|line| line.group != reader.group) {
-            self.finished = None;
+            self.drop_line();
         }
         while self.finished.is_none() {
             self.edit(reader)?;
         }
-        Some(self.take(limit, copy))
+        Some(())
     }
 
     /// Applies one key. `None` if there is none, or no room to show what it does.
@@ -141,17 +198,27 @@ impl State {
         if !self.output.has_room_for_echo() {
             return None;
         }
-        if self.edited_for != Some(reader.group) {
+        let is_secret = reader.kind == ReadKind::Secret;
+        if self.edited_for != Some((reader.group, is_secret)) {
+            self.editor.wipe();
             self.editor.start(self.output.column(), &mut self.output);
-            self.edited_for = Some(reader.group);
+            self.edited_for = Some((reader.group, is_secret));
         }
         let key = self.keys.pop()?;
-        let history = reader.uses_history.then_some(&self.history);
-        let edit = self.editor.press(key, history, &mut self.output);
+        let uses_history = reader.kind == ReadKind::WithHistory;
+        let history = uses_history.then_some(&self.history);
+        let edit = if is_secret {
+            self.editor.press(key, None, &mut Nowhere)
+        } else {
+            self.editor.press(key, history, &mut self.output)
+        };
         if edit == Edit::Continues {
             return Some(());
         }
-        if edit == Edit::Finished && reader.uses_history {
+        if edit == Edit::Finished && is_secret {
+            self.output.extend([NEW_LINE]);
+        }
+        if edit == Edit::Finished && uses_history {
             self.history.add(self.editor.line());
         }
         self.edited_for = None;
@@ -176,18 +243,22 @@ impl State {
         bytes[line.len()] = NEW_LINE;
         let rest = &bytes[finished.taken..=line.len()];
         let count = rest.len().min(limit);
-        copy(&rest[..count])?;
+        let is_whole = count == rest.len();
+        let copied = copy(&rest[..count]);
+        core::hint::black_box(&mut bytes).fill(0);
+        copied?;
         finished.taken += count;
-        if count == rest.len() {
-            self.finished = None;
+        if is_whole {
+            self.drop_line();
         }
         Ok(count)
     }
 
     /// Drops the line of a read that ends without a result.
     pub fn abandon(&mut self, reader: Reader) {
-        if self.interruptions == reader.interruptions && self.edited_for == Some(reader.group) {
-            self.edited_for = None;
+        let is_edited = self.edited_for.is_some_and(|(group, _)| group == reader.group);
+        if self.interruptions == reader.interruptions && is_edited {
+            self.drop_line();
         }
     }
 }
@@ -204,8 +275,8 @@ mod tests {
     }
 
     fn reader(state: &State, group: ProcessId) -> Reader {
-        let uses_history = group == SHELL;
-        Reader { group, uses_history, interruptions: state.interruptions() }
+        let kind = if group == SHELL { ReadKind::WithHistory } else { ReadKind::Line };
+        Reader { group, kind, interruptions: state.interruptions() }
     }
 
     fn read(state: &mut State, group: ProcessId, limit: usize) -> Option<Result<String, Error>> {

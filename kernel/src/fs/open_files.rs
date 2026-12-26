@@ -120,13 +120,14 @@ mod tests {
     use super::*;
     use crate::fs::path::Path;
     use crate::fs::test_disk::TestDisk;
+    use abi::SYSTEM_USER;
 
     /// Node ids come only from a volume.
     fn open(name: &str) -> OpenFile {
         let (_, mut root) = TestDisk::with_filesystem();
         let file = OpenFlags::READ | OpenFlags::WRITE | OpenFlags::CREATE;
         let flags = if name == "/" { OpenFlags::READ } else { file };
-        root.open(Path::parse(name.as_bytes()).unwrap(), flags).unwrap()
+        root.open(SYSTEM_USER, Path::parse(name.as_bytes()).unwrap(), flags).unwrap()
     }
 
     #[test]
