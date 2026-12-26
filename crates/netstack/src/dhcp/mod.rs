@@ -8,7 +8,7 @@ use abi::{Address, LeaseState};
 
 use crate::ethernet::HardwareAddress;
 use crate::random::Generator;
-use crate::stack::Settings;
+use crate::settings::Settings;
 
 pub(crate) use message::{CLIENT_PORT, MESSAGE_BYTES, Request, SERVER_PORT, is_reply};
 use message::{Grant, Kind, Reply};
