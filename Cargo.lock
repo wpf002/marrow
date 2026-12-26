@@ -48,6 +48,18 @@ name = "crc32"
 version = "0.1.0"
 
 [[package]]
+name = "desktop"
+version = "0.1.0"
+dependencies = [
+ "abi",
+ "graphics",
+ "random",
+ "terminal",
+ "user",
+ "windows",
+]
+
+[[package]]
 name = "diskimage"
 version = "0.1.0"
 dependencies = [
@@ -303,8 +315,10 @@ dependencies = [
  "diskimage",
  "elf",
  "font",
+ "graphics",
  "marrowfs",
  "netstack",
  "random",
  "usertests",
+ "windows",
 ]

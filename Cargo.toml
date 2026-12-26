@@ -18,6 +18,7 @@ members = [
     "crates/usertests",
     "crates/windows",
     "kernel",
+    "programs/desktop",
     "programs/init",
     "programs/shell",
     "programs/utilities",
@@ -56,6 +57,10 @@ opt-level = 2
 opt-level = 2
 
 [profile.dev.package.graphics]
+opt-level = 2
+
+# It searches whole screenshots for text.
+[profile.dev.package.xtask]
 opt-level = 2
 
 [profile.release]
