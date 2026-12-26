@@ -45,6 +45,10 @@ pub fn run(
 }
 
 impl Context<'_> {
+    pub fn has_failed(&self) -> bool {
+        self.status != 0
+    }
+
     /// Reports what went wrong with a file, a process or the like. The rest goes on.
     pub fn fail(&mut self, subject: &str, error: abi::Error) {
         self.fail_with(subject, describe(error));

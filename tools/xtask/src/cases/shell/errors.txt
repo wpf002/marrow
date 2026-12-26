@@ -50,6 +50,9 @@ cat: missing: not found
 text
 cat: missing: not found
 1
+/$ sort file missing; echo $?
+sort: missing: not found
+1
 /$ cat file/x /bin ''
 cat: file/x: not a directory
 cat: /bin: is a directory

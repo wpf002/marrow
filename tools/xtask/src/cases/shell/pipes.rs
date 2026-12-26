@@ -13,6 +13,8 @@ use crate::harness::DISK_FILE;
 use crate::rig::Rig;
 
 const DATA_BYTES: usize = 1_000_000;
+/// A line that doesn't fit into the memory of a program.
+const LONG_LINE_BYTES: usize = 5_000_000;
 const SAMPLES: usize = 30;
 const SAMPLE_INTERVAL: Duration = Duration::from_millis(40);
 /// Time for a pipeline to start, and to fill its pipe.
@@ -21,7 +23,9 @@ const START_TIME: Duration = Duration::from_millis(700);
 const TOLERANCE_PERCENT: usize = 25;
 
 pub fn build(directory: &Path) -> Result<Box<dyn Rig>, String> {
-    add_file(&directory.join(DISK_FILE), "/data", &data())?;
+    let image = directory.join(DISK_FILE);
+    add_file(&image, "/data", &data())?;
+    add_file(&image, "/long", &[b'a'; LONG_LINE_BYTES])?;
     Ok(Box::new(RootDisk { exercise, ..RootDisk::new(directory, check_copies) }))
 }
 
