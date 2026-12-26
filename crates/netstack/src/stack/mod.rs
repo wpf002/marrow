@@ -10,10 +10,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::time::Duration;
 
-use abi::{
-    Address, Error, LeaseState, NAME_SERVERS, NetworkMode, RawNetworkConfiguration,
-    RawNetworkStatus,
-};
+use abi::{Address, Error, LeaseState, NetworkMode, RawNetworkConfiguration, RawNetworkStatus};
 
 use crate::arp;
 use crate::changes::Changes;
@@ -21,25 +18,17 @@ use crate::datagram::Sockets;
 use crate::dhcp;
 use crate::dns;
 use crate::ethernet::HardwareAddress;
-use crate::ipv4::{LARGEST_PACKET, Network};
+use crate::ipv4::LARGEST_PACKET;
 use crate::outbox::{Hop, Outbox, Owner};
 use crate::random::Generator;
 use crate::rate::RateLimit;
+use crate::settings::{Settings, static_settings};
 use crate::tcp;
 use crate::wire::{LOOPBACK, UNSPECIFIED, is_host, is_loopback};
 
 pub use connections::{ConnectionId, ListenerId};
 pub use services::QueryId;
 pub use sockets::DatagramId;
-
-/// The addresses that the card works with.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Settings {
-    pub network: Option<Network>,
-    pub gateway: Option<Address>,
-    /// Zeros in the places that aren't used, which are the last ones.
-    pub name_servers: [Address; NAME_SERVERS],
-}
 
 /// All protocols and their sockets, for one network card and the loopback.
 pub struct Stack {
@@ -267,29 +256,4 @@ impl Stack {
             is_unwanted
         });
     }
-}
-
-/// `None` if the configuration can't work.
-fn static_settings(configuration: &RawNetworkConfiguration) -> Option<Settings> {
-    let RawNetworkConfiguration { prefix_length, address, gateway, name_servers, .. } =
-        *configuration;
-    let network = Network { address, prefix_length };
-    let has_valid_address =
-        (1..=30).contains(&prefix_length) && is_host(address) && network.has_place_for(address);
-    let gateway = (gateway != UNSPECIFIED).then_some(gateway);
-    let has_valid_gateway =
-        gateway.is_none_or(|gateway| gateway != address && network.has_place_for(gateway));
-    let mut servers = [UNSPECIFIED; NAME_SERVERS];
-    let used = name_servers.into_iter().filter(|server| *server != UNSPECIFIED);
-    for (place, server) in servers.iter_mut().zip(used) {
-        if !is_host(server) && !is_loopback(server) || network.is_broadcast(server) {
-            return None;
-        }
-        *place = server;
-    }
-    (has_valid_address && has_valid_gateway).then_some(Settings {
-        network: Some(network),
-        gateway,
-        name_servers: servers,
-    })
 }

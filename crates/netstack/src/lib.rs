@@ -19,6 +19,7 @@ mod ipv4;
 mod outbox;
 mod random;
 mod rate;
+mod settings;
 mod stack;
 mod tcp;
 mod udp;
