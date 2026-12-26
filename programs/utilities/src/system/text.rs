@@ -119,7 +119,7 @@ pub fn head(context: &mut Context, options: &Options) -> Result<(), OutputFailed
         return Ok(());
     };
     let mut is_first = true;
-    context.for_each_input(options.operands, |context, name, input| {
+    context.for_each_other_input(options.operands, |context, name, input| {
         write_heading(context, options, &mut is_first, name)?;
         let mut lines = FirstLines::new(count);
         if lines.is_done() {
@@ -152,7 +152,7 @@ pub fn tail(context: &mut Context, options: &Options) -> Result<(), OutputFailed
 }
 
 pub fn hexdump(context: &mut Context, options: &Options) -> Result<(), OutputFailed> {
-    context.for_each_input(options.operands, |context, _, input| {
+    context.for_each_other_input(options.operands, |context, _, input| {
         let mut row = Vec::with_capacity(ROW_BYTES);
         let mut position = 0;
         loop {

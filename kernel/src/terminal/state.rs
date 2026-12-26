@@ -65,7 +65,8 @@ pub struct State {
     keys: KeyQueue,
     editor: LineEditor,
     history: History,
-    is_editing: bool,
+    /// The group for which a line is being edited. A reader of another one starts a new line.
+    edited_for: Option<ProcessId>,
     finished: Option<FinishedLine>,
     /// How often the user has pressed Ctrl+C or Ctrl+\.
     interruptions: u64,
@@ -84,7 +85,7 @@ impl State {
             keys: KeyQueue::new(),
             editor: LineEditor::new(),
             history: History::new(),
-            is_editing: false,
+            edited_for: None,
             finished: None,
             interruptions: 0,
             output: OutputBuffer::new(),
@@ -105,7 +106,7 @@ impl State {
     pub fn interrupt(&mut self, key: Key, has_ended_any: bool) {
         self.interruptions += 1;
         self.keys.length = 0;
-        self.is_editing = false;
+        self.edited_for = None;
         self.finished = None;
         if has_ended_any {
             self.output.clear();
@@ -140,9 +141,9 @@ impl State {
         if !self.output.has_room_for_echo() {
             return None;
         }
-        if !self.is_editing {
+        if self.edited_for != Some(reader.group) {
             self.editor.start(self.output.column(), &mut self.output);
-            self.is_editing = true;
+            self.edited_for = Some(reader.group);
         }
         let key = self.keys.pop()?;
         let history = reader.uses_history.then_some(&self.history);
@@ -153,7 +154,7 @@ impl State {
         if edit == Edit::Finished && reader.uses_history {
             self.history.add(self.editor.line());
         }
-        self.is_editing = false;
+        self.edited_for = None;
         let is_end_of_input = edit == Edit::EndOfInput;
         self.finished = Some(FinishedLine { group: reader.group, is_end_of_input, taken: 0 });
         Some(())
@@ -185,8 +186,8 @@ impl State {
 
     /// Drops the line of a read that ends without a result.
     pub fn abandon(&mut self, reader: Reader) {
-        if self.interruptions == reader.interruptions {
-            self.is_editing = false;
+        if self.interruptions == reader.interruptions && self.edited_for == Some(reader.group) {
+            self.edited_for = None;
         }
     }
 }

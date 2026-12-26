@@ -264,6 +264,19 @@ fn a_group_gives_the_foreground_back_when_its_starter_has_nobody_left_to_wait_fo
     assert!(table.is_in_foreground(shell), "what is left has nobody who waits, nor its child");
 }
 
+/// The program that is left behind waits for a child to which it has given the terminal.
+#[test]
+fn a_program_that_is_left_behind_cannot_keep_the_foreground_with_a_child() {
+    let (mut table, _, shell) = with_shell();
+    let script = start_as(&mut table, leader_of(shell, true));
+    let left = start(&mut table, Parent::Process(script));
+    let front = start_as(&mut table, leader_of(left, true));
+    assert!(table.is_in_foreground(front));
+    table.finish(script, DONE);
+    assert!(table.is_in_foreground(shell));
+    assert_eq!(table.reserve(leader_of(left, true), "p"), Err(Refusal::NotPermitted));
+}
+
 #[test]
 fn a_session_ends_with_its_first_process() {
     let (mut table, init, shell) = with_shell();

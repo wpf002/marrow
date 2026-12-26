@@ -33,6 +33,18 @@ const NOTHING_LEFT: &str = "\
 4 list
 /$";
 
+/// The first programs after `init` and the shell are 3, 4 and so on. Ending 3 leaves shell 4 behind,
+/// which has given the terminal to 5 and waits for it.
+const LEFT_SHELL: &str = "\
+/$ V=kept
+/$ sh -c sh
+/$ sh -c 'kill 3; sleep 100'
+Terminated
+/$ echo $V; kill 4; echo $?
+kept
+0
+/$";
+
 const FULL_TABLE: &str = "\
 /$ sh -c ls; echo $?
 sh: ls: too many processes, pipes or open files
@@ -43,6 +55,9 @@ cat
 
 pub fn exercise(guest: &mut Guest) -> Result<(), String> {
     let mut session = Session::start(guest)?;
+    session.play(guest, LEFT_SHELL)?;
+    session.send(CONTROL_BACKSLASH)?;
+    session.expect_end(guest, "/$ ")?;
     session.play(guest, "/$ echo 'echo go; sleep 100; echo never' > script\n/$")?;
     for command in ["yes", "yes | cat | cat"] {
         session.send(format!("{command}\r").as_bytes())?;

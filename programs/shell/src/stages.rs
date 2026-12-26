@@ -52,6 +52,7 @@ pub struct OpenError<'a> {
 /// Which part of the pipeline a command is.
 #[derive(Clone, Copy)]
 pub struct Position {
+    pub is_first: bool,
     pub is_last: bool,
     pub is_background: bool,
 }
@@ -64,8 +65,9 @@ impl Connections {
             Self { descriptors: STREAMS.map(|stream| stream as u32), files: Vec::new() };
         let input = match previous.take() {
             Some(reader) => Some(reader),
-            // Nobody can write to this pipe, so reading gives the end at once.
-            None if position.is_background => Some(Pipe::new()?.reader),
+            // Nobody can write to this pipe, so reading gives the end at once. Without it, a command
+            // would read at the terminal if the pipe from the one before couldn't be made.
+            None if position.is_background || !position.is_first => Some(Pipe::new()?.reader),
             None => None,
         };
         if let Some(input) = input {

@@ -44,16 +44,11 @@ impl Foreground {
         self.count += 1;
     }
 
-    /// Drops all groups that have no running process.
-    pub fn keep(&mut self, is_running: impl Fn(ProcessId) -> bool) {
-        let mut kept = 0;
-        for index in 0..self.count {
-            if self.groups[index].is_some_and(&is_running) {
-                self.groups[kept] = self.groups[index];
-                kept += 1;
-            }
-        }
-        self.count = kept;
+    /// Drops the first group that isn't wanted, and all above it. Those got the foreground from it, so
+    /// they have no claim to it any more.
+    pub fn keep(&mut self, is_wanted: impl Fn(ProcessId) -> bool) {
+        let groups = self.groups[..self.count].iter();
+        self.count = groups.take_while(|group| group.is_some_and(&is_wanted)).count();
     }
 }
 
@@ -90,14 +85,13 @@ mod tests {
     }
 
     #[test]
-    fn a_group_that_ends_before_the_one_above_it_is_skipped() {
+    fn a_group_takes_those_above_it_along() {
         let mut foreground = with_shell();
         foreground.give(FIRST, Some(SHELL));
         foreground.give(SECOND, Some(FIRST));
         foreground.keep(|group| group != FIRST);
-        assert_eq!(foreground.group(), Some(SECOND));
-        foreground.keep(|group| group != SECOND);
         assert_eq!(foreground.group(), Some(SHELL));
+        assert!(!foreground.can_be_moved_by(SECOND));
     }
 
     #[test]

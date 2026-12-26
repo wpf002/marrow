@@ -145,7 +145,7 @@ The terminal is a device of the kernel that takes keys and shows text. The shell
 - The line is edited while a program reads. What is typed before that is kept and shown then, so it never mixes with the output of the program before. The keys are Left, Right, Home, End, Backspace, Delete, Ctrl+A, Ctrl+E, Ctrl+U and Ctrl+K. The line takes up one row. A longer one scrolls sideways within 80 columns.
 - `ReadLine` also offers Up and Down for earlier lines. Only the shell uses it, so the input of other programs isn't in its history.
 - `crates/terminal` holds the line editor, the history and the decoder for the escape sequences of a serial terminal. It has no access to hardware and is tested on the host.
-- One group has the terminal in the foreground. Others can write, but a read gives `NotPermitted`. `Start` can put the child's group there if the caller or the child has the terminal as a descriptor, so Ctrl+C also ends a command whose three streams are files. The foreground goes back to the caller's group once nobody outside the group waits for a running process of it. What a command leaves behind then runs on in the background.
+- One group has the terminal in the foreground. Others can write, but a read gives `NotPermitted`. `Start` can put the child's group there if the caller or the child has the terminal as a descriptor, so Ctrl+C also ends a command whose three streams are files. The foreground goes back to the caller's group once nobody outside the group waits for a running process of it. What a command leaves behind then runs on in the background, together with all groups that got the foreground from it.
 - Ctrl+C ends all processes of that group with the status `Interrupted`. If it is the group of the first process of the session, the shell, nothing ends. The line that it reads is dropped and the read gives `Interrupted`.
 - Ctrl+\\ ends all processes of the session except the first one. That gets rid of programs that start new groups to escape Ctrl+C.
 - Output goes through a buffer that a thread of the kernel empties a small part at a time. A writer sleeps while the buffer is full, so writing takes no more than its share of the CPU.
@@ -334,7 +334,7 @@ All give 0 if everything worked, 1 if something failed, and 2 for wrong options,
 
 | Command | Does |
 |---|---|
-| `cat [FILE…]` | Copies files to the output. Like `grep`, refuses a file that is its output |
+| `cat [FILE…]` | Copies files to the output. Like `grep`, `head` and `hexdump`, refuses a file that is its output |
 | `cp [-r] SOURCE… TARGET` | Copies files, and with `-r` directories. Into `TARGET` if that is a directory. Refuses a source that would replace what an earlier one has written |
 | `echo [-n] [WORD…]` | Prints words. `-n`: no line end |
 | `grep [-c] [-i] [-n] [-v] TEXT [FILE…]` | Prints lines that contain the text. Status 1 if there are none, 2 after an error |

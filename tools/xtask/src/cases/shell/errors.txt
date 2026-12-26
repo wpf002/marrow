@@ -113,6 +113,15 @@ cat: file: is the output too
 grep: standard input: is the output too
 2
 text
+/$ cat /bin/ls > big; hexdump big >> big; echo $?
+hexdump: big: is the output too
+1
+/$ head -n 999999 big >> big; echo $?
+head: big: is the output too
+1
+/$ cat big | wc -c > size; cat /bin/ls | wc -c >> size; sort -u size | wc -l
+1
+/$ rm big size
 /$ rm; rm /; rm -r / /bin/..; rm /bin; rm missing; echo $?
 rm: too few arguments
 rm: /: can't remove the root directory

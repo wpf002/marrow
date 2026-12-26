@@ -240,7 +240,7 @@ impl Shell<'_> {
 
     /// Runs a command that needs no process. One without words only opens its files.
     fn run_builtin(&mut self, stage: &Prepared, builtin: Option<Builtin>) -> Flow {
-        let position = Position { is_last: true, is_background: false };
+        let position = Position { is_first: true, is_last: true, is_background: false };
         if self.connect(stage, &mut None, position).is_none() {
             self.environment.status = FAILURE;
             return Flow::GoOn;
@@ -325,8 +325,11 @@ impl Shell<'_> {
         for (index, stage) in stages.iter().enumerate() {
             let is_last = index + 1 == stages.len();
             // The pipe from the command before belongs to this one, even if it can't be started.
-            let connections =
-                self.connect(stage, &mut previous, Position { is_last, is_background });
+            let connections = self.connect(
+                stage,
+                &mut previous,
+                Position { is_first: index == 0, is_last, is_background },
+            );
             results.push(match connections {
                 None => Err(FAILURE),
                 Some(_) if stage.words.is_empty() => Err(0),
