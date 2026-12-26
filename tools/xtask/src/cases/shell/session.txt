@@ -36,17 +36,28 @@ three  words here
 5 file
 3 26 file
 /work/a$ ls -l
-file       26  file
+file       rw-r--  0  26  file
 /work/a$ ls -l /work ..
 /work:
-directory    a
-directory    w
-directory    x
+directory  rwxr-x  0    a
+directory  rwxr-x  0    w
+directory  rwxr-x  0    x
 
 ..:
-directory    a
-directory    w
-directory    x
+directory  rwxr-x  0    a
+directory  rwxr-x  0    w
+directory  rwxr-x  0    x
+/work/a$ access -m rw---- -o 1000 file; ls -l file
+file       rw----  1000  26  file
+/work/a$ access -m rw-r-- -o 0 file; ls -l file
+file       rw-r--  0  26  file
+/work/a$ access file; access -m rwx file; access -o x file
+access: neither a mode nor a user is given
+access: rwx: not a mode such as rwxr-x
+access: x: not the number of a user
+/work/a$ access -m rw-r-- missing; echo $?
+access: missing: not found
+1
 /work/a$ ls file /work/a/file
 file
 /work/a/file
@@ -177,8 +188,8 @@ next
 /work/a$ ps | grep -c sleep
 0
 /work/a$ ps | grep init; ps | head -n 1
-     1       0       1  <id> KiB  running  init
-    ID  Parent   Group   Memory  State    Name
+     1       0       1      0  <id> KiB  running  init
+    ID  Parent   Group   User   Memory  State    Name
 /work/a$ yes no | head -n 2; echo $?
 no
 no
@@ -192,7 +203,7 @@ pwd
 Print the current directory
 help: nothing: no such command
 /work/a$ help | wc -l; sh --help | head -n 1
-30
+33
 sh [-c TEXT] [FILE [ARGUMENT...]]
 /work/a$ cd; pwd; cd /work; cd ..; pwd
 /

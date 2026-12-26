@@ -30,7 +30,7 @@ pub fn network(context: &mut Context, options: &Options) -> Result<(), OutputFai
     match parse_configuration(options.operands) {
         Ok(configuration) => {
             if let Err(error) = configure(&configuration) {
-                context.fail(options.operands[0], error);
+                context.fail_without_rights(options.operands[0], error);
             }
         }
         Err((subject, reason)) => context.fail_use(format_args!("{subject}: {reason}")),

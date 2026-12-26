@@ -11,6 +11,7 @@ use user::input::Input;
 use user::message::describe;
 use user::output::{Output, OutputFailed};
 use user::streams::{Stream, standard};
+use user::system::user_id;
 
 pub const FAILURE: u8 = 1;
 pub const WRONG_USE: u8 = 2;
@@ -54,6 +55,15 @@ impl Context<'_> {
     /// Reports what went wrong with a file, a process or the like. The rest goes on.
     pub fn fail(&mut self, subject: &str, error: abi::Error) {
         self.fail_with(subject, describe(error));
+    }
+
+    /// As [`Self::fail`], for what the system may do and other users may not.
+    pub fn fail_without_rights(&mut self, subject: &str, error: abi::Error) {
+        if error == abi::Error::NotPermitted && user_id().0 != abi::SYSTEM_USER {
+            self.fail_with(subject, "not permitted without `admin`");
+        } else {
+            self.fail(subject, error);
+        }
     }
 
     pub fn fail_with(&mut self, subject: &str, reason: impl Display) {

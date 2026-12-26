@@ -97,8 +97,27 @@ pub fn play(role: &str, port: u64) -> Result<(), Error> {
             system::sleep(Duration::from_millis(port));
             Stream(1).write_all(b"hello")
         }
+        "network-hoard" => hoard(port as usize),
         "network-fill" => fill_backlog(port as u16),
         _ => panic!("unknown role {role}"),
+    }
+}
+
+/// Opens pairs of connections until that many are there or the kernel gives no more, says how many
+/// there are, and keeps them.
+fn hoard(most: usize) -> Result<(), Error> {
+    let (listener, address) = listen(1);
+    let mut held = Vec::new();
+    while held.len() < most {
+        match Connection::open(address, WaitLimit::Forever) {
+            Ok(client) => held.push([client, listener.accept()?.0]),
+            Err(Error::LimitReached) => break,
+            Err(error) => return Err(error),
+        }
+    }
+    Stream(1).write_all(&[held.len() as u8])?;
+    loop {
+        system::sleep(Duration::from_secs(1000));
     }
 }
 

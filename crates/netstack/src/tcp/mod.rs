@@ -11,7 +11,7 @@ mod timing;
 use alloc::vec::Vec;
 use core::time::Duration;
 
-use abi::{Address, Error, SocketAddress, limits};
+use abi::{Address, Error, SYSTEM_USER, SocketAddress, limits};
 
 use crate::changes::Changes;
 use crate::datagram::{overlap, takes};
@@ -36,6 +36,7 @@ pub enum Step {
 struct Listener {
     local: SocketAddress,
     backlog: usize,
+    user: u32,
 }
 
 pub(crate) struct Table {
@@ -155,25 +156,60 @@ impl Table {
         connection
     }
 
+    /// Whether the user may have one more connection. Those that nobody can use any more don't count.
+    fn has_share(&self, user: u32) -> bool {
+        let is_counted =
+            |connection: &&Connection| connection.user == user && !connection.is_abandoned();
+        user == SYSTEM_USER || self.used().filter(is_counted).count() < limits::USER_CONNECTIONS
+    }
+
+    /// Ends the oldest half-open connection of the user if there is no share left without it.
+    fn make_share(&mut self, user: u32, changes: &mut Changes) -> bool {
+        if self.has_share(user) {
+            return true;
+        }
+        let connections = self.connections.iter().enumerate();
+        let half_open = connections.filter(|(_, connection)| {
+            connection.state == State::SynReceived && !connection.is_held && connection.user == user
+        });
+        let Some((oldest, _)) = half_open.min_by_key(|(_, connection)| connection.order) else {
+            return false;
+        };
+        self.connections[oldest].end();
+        self.settle(oldest, changes);
+        true
+    }
+
     pub fn connect(
         &mut self,
+        user: u32,
         addresses: (SocketAddress, SocketAddress),
         now: Duration,
         generator: &mut Generator,
         changes: &mut Changes,
     ) -> Result<usize, Error> {
+        if !self.make_share(user, changes) {
+            return Err(Error::LimitReached);
+        }
         let index = self.make_room(true, changes).ok_or(Error::LimitReached)?;
-        self.begin(index, addresses, now, generator).is_held = true;
+        let connection = self.begin(index, addresses, now, generator);
+        connection.is_held = true;
+        connection.user = user;
         Ok(index)
     }
 
-    pub fn listen(&mut self, local: SocketAddress, backlog: usize) -> Result<usize, Error> {
+    pub fn listen(
+        &mut self,
+        user: u32,
+        local: SocketAddress,
+        backlog: usize,
+    ) -> Result<usize, Error> {
         if self.listeners.iter().flatten().any(|listener| overlap(listener.local, local)) {
             return Err(Error::AddressInUse);
         }
         let index = self.listeners.iter().position(Option::is_none).ok_or(Error::LimitReached)?;
         let backlog = backlog.clamp(1, limits::BACKLOG);
-        self.listeners[index] = Some(Listener { local, backlog });
+        self.listeners[index] = Some(Listener { local, backlog, user });
         Ok(index)
     }
 
@@ -231,11 +267,14 @@ impl Table {
         let Some(listener) = listener.filter(|_| begins) else {
             return Reset::answer(segment, local, peer);
         };
+        let user = self.listeners[listener].as_ref().map_or(SYSTEM_USER, |found| found.user);
         if self.make_room_in_backlog(listener, changes)
+            && self.has_share(user)
             && let Some(index) = self.make_room(false, changes)
         {
             let connection = self.begin(index, (local, peer), now, generator);
             connection.listener = Some(listener);
+            connection.user = user;
             connection.answer_open(segment);
         }
         None

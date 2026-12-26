@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use crate::link::{Faults, Link, OWN, PEER, milliseconds, seconds};
-use abi::{Error, SocketAddress};
+use abi::{Error, SYSTEM_USER, SocketAddress};
 use netstack::{ConnectionId, ListenerId, Stack, Step};
 use random::Random;
 
@@ -73,14 +73,15 @@ impl End {
 }
 
 fn listen(stack: &mut Stack) -> ListenerId {
-    stack.listen(SocketAddress::new([0; 4], PORT), 4).unwrap()
+    stack.listen(SYSTEM_USER, SocketAddress::new([0; 4], PORT), 4).unwrap()
 }
 
 /// Connects from the first stack to `address`, which is one of stack `server`.
 fn open(link: &mut Link, server: usize, address: [u8; 4], sizes: [usize; 2]) -> [End; 2] {
     let listener = listen(&mut link.stacks[server]);
     let now = link.now();
-    let client = link.stacks[0].connect(SocketAddress::new(address, PORT), now).unwrap();
+    let client =
+        link.stacks[0].connect(SYSTEM_USER, SocketAddress::new(address, PORT), now).unwrap();
     let end = now + seconds(170);
     let mut accepted = None;
     while accepted.is_none() || !link.stacks[0].is_open(client).unwrap() {

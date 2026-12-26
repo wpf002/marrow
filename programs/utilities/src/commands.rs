@@ -66,6 +66,14 @@ const SERVE: &[CommandOption] = &[
 const LINE_COUNT: CommandOption =
     CommandOption { letter: 'n', value: Some("COUNT"), help: "how many lines, 10 without it" };
 
+const ACCESS: &[CommandOption] = &[
+    CommandOption {
+        letter: 'm',
+        value: Some("MODE"),
+        help: "for the owner and for others, such as rwxr-x",
+    },
+    CommandOption { letter: 'o', value: Some("USER"), help: "the number of the new owner" },
+];
 const CP: &[CommandOption] = &[flag('r', "copy directories with all that is in them")];
 const ECHO: &[CommandOption] = &[flag('n', "don't end the line")];
 const GREP: &[CommandOption] = &[
@@ -74,7 +82,7 @@ const GREP: &[CommandOption] = &[
     flag('n', "show the numbers of the lines"),
     flag('v', "show the lines without the text"),
 ];
-const LS: &[CommandOption] = &[flag('l', "show the kind and size too")];
+const LS: &[CommandOption] = &[flag('l', "show the kind, mode, owner and size too")];
 const MKDIR: &[CommandOption] = &[flag('p', "make those above too, and accept what exists")];
 const RM: &[CommandOption] =
     &[flag('f', "accept what doesn't exist"), flag('r', "remove directories with all in them")];
@@ -90,6 +98,8 @@ const WC: &[CommandOption] =
 
 /// In the order of their names.
 pub const ALL: &[Command] = &[
+    command("access", "PATH...", (1, ANY_NUMBER), "Change who may use files", ACCESS),
+    command("admin", "COMMAND [ARGUMENT...]", (1, ANY_NUMBER), "Run a command as the system", &[]),
     command("cat", "[FILE...]", (0, ANY_NUMBER), "Copy files to the output", &[]),
     command("cd", "[DIRECTORY]", (0, 1), "Change the current directory of the shell", &[]),
     command("connect", "HOST PORT", (2, 2), "Open a TCP connection", CONNECT),
@@ -130,6 +140,13 @@ pub const ALL: &[Command] = &[
     command("sync", "", (0, 0), "Make all changes safe from a loss of power", &[]),
     command("tail", "[FILE...]", (0, ANY_NUMBER), "Print the last lines", &[LINE_COUNT]),
     command("true", "", (0, 0), "Succeed", &[]),
+    command(
+        "user",
+        "[list | add NAME | remove NAME | password [NAME]]",
+        (0, 2),
+        "Show or change the accounts",
+        &[],
+    ),
     command("wc", "[FILE...]", (0, ANY_NUMBER), "Count lines, words and bytes", WC),
     command("yes", "[TEXT]", (0, 1), "Print a line until ended", &[]),
 ];
@@ -189,10 +206,10 @@ mod tests {
     }
 
     #[test]
-    fn exactly_the_programs_and_what_the_shell_does_are_listed() {
+    fn exactly_the_programs_and_those_from_elsewhere_are_listed() {
         let mut expected = programs();
-        assert_eq!(expected.len(), 25);
-        expected.extend(["cd", "exit", "false", "sh", "true"]);
+        assert_eq!(expected.len(), 26);
+        expected.extend(["admin", "cd", "exit", "false", "sh", "true", "user"]);
         let listed: Vec<&str> = ALL.iter().map(|command| command.name).collect();
         assert_eq!(listed, expected.into_iter().collect::<Vec<_>>());
     }

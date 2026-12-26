@@ -11,15 +11,15 @@ mod network;
 #[cfg(target_os = "none")]
 mod program {
     use crate::desktop::{self, Desk, would_wait_for_terminal};
-    use crate::errors::is_possible;
+    use crate::errors::{is_possible, is_refused_to_users};
     use crate::network::LONGEST_NETWORK_WAIT;
     use abi::layout::{
         IMAGE_END, IMAGE_START, MAP_END, MAP_START, PAGE_SIZE, STACK_BOTTOM, STACK_TOP, USER_END,
     };
     use abi::{
         Call, Error, OpenFlags, RawDirectoryEntry, RawFileStatus, RawNetworkStatus, RawPipe,
-        RawProcessEntry, RawSocketAddresses, RawStartRequest, SAME_USER, SocketAddress, StartFlags,
-        decode_result, limits,
+        RawProcessEntry, RawSocketAddresses, RawStartRequest, SAME_USER, SYSTEM_USER,
+        SocketAddress, StartFlags, decode_result, limits,
     };
     use user::files;
     use user::random::Random;
@@ -119,6 +119,8 @@ mod program {
     }
 
     pub struct Fuzzer {
+        /// Whom this program runs as.
+        pub user: u32,
         pub desk: Desk,
         pub random: Random,
         children: [u64; KNOWN_CHILDREN],
@@ -150,7 +152,9 @@ mod program {
             Err(Error::NoFilesystem) => false,
             Err(error) => panic!("{error:?}"),
         };
+        let (user, _) = system::user_id();
         let mut fuzzer = Fuzzer {
+            user,
             desk: Desk::new(),
             random: Random::new(seed),
             children: [0; KNOWN_CHILDREN],
@@ -476,7 +480,11 @@ mod program {
                 }
                 Err(error) => {
                     self.failures[index] += 1;
-                    assert!(is_possible(call, error), "{call:?} with {arguments:x?}: {error:?}");
+                    let is_expected = is_possible(call, error)
+                        || self.user != SYSTEM_USER
+                            && error == Error::NotPermitted
+                            && is_refused_to_users(call);
+                    assert!(is_expected, "{call:?} with {arguments:x?}: {error:?}");
                 }
             }
         }
@@ -559,6 +567,7 @@ mod program {
             for call in Call::ALL.into_iter().filter(|call| *call != Call::Exit) {
                 // Only the group that a terminal has been given to can read lines from it.
                 let can_succeed = !matches!(call, Call::ReadLine | Call::ReadSecret)
+                    && (self.user == SYSTEM_USER || !needs_system(call))
                     && (self.has_filesystem || !needs_filesystem(call));
                 let (successes, failures) =
                     (self.successes[call as usize], self.failures[call as usize]);
@@ -578,6 +587,11 @@ mod program {
 
     pub fn text_range(text: &str) -> [u64; 2] {
         [text.as_ptr() as u64, text.len() as u64]
+    }
+
+    /// The last two need the display, which only the first one gives.
+    const fn needs_system(call: Call) -> bool {
+        matches!(call, Call::ConfigureNetwork | Call::OpenDisplay | Call::Present | Call::ReadInput)
     }
 
     const fn needs_filesystem(call: Call) -> bool {

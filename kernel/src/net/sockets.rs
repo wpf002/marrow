@@ -4,6 +4,7 @@ use super::references::References;
 use super::{change, look};
 use crate::descriptors::Descriptor;
 use crate::memory::user_buffer::UserBuffer;
+use crate::process;
 use crate::sync::SpinLock;
 use crate::task::{Interrupted, WaitQueue};
 use crate::time;
@@ -127,7 +128,8 @@ impl Limit {
 /// Returns an open connection.
 pub fn connect(peer: SocketAddress, timeout: Option<Duration>) -> Result<Descriptor, Error> {
     let limit = Limit::new(timeout);
-    let id = change(|stack, now| stack.connect(peer, now))?;
+    let user = process::current_user();
+    let id = change(|stack, now| stack.connect(user, peer, now))?;
     let waited =
         limit.wait(&CONNECTION_WAITERS[id.index()], |stack| stack.is_open(id) != Ok(false));
     match waited.and_then(|()| look(|stack| stack.is_open(id))) {
@@ -141,7 +143,8 @@ pub fn connect(peer: SocketAddress, timeout: Option<Duration>) -> Result<Descrip
 
 pub fn listen(local: SocketAddress, backlog: u64) -> Result<Descriptor, Error> {
     let backlog = backlog.min(BACKLOG as u64) as usize;
-    let id = change(|stack, _| stack.listen(local, backlog))?;
+    let user = process::current_user();
+    let id = change(|stack, _| stack.listen(user, local, backlog))?;
     Ok(add(Socket::Listener(id)))
 }
 

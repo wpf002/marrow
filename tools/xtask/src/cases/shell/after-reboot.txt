@@ -1,6 +1,6 @@
 /$ ls -l notes
-file       8  list
-file       6  renamed
+file       rw-r--  0  8  list
+file       rw-r--  0  6  renamed
 /$ cat notes/list notes/renamed
 one
 two

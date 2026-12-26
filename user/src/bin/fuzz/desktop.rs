@@ -47,7 +47,8 @@ fn make_pair(maker: Call, size: [u64; 2]) -> [u64; 2] {
     [ends.first.into(), ends.second.into()]
 }
 
-/// The size of the screen. Another program can have the display for a while.
+/// The size of the screen, which only the system can learn. Another program can have the display for
+/// a while.
 fn screen_size() -> RawDisplay {
     let mut size = RawDisplay::default();
     loop {
@@ -56,6 +57,7 @@ fn screen_size() -> RawDisplay {
                 call(Call::Close, [display]).expect("the display is open");
                 return size;
             }
+            Err(Error::NotPermitted) => return RawDisplay { width: 64, height: 64 },
             Err(error) => assert_eq!(error, Error::Busy),
         }
         call(Call::Sleep, [LONGEST_POLL]).expect("anybody can sleep");
@@ -240,7 +242,7 @@ impl Fuzzer {
                 self.desk.display = value;
             }
             Call::ReadInput => assert!(value <= third.min(limits::INPUT_EVENTS as u64)),
-            Call::UserId => assert_eq!(value, 0, "the kernel starts this program as the system"),
+            Call::UserId => assert_eq!(value as u32, self.user),
             Call::CreateChannel
             | Call::Send
             | Call::UnmapSharedMemory

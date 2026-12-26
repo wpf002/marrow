@@ -1,4 +1,5 @@
 use crate::context::Context;
+use crate::modes::mode_text;
 use crate::options::Options;
 use abi::{Error, FileKind};
 use alloc::string::{String, ToString};
@@ -46,6 +47,8 @@ pub fn ls(context: &mut Context, options: &Options) -> Result<(), OutputFailed> 
 struct Entry {
     name: String,
     kind: &'static str,
+    mode: String,
+    owner: String,
     /// Empty for a directory.
     size: String,
 }
@@ -58,10 +61,14 @@ fn entries(
     let mut entries = Vec::with_capacity(names.len());
     for name in names {
         match status(&path_of(&name)) {
-            Ok(at) if at.kind == FileKind::Directory => {
-                entries.push(Entry { name, kind: "directory", size: String::new() });
+            Ok(at) => {
+                let (kind, size) = match at.kind {
+                    FileKind::Directory => ("directory", String::new()),
+                    _ => ("file", at.size.to_string()),
+                };
+                let (mode, owner) = (mode_text(at.mode), at.owner.to_string());
+                entries.push(Entry { name, kind, mode, owner, size });
             }
-            Ok(at) => entries.push(Entry { name, kind: "file", size: at.size.to_string() }),
             // Somebody has removed it since the directory was read.
             Err(Error::NotFound) => {}
             Err(error) => context.fail(&path_of(&name), error),
@@ -71,9 +78,16 @@ fn entries(
 }
 
 fn write_details(context: &mut Context, entries: &[Entry]) -> Result<(), OutputFailed> {
-    let width = entries.iter().map(|entry| entry.size.len()).max().unwrap_or(0);
-    for Entry { name, kind, size } in entries {
-        print!(context.output, "{kind:<9}  {size:>width$}  {name}\n")?;
+    let widest = |text: fn(&Entry) -> &String| {
+        entries.iter().map(|entry| text(entry).len()).max().unwrap_or(0)
+    };
+    let owner_width = widest(|entry| &entry.owner);
+    let width = widest(|entry| &entry.size);
+    for Entry { name, kind, mode, owner, size } in entries {
+        print!(
+            context.output,
+            "{kind:<9}  {mode}  {owner:>owner_width$}  {size:>width$}  {name}\n"
+        )?;
     }
     Ok(())
 }

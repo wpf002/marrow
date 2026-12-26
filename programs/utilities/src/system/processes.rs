@@ -24,7 +24,7 @@ pub fn kill(context: &mut Context, options: &Options) -> Result<(), OutputFailed
     for &text in options.operands {
         match parse_number(text).map(terminate) {
             Some(Ok(())) => {}
-            Some(Err(error)) => context.fail(text, error),
+            Some(Err(error)) => context.fail_without_rights(text, error),
             None => context.fail_with(text, "not a process id"),
         }
     }
@@ -32,7 +32,7 @@ pub fn kill(context: &mut Context, options: &Options) -> Result<(), OutputFailed
 }
 
 pub fn ps(context: &mut Context, _options: &Options) -> Result<(), OutputFailed> {
-    print!(context.output, "    ID  Parent   Group   Memory  State    Name\n")?;
+    print!(context.output, "    ID  Parent   Group   User   Memory  State    Name\n")?;
     for entry in list() {
         let entry = match entry {
             Ok(entry) => entry,
@@ -46,10 +46,11 @@ pub fn ps(context: &mut Context, _options: &Options) -> Result<(), OutputFailed>
         let name = entry.name().unwrap_or("?");
         print!(
             context.output,
-            "{:>6}  {:>6}  {:>6}  {memory:>3} KiB  {state:<7}  {name}\n",
+            "{:>6}  {:>6}  {:>6}  {:>5}  {memory:>3} KiB  {state:<7}  {name}\n",
             entry.id,
             entry.parent,
             entry.group,
+            entry.user,
         )?;
     }
     Ok(())

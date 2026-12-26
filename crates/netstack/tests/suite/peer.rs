@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use abi::{Error, SocketAddress, limits};
+use abi::{Error, FIRST_USER, SYSTEM_USER, SocketAddress, limits};
 use netstack::{ConnectionId, ListenerId, Stack, Step};
 
 use crate::link::{OWN, PEER, milliseconds, seconds, static_configuration};
@@ -90,7 +90,7 @@ impl Peer {
     }
 
     fn listen(&mut self, backlog: usize) -> ListenerId {
-        self.stack.listen(SocketAddress::new([0; 4], PORT), backlog).unwrap()
+        self.stack.listen(SYSTEM_USER, SocketAddress::new([0; 4], PORT), backlog).unwrap()
     }
 
     /// Opens a connection from the peer.
@@ -182,7 +182,7 @@ fn sequence_numbers_wrap_on_both_sides() {
 fn an_attempt_is_repeated_refused_or_times_out() {
     let mut peer = Peer::new();
     let target = SocketAddress::new(PEER, PEER_PORT);
-    let id = peer.stack.connect(target, peer.now).unwrap();
+    let id = peer.stack.connect(SYSTEM_USER, target, peer.now).unwrap();
     let first = peer.one();
     assert_eq!((first.flags, first.window), (SYN, 32768));
     let sent = peer.wait(seconds(179));
@@ -193,7 +193,7 @@ fn an_attempt_is_repeated_refused_or_times_out() {
     peer.wait(seconds(1));
     assert_eq!(peer.stack.is_open(id), Err(Error::TimedOut));
 
-    let id = peer.stack.connect(target, peer.now).unwrap();
+    let id = peer.stack.connect(SYSTEM_USER, target, peer.now).unwrap();
     let start = peer.one().sequence;
     // A reset without the right acknowledgement could come from anybody.
     peer.exchange(RST, 0, 0, &[]);
@@ -209,7 +209,7 @@ fn an_attempt_is_repeated_refused_or_times_out() {
     assert_eq!(peer.stack.is_open(id), Err(Error::InvalidArgument));
 
     // An error of ICMP counts only with the number of the segment.
-    let id = peer.stack.connect(target, peer.now).unwrap();
+    let id = peer.stack.connect(SYSTEM_USER, target, peer.now).unwrap();
     let start = peer.one().sequence;
     for (code, sequence, expected) in
         [(1, start ^ 1, Ok(false)), (4, start, Ok(false)), (1, start, Err(Error::Unreachable))]
@@ -234,7 +234,8 @@ fn closing(flags: u8) -> Segment {
 #[test]
 fn both_ends_can_open_and_close_at_the_same_time() {
     let mut peer = Peer::new();
-    let id = peer.stack.connect(SocketAddress::new(PEER, PEER_PORT), peer.now).unwrap();
+    let id =
+        peer.stack.connect(SYSTEM_USER, SocketAddress::new(PEER, PEER_PORT), peer.now).unwrap();
     let start = peer.one().sequence;
     let answers = peer.exchange(SYN, 100, 0, &[]);
     assert_eq!((answers[0].flags, answers[0].sequence), (SYN | ACK, start));
@@ -581,14 +582,49 @@ fn time_wait_gives_way_to_newer_numbers_and_to_need() {
         ids.push(peer.open(listener));
     }
     let target = SocketAddress::new(PEER, 9);
-    assert_eq!(peer.stack.connect(target, peer.now), Err(Error::LimitReached));
+    assert_eq!(peer.stack.connect(SYSTEM_USER, target, peer.now), Err(Error::LimitReached));
     peer.peer_port = 1;
     assert_eq!(peer.exchange(SYN, 1, 0, &[]), []);
     // The connection that ends last is the one that was opened last.
     peer.peer_port = 5000 + limits::CONNECTIONS as u16 - 1;
     end(&mut peer, *ids.last().unwrap());
-    assert!(peer.stack.connect(target, peer.now).is_ok());
-    assert_eq!(peer.stack.connect(target, peer.now), Err(Error::LimitReached));
+    assert!(peer.stack.connect(SYSTEM_USER, target, peer.now).is_ok());
+    assert_eq!(peer.stack.connect(SYSTEM_USER, target, peer.now), Err(Error::LimitReached));
+}
+
+#[test]
+fn a_user_leaves_connections_for_others() {
+    let mut peer = Peer::new();
+    let target = SocketAddress::new(PEER, 9);
+    let [first, second] = [FIRST_USER, FIRST_USER + 1];
+    let any = SocketAddress::new([0; 4], PORT);
+    let listener = peer.stack.listen(first, any, 16).unwrap();
+    let accepted = peer.open(listener);
+    let number = begin(&mut peer, 5000).unwrap();
+    assert_ne!(confirm(&mut peer, 5000, number), Some(RST));
+    begin(&mut peer, 5001).unwrap();
+
+    // One that is accepted, one that waits for it and one that is half open.
+    for _ in 3..limits::USER_CONNECTIONS {
+        peer.stack.connect(first, target, peer.now).unwrap();
+    }
+    peer.take();
+    begin(&mut peer, 5002);
+    assert_eq!(peer.stack.status(peer.now).half_open, 1);
+    // A program goes before a half-open one.
+    peer.stack.connect(first, target, peer.now).unwrap();
+    assert_eq!(peer.stack.status(peer.now).half_open, 0);
+    assert_eq!(peer.stack.connect(first, target, peer.now), Err(Error::LimitReached));
+
+    let rest = limits::CONNECTIONS - limits::USER_CONNECTIONS;
+    let others: Vec<_> =
+        (0..rest).map(|_| peer.stack.connect(second, target, peer.now).unwrap()).collect();
+    assert_eq!(peer.stack.connect(second, target, peer.now), Err(Error::LimitReached));
+    // An end makes room for the same user only.
+    peer.stack.close_connection(others[0], peer.now);
+    assert_eq!(peer.stack.connect(first, target, peer.now), Err(Error::LimitReached));
+    peer.stack.close_connection(accepted, peer.now);
+    assert!(peer.stack.connect(first, target, peer.now).is_ok());
 }
 
 #[test]
@@ -597,7 +633,7 @@ fn numbers_and_ports_differ_between_seeds_and_connections() {
         let mut peer = Peer::at(seed, Duration::ZERO);
         peer.stack.stir(stirred);
         let numbers = [9, 9, 10].map(|port| {
-            peer.stack.connect(SocketAddress::new(PEER, port), peer.now).unwrap();
+            peer.stack.connect(SYSTEM_USER, SocketAddress::new(PEER, port), peer.now).unwrap();
             let segment = peer.one();
             (segment.sequence, peer.own_port)
         });

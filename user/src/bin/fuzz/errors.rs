@@ -79,6 +79,11 @@ pub const fn is_possible(call: Call, error: Error) -> bool {
     }
 }
 
+/// Whether the call can need a right that only the system or the owner of a file has.
+pub const fn is_refused_to_users(call: Call) -> bool {
+    is_possible(call, Error::BadPath) || matches!(call, Call::OpenDisplay | Call::ConfigureNetwork)
+}
+
 const fn is_possible_for_file_call(call: Call, error: Error) -> bool {
     match call {
         Call::Open => {

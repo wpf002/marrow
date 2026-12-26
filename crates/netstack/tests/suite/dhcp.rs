@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use abi::{DatagramKind, Error, LeaseState, RawNetworkConfiguration, SocketAddress};
+use abi::{DatagramKind, Error, LeaseState, RawNetworkConfiguration, SYSTEM_USER, SocketAddress};
 use netstack::Stack;
 
 use crate::link::{milliseconds, seconds, static_configuration};
@@ -207,7 +207,8 @@ fn the_end_of_a_lease_cuts_off_what_uses_the_address() {
     let socket =
         network.stack.open_datagram(DatagramKind::Udp, SocketAddress::new(LEASED, 5)).unwrap();
     let now = network.now;
-    let connection = network.stack.connect(SocketAddress::new(SERVER, 5), now).unwrap();
+    let connection =
+        network.stack.connect(SYSTEM_USER, SocketAddress::new(SERVER, 5), now).unwrap();
     network.run_to(seconds(99));
     assert_eq!(network.stack.is_open(connection), Ok(false));
     network.stack.take_changes();

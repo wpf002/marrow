@@ -57,6 +57,7 @@ pub const ALL: &[TestCase] = &[
     consistent_case("files-full", "[info] test passed: files-full"),
     consistent_case("files-load", "[info] test passed: files-load"),
     consistent_case("files-fuzz", "[info] test passed: files-fuzz"),
+    consistent_case("files-fuzz-user", "[info] test passed: files-fuzz-user"),
     consistent_case("files-leaks", "[info] test passed: files-leaks"),
     TestCase {
         rig: Some(|directory| {

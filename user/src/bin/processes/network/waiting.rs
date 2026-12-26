@@ -2,12 +2,14 @@
 //! and what they cost while they wait.
 
 use super::{counts, listen, name_server, pair, stream, udp};
-use crate::program::{NONE, expect_end, start};
+use crate::program::{NONE, command, expect_end, start};
+use abi::limits::USER_CONNECTIONS;
 use abi::{Error, ExitStatus, RawNetworkConfiguration};
 use alloc::format;
+use alloc::vec::Vec;
 use core::time::Duration;
 use user::network::{Connection, Datagram, Listener, configure, resolve};
-use user::process::{WaitLimit, terminate};
+use user::process::{Pipe, Session, WaitLimit, terminate};
 use user::system;
 
 const WAITING_CALLS: usize = 6;
@@ -56,6 +58,7 @@ impl Waiters {
 }
 
 pub fn leave_nothing() {
+    a_user_leaves_connections_for_others();
     const ROUNDS: u64 = 25;
     let mut opened = 0;
     for round in 0..ROUNDS {
@@ -75,6 +78,33 @@ pub fn leave_nothing() {
     wait_for_the_last_connection();
     let left = counts();
     assert_eq!((left.listeners, left.datagram_sockets, left.half_open), (0, 0, 0));
+}
+
+/// Two programs of one user open as many connections as they can, and the system still gets some.
+fn a_user_leaves_connections_for_others() {
+    const USER: u32 = 1000;
+    // Each pair has both of its ends on this machine.
+    const FIRST_PAIRS: usize = 14;
+    const REST: usize = USER_CONNECTIONS / 2 - FIRST_PAIRS;
+    let mut children = Vec::new();
+    for expected in [FIRST_PAIRS, REST] {
+        let pipe = Pipe::new().expect("a pipe is free");
+        let streams = [NONE, pipe.writer.descriptor() as u32, NONE];
+        let most = format!("{FIRST_PAIRS}");
+        let role = ["network-hoard", most.as_str()];
+        let child = command(&role, streams).user(USER).session(Session::New).start();
+        children.push(child.expect("the system can choose the user"));
+        drop(pipe.writer);
+        let mut opened = [0];
+        assert_eq!(pipe.reader.read(&mut opened), Ok(1));
+        assert_eq!(usize::from(opened[0]), expected, "pairs of connections");
+    }
+    let (listener, address) = listen(1);
+    drop(pair(&listener, address));
+    for child in children {
+        terminate(child).expect("it still has them");
+        expect_end(child, ExitStatus::Terminated);
+    }
 }
 
 /// The children hold the last references to some of the sockets.

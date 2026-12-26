@@ -2,8 +2,10 @@
 
 use crate::desktop;
 use crate::network;
+use crate::objects;
 use crate::program::{NONE, command, start};
 use crate::stream::Stream;
+use crate::users;
 use abi::{Call, Error, OpenFlags};
 use alloc::vec;
 use alloc::vec::Vec;
@@ -66,6 +68,9 @@ pub fn play(block: &'static [u8]) -> i32 {
             .in_foreground(true)
             .start()
             .map(drop),
+        "objects-ask" => objects::ask(),
+        "objects-hold" => objects::hold(arguments.rest[1]),
+        role if role.starts_with("users-") => users::play(role),
         role if role.starts_with("desktop-") => desktop::play(role),
         role if role.starts_with("network-") => network::play(role, number(1)),
         role => panic!("unknown role {role}"),

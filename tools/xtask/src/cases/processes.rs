@@ -1,5 +1,7 @@
 //! The cases for descriptors, pipes, arguments, the terminal and the ends of processes.
 
+use usertests::processes::ROUNDS_OF_OBJECTS;
+
 use super::user::{check_no_kills, old_cpu_case, user_case};
 use crate::evidence::Evidence;
 use crate::harness::TestCase;
@@ -21,6 +23,8 @@ pub const ALL: &[TestCase] = &[
     old_cpu_case("process-calls-old-cpu", "process-calls", CALLS_PASSED, check_no_kills),
     user_case("desktop-calls", DESKTOP_PASSED, check_no_kills),
     old_cpu_case("desktop-calls-old-cpu", "desktop-calls", DESKTOP_PASSED, check_no_kills),
+    user_case("desktop-leaks", "[info] test passed: desktop-leaks", check_crashes),
+    user_case("permissions", "[info] test passed: permissions", check_no_kills),
     user_case("process-terminal", "[info] test passed: process-terminal", check_no_kills),
     TestCase {
         counts_instructions: true,
@@ -38,6 +42,20 @@ pub const ALL: &[TestCase] = &[
         ..user_case("net-idle", "[info] test passed: net-idle", check_no_kills)
     },
 ];
+
+/// In each round one program ends itself with a write to page 0, and nothing else crashes.
+fn check_crashes(evidence: &Evidence) -> Result<(), String> {
+    let is_crash = |line: &&String| line.contains(") killed: ");
+    let crashes: Vec<_> = evidence.serial.iter().filter(is_crash).collect();
+    let is_expected =
+        |line: &&String| line.contains("(processes) killed: exception 14 (page fault)");
+    if crashes.len() == ROUNDS_OF_OBJECTS && crashes.iter().copied().all(|line| is_expected(&line))
+    {
+        Ok(())
+    } else {
+        Err(format!("{ROUNDS_OF_OBJECTS} programs should have crashed, not {crashes:?}"))
+    }
+}
 
 /// The programs beside the measured one must have written all the time, or the measurement means
 /// nothing.

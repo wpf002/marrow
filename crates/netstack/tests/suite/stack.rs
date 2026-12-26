@@ -4,7 +4,7 @@ use crate::link::{Link, OWN, PEER, milliseconds, seconds, static_configuration};
 use std::time::Duration;
 
 use crate::packets::{arp_frame, checksum, ipv4_frame, repair, sent_frames, udp_frame};
-use abi::{DatagramKind, Error, RawNetworkConfiguration, SocketAddress};
+use abi::{DatagramKind, Error, RawNetworkConfiguration, SYSTEM_USER, SocketAddress};
 use netstack::{DatagramId, Stack};
 
 const NOBODY: [u8; 4] = [10, 0, 0, 99];
@@ -325,7 +325,7 @@ fn a_connection_never_opens_to_itself() {
     let mut link = Link::new(15);
     let connect = |stack: &mut Stack, port| {
         let peer = SocketAddress::new([127, 0, 0, 1], port);
-        let id = stack.connect(peer, Duration::ZERO).unwrap();
+        let id = stack.connect(SYSTEM_USER, peer, Duration::ZERO).unwrap();
         SocketAddress::from_bits(stack.addresses(id).local).unwrap().port
     };
     // Stacks with the same seed choose the same port.
@@ -380,13 +380,14 @@ fn listeners_share_a_port_only_with_different_addresses() {
     let mut link = Link::new(10);
     let now = link.now();
     let stack = &mut link.stacks[0];
-    let listen =
-        |stack: &mut Stack, address, port| stack.listen(SocketAddress::new(address, port), 1);
+    let listen = |stack: &mut Stack, address, port| {
+        stack.listen(SYSTEM_USER, SocketAddress::new(address, port), 1)
+    };
     let own = listen(stack, OWN, 80).unwrap();
     let local = listen(stack, [127, 0, 0, 1], 80).unwrap();
     assert_eq!(listen(stack, [0; 4], 80), Err(Error::AddressInUse));
     assert_eq!(listen(stack, PEER, 81), Err(Error::AddressInUse));
-    stack.connect(SocketAddress::new(OWN, 80), now).unwrap();
+    stack.connect(SYSTEM_USER, SocketAddress::new(OWN, 80), now).unwrap();
     link.run(milliseconds(1));
     let stack = &mut link.stacks[0];
     assert!(!stack.can_accept(local) && stack.can_accept(own));
@@ -401,8 +402,8 @@ fn listeners_share_a_port_only_with_different_addresses() {
         (SocketAddress::new([10, 0, 0, 255], 1), Error::Unreachable),
         (SocketAddress::new([8; 4], 1), Error::Unreachable),
     ] {
-        assert_eq!(stack.connect(peer, now), Err(error));
+        assert_eq!(stack.connect(SYSTEM_USER, peer, now), Err(error));
     }
     stack.set_link(false, now);
-    assert_eq!(stack.connect(SocketAddress::new(PEER, 1), now), Err(Error::NoNetwork));
+    assert_eq!(stack.connect(SYSTEM_USER, SocketAddress::new(PEER, 1), now), Err(Error::NoNetwork));
 }

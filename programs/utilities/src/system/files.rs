@@ -1,6 +1,8 @@
 use crate::context::Context;
+use crate::modes::parse_mode;
+use crate::numbers::parse_number;
 use crate::options::Options;
-use abi::{Error, FileKind};
+use abi::{Error, FileKind, SAME_USER};
 use alloc::string::String;
 use alloc::vec;
 use user::filesystem::{current_directory, make_directory, names_in, remove, resolve, status};
@@ -15,6 +17,36 @@ pub fn pwd(context: &mut Context, _options: &Options) -> Result<(), OutputFailed
 pub fn sync(context: &mut Context, _options: &Options) -> Result<(), OutputFailed> {
     if let Err(error) = files::sync() {
         context.fail("the disk", error);
+    }
+    Ok(())
+}
+
+pub fn access(context: &mut Context, options: &Options) -> Result<(), OutputFailed> {
+    let mode = match options.value('m').map(|text| (text, parse_mode(text))) {
+        None => None,
+        Some((_, Some(mode))) => Some(mode),
+        Some((text, None)) => {
+            context.fail_use(format_args!("{text}: not a mode such as rwxr-x"));
+            return Ok(());
+        }
+    };
+    let owner = match options.value('o').map(|text| (text, parse_number(text))) {
+        None => None,
+        Some((_, Some(number))) if number < SAME_USER.into() => Some(number as u32),
+        Some((text, _)) => {
+            context.fail_use(format_args!("{text}: not the number of a user"));
+            return Ok(());
+        }
+    };
+    if mode.is_none() && owner.is_none() {
+        context.fail_use("neither a mode nor a user is given");
+        return Ok(());
+    }
+    for &path in options.operands {
+        let changed = resolve(path).and_then(|path| files::set_access(&path, owner, mode));
+        if let Err(error) = changed {
+            context.fail_without_rights(path, error);
+        }
     }
     Ok(())
 }

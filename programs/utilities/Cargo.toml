@@ -18,6 +18,10 @@ user = { path = "../../user" }
 abi = { path = "../../crates/abi" }
 
 [[bin]]
+name = "access"
+path = "src/bin/files/access.rs"
+
+[[bin]]
 name = "cat"
 path = "src/bin/files/cat.rs"
 

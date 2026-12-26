@@ -12,11 +12,15 @@ mod calls;
 #[cfg(target_os = "none")]
 mod desktop;
 #[cfg(target_os = "none")]
+mod hostile;
+#[cfg(target_os = "none")]
 mod init;
 #[cfg(target_os = "none")]
 mod leaks;
 #[cfg(target_os = "none")]
 mod network;
+#[cfg(target_os = "none")]
+mod objects;
 #[cfg(target_os = "none")]
 mod pipes;
 #[cfg(target_os = "none")]
@@ -29,11 +33,14 @@ mod stream;
 mod terminal;
 #[cfg(target_os = "none")]
 mod terminate;
+#[cfg(target_os = "none")]
+mod users;
 
 #[cfg(target_os = "none")]
 mod program {
     use super::{
-        actor, calls, desktop, init, leaks, network, pipes, share, start, terminal, terminate,
+        actor, calls, desktop, hostile, init, leaks, network, objects, pipes, share, start,
+        terminal, terminate, users,
     };
     use abi::layout::ARGUMENTS_START;
     use abi::{Error, ExitStatus};
@@ -80,7 +87,12 @@ mod program {
             }
             scenario::SHARE_OF_LOG => share::beside("log"),
             scenario::TERMINAL_WRITER => terminal::write_much(),
-            scenario::DESKTOP_CALLS => desktop::run(),
+            scenario::DESKTOP_CALLS => {
+                hostile::run();
+                desktop::run();
+            }
+            scenario::OBJECTS => objects::run(),
+            scenario::USERS => users::run(),
             scenario::NETWORK_CALLS => {
                 network::arguments::run();
                 network::behavior::run();

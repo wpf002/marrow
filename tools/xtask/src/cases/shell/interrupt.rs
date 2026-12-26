@@ -50,7 +50,7 @@ const FULL_TABLE: &str = "\
 sh: ls: too many processes, open files, pipes or sockets
 126
 /$ ls /bin | head -n 1
-cat
+access
 /$";
 
 pub fn exercise(guest: &mut Guest) -> Result<(), String> {

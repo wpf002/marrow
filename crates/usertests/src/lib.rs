@@ -105,6 +105,8 @@ pub mod processes {
     /// Mirrored as well: those that only `init` and the first process of a session can make.
     pub const RESERVED_PIPES: usize = 8;
 
+    pub const ROUNDS_OF_OBJECTS: usize = 12;
+
     /// Arguments of the first process.
     pub mod scenario {
         pub const START: u64 = 0;
@@ -129,6 +131,9 @@ pub mod processes {
         pub const NETWORK_LEAKS: u64 = 16;
         pub const NETWORK_IDLE: u64 = 17;
         pub const DESKTOP_CALLS: u64 = 18;
+        /// In each of [`super::ROUNDS_OF_OBJECTS`] one program crashes.
+        pub const OBJECTS: u64 = 19;
+        pub const USERS: u64 = 20;
     }
 
     /// The keys that `TERMINAL_LINES` needs, in an order that its reads follow.

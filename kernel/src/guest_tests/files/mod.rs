@@ -3,14 +3,15 @@
 
 mod failing_disk;
 
-use super::user::{Resources, run, run_together};
+use super::user::{Resources, ends_with, run, run_together};
 use crate::drivers::block::BlockDevice;
 use crate::drivers::disk::queue::TEST_TIME_LIMIT_MILLISECONDS;
 use crate::drivers::registry::block_devices;
 use crate::fs::path::Path;
-use crate::process::{self, Setup, SpawnError, table::Parent};
+use crate::process::table::{Parent, Relations};
+use crate::process::{self, Setup, SpawnError};
 use crate::{error, fs, info, task};
-use abi::{Error, ExitStatus};
+use abi::{Error, ExitStatus, FIRST_USER, SYSTEM_USER};
 use alloc::sync::Arc;
 use core::sync::atomic::Ordering;
 use core::time::Duration;
@@ -112,6 +113,45 @@ pub fn random_calls() -> bool {
         let Some(before) = Resources::after_peak() else { return false };
         run_together(&[("fuzz", 0x1001, end), ("fuzz", 0x1002, end), ("fuzz", 0x1003, end)])
             && before.come_back("random calls with files")
+    })
+}
+
+/// The same calls by programs of an ordinary user, who owns only the directory for them.
+pub fn random_calls_of_a_user() -> bool {
+    const SEEDS: [u64; 3] = [0x2001, 0x2002, 0x2003];
+    on_root(|| {
+        if let Err(error) = give_directory(b"/fuzz", FIRST_USER) {
+            error!("files: can't make the directory for the user: {error:?}");
+            return false;
+        }
+        let Some(before) = Resources::after_peak() else { return false };
+        let relations = Relations { user: Some(FIRST_USER), ..Relations::child_of(Parent::Kernel) };
+        let children = SEEDS.map(|seed| {
+            process::spawn_embedded(
+                "fuzz",
+                &Setup { relations, ..Setup::simple(Parent::Kernel, seed) },
+            )
+        });
+        let mut all_hold = true;
+        for child in children {
+            all_hold &= match child {
+                Ok(child) => ends_with(child, ExitStatus::Exited(fuzz::EXIT_CODE)),
+                Err(error) => {
+                    error!("files: the program of a user didn't start: {error}");
+                    false
+                }
+            };
+        }
+        all_hold && before.come_back("random calls of a user")
+    })
+}
+
+fn give_directory(path: &[u8], user: u32) -> Result<(), Error> {
+    let path = Path::parse(path)?;
+    fs::with_root(|root| {
+        root.make_directory(SYSTEM_USER, path)?;
+        root.set_access(SYSTEM_USER, path, Some(user), None)?;
+        root.sync()
     })
 }
 

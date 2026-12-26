@@ -12,7 +12,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use abi::{DatagramKind, Error, NetworkMode, RawNetworkConfiguration, SocketAddress};
+use abi::{DatagramKind, Error, NetworkMode, RawNetworkConfiguration, SYSTEM_USER, SocketAddress};
 use netstack::{ConnectionId, LARGEST_FRAME, ListenerId, Stack, Step};
 use random::Random;
 
@@ -273,8 +273,10 @@ impl VirtualHost {
 
     pub fn listen(&self, port: u16) -> Result<ListenerId, String> {
         const BACKLOG: usize = 16;
-        self.with(|state| state.stack.listen(SocketAddress::new([0; 4], port), BACKLOG))
-            .map_err(|error| format!("cannot listen: {error:?}"))
+        self.with(|state| {
+            state.stack.listen(SYSTEM_USER, SocketAddress::new([0; 4], port), BACKLOG)
+        })
+        .map_err(|error| format!("cannot listen: {error:?}"))
     }
 
     pub fn close_listener(&self, listener: ListenerId) {
@@ -293,7 +295,7 @@ impl VirtualHost {
         self.wait("connect", |stack, now| {
             let id = match connection {
                 Some(id) => id,
-                None => *connection.insert(stack.connect(peer, now)?),
+                None => *connection.insert(stack.connect(SYSTEM_USER, peer, now)?),
             };
             match stack.is_open(id) {
                 Ok(is_open) => Ok(is_open.then_some(id)),

@@ -2,7 +2,7 @@
 
 use core::time::Duration;
 
-use abi::{Error, SocketAddress};
+use abi::{Error, SYSTEM_USER, SocketAddress};
 
 use super::Step;
 use super::buffers::{RECEIVE_BYTES, ReceiveBuffer, SendBuffer};
@@ -65,6 +65,8 @@ pub(crate) struct Connection {
     pub peer: SocketAddress,
     /// Whether a program has it.
     pub is_held: bool,
+    /// The user whose limit it counts for, until it is abandoned.
+    pub user: u32,
     /// The listener whose program hasn't accepted it yet.
     pub listener: Option<usize>,
     /// Grows with each connection.
@@ -133,6 +135,7 @@ impl Connection {
             local: SocketAddress::default(),
             peer: SocketAddress::default(),
             is_held: false,
+            user: SYSTEM_USER,
             listener: None,
             order: 0,
             has_changed: false,

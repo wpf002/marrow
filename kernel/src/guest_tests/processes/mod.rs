@@ -230,6 +230,14 @@ pub fn desktop_calls() -> bool {
     with_program(|| play(scenario::DESKTOP_CALLS))
 }
 
+pub fn desktop_leaks() -> bool {
+    with_program(|| play(scenario::OBJECTS))
+}
+
+pub fn permissions() -> bool {
+    with_program(|| play(scenario::USERS))
+}
+
 pub fn network_calls() -> bool {
     with_program(|| play(scenario::NETWORK_CALLS))
 }

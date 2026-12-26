@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use abi::{Error, SocketAddress};
+use abi::{Error, SYSTEM_USER, SocketAddress};
 use netstack::Stack;
 
 use crate::link::{Link, OWN, PEER, milliseconds, seconds};
@@ -41,7 +41,7 @@ fn many_machines_that_do_not_answer_are_asked_for_in_turn() {
     let stack = &mut link.stacks[0];
     let mut now = milliseconds(0);
     for port in [80, 81] {
-        stack.listen(SocketAddress::new([0; 4], port), 16).unwrap();
+        stack.listen(SYSTEM_USER, SocketAddress::new([0; 4], port), 16).unwrap();
     }
     let sockets: Vec<_> = (0..15).map(|_| open(stack, [0; 4], 0)).collect();
     for host in 0..60 {
@@ -122,7 +122,7 @@ fn wait_among(stack: &mut Stack, mut crowd: impl FnMut(&mut Stack, u8, Duration)
         }
         crowd(stack, 2 + (step % 190) as u8, now);
         if now == start {
-            stack.connect(SocketAddress::new(LIVE, 80), now).unwrap();
+            stack.connect(SYSTEM_USER, SocketAddress::new(LIVE, 80), now).unwrap();
         }
     }
     panic!("nothing was sent");
@@ -131,7 +131,7 @@ fn wait_among(stack: &mut Stack, mut crowd: impl FnMut(&mut Stack, u8, Duration)
 #[test]
 fn a_connection_gets_its_turn_among_those_that_strangers_begin() {
     let stack = &mut Link::new(16).stacks[0];
-    stack.listen(SocketAddress::new([0; 4], 80), 16).unwrap();
+    stack.listen(SYSTEM_USER, SocketAddress::new([0; 4], 80), 16).unwrap();
     let wait = wait_among(stack, |stack, host, now| {
         stack.receive_frame(&syn(([10, 0, 0, host], 1000), 80), now);
     });
@@ -188,10 +188,11 @@ fn a_busy_connection_does_not_decide_who_is_looked_for() {
     const STRANGERS: u8 = 4;
     let stack = &mut Link::new(22).stacks[0];
     for port in 80..84 {
-        stack.listen(SocketAddress::new([0; 4], port), 16).unwrap();
+        stack.listen(SYSTEM_USER, SocketAddress::new([0; 4], port), 16).unwrap();
     }
     // The new connection gets the place in the table before that of the busy one.
-    let placeholder = stack.connect(SocketAddress::new([10, 0, 0, 202], 80), Duration::ZERO);
+    let placeholder =
+        stack.connect(SYSTEM_USER, SocketAddress::new([10, 0, 0, 202], 80), Duration::ZERO);
     stack.receive_frame(&syn((BUSY, 1000), 80), Duration::ZERO);
     let mut frame = [0; netstack::LARGEST_FRAME];
     let (mut now, mut host, mut received) = (Duration::ZERO, 0, 0);
@@ -230,7 +231,7 @@ fn a_busy_connection_does_not_decide_who_is_looked_for() {
         }
         if now == seconds(5) {
             stack.close_connection(placeholder.unwrap(), now);
-            stack.connect(SocketAddress::new(LIVE, 80), now).unwrap();
+            stack.connect(SYSTEM_USER, SocketAddress::new(LIVE, 80), now).unwrap();
         }
         for _ in 0..STRANGERS {
             host = (host + 1) % 190;
@@ -246,7 +247,8 @@ fn a_failure_is_heard_before_the_place_goes_to_another_address() {
     let stack = &mut Link::new(18).stacks[0];
     let sockets: Vec<_> = (0..8).map(|_| open(stack, [0; 4], 0)).collect();
     let mut now = Duration::ZERO;
-    let connection = stack.connect(SocketAddress::new([10, 0, 0, 99], 80), now).unwrap();
+    let connection =
+        stack.connect(SYSTEM_USER, SocketAddress::new([10, 0, 0, 99], 80), now).unwrap();
     assert_eq!(count_frames(stack, now), 1);
     // The first of these fill the table, and the last one waits for a place.
     for host in 0..ENTRIES as u8 {

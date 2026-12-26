@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use abi::{DatagramKind, RawNetworkConfiguration, SocketAddress, limits};
+use abi::{DatagramKind, RawNetworkConfiguration, SYSTEM_USER, SocketAddress, limits};
 use netstack::{ConnectionId, DatagramId, ListenerId, QUERIES, QueryId, Stack, Step};
 use random::Random;
 
@@ -48,7 +48,7 @@ impl Victim {
             stack.configure(&configuration, now).unwrap();
         }
         let any = |port| SocketAddress::new([0; 4], port);
-        let listener = stack.listen(any(PORT), 16).unwrap();
+        let listener = stack.listen(SYSTEM_USER, any(PORT), 16).unwrap();
         let datagrams = [(DatagramKind::Udp, UDP_PORT), (DatagramKind::Echo, 9)]
             .map(|(kind, port)| stack.open_datagram(kind, any(port)).unwrap());
         let mut victim = Self {
@@ -149,7 +149,7 @@ impl Victim {
         }
         if self.connections.len() < 40 {
             let target = SocketAddress::new(PEER, 100 + random.below(100) as u16);
-            self.connections.extend(self.stack.connect(target, now).ok());
+            self.connections.extend(self.stack.connect(SYSTEM_USER, target, now).ok());
         }
         for index in (0..self.connections.len()).rev() {
             let id = self.connections[index];
@@ -292,7 +292,7 @@ fn check_that_it_works(mut victim: Victim) {
     let configuration = static_configuration(OWN);
     victim.stack.configure(&configuration, now).unwrap();
     let target = SocketAddress::new([127, 0, 0, 1], PORT);
-    let client = victim.stack.connect(target, now).unwrap();
+    let client = victim.stack.connect(SYSTEM_USER, target, now).unwrap();
     victim.drain();
     assert_eq!(victim.stack.is_open(client), Ok(true));
     let written = victim.stack.write(client, 5, now, |target| {

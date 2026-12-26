@@ -29,8 +29,14 @@ impl ListenerId {
 }
 
 impl Stack {
-    /// Begins to open a connection. [`Self::is_open`] tells how that went.
-    pub fn connect(&mut self, peer: SocketAddress, now: Duration) -> Result<ConnectionId, Error> {
+    /// Begins to open a connection for a user, who has at most [`limits::USER_CONNECTIONS`] unless it
+    /// is the system. [`Self::is_open`] tells how that went.
+    pub fn connect(
+        &mut self,
+        user: u32,
+        peer: SocketAddress,
+        now: Duration,
+    ) -> Result<ConnectionId, Error> {
         if peer.address == UNSPECIFIED || peer.port == 0 {
             return Err(Error::InvalidArgument);
         }
@@ -45,7 +51,7 @@ impl Stack {
             .ok_or(Error::LimitReached)?;
         let local = SocketAddress::new(self.source_for(peer.address), port);
         let (generator, changes) = (&mut self.generator, &mut self.changes);
-        self.tcp.connect((local, peer), now, generator, changes).map(ConnectionId)
+        self.tcp.connect(user, (local, peer), now, generator, changes).map(ConnectionId)
     }
 
     /// Whether the connection has been open. An error if the attempt failed.
@@ -54,9 +60,10 @@ impl Stack {
     }
 
     /// With port 0 the stack chooses one. At least one connection can wait, and at most
-    /// [`limits::BACKLOG`].
+    /// [`limits::BACKLOG`]. What arrives counts for the user.
     pub fn listen(
         &mut self,
+        user: u32,
         mut local: SocketAddress,
         backlog: usize,
     ) -> Result<ListenerId, Error> {
@@ -66,7 +73,7 @@ impl Stack {
                 .choose_port(|stack, port| !stack.tcp.has_port(port))
                 .ok_or(Error::LimitReached)?;
         }
-        self.tcp.listen(local, backlog).map(ListenerId)
+        self.tcp.listen(user, local, backlog).map(ListenerId)
     }
 
     /// The oldest open connection that nobody has accepted, and its peer.
