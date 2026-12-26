@@ -121,9 +121,12 @@ pub struct StartFlags(u32);
 
 impl StartFlags {
     pub const NONE: Self = Self(0);
-    /// The terminal at descriptor 0, 1 or 2 of the child gets the child's group as the one that Ctrl+C
-    /// ends and that can read. It goes back to the group of the caller once no process of the child's
-    /// group runs.
+    /// The terminal gets the child's group as the one that Ctrl+C ends and that can read. It goes
+    /// back to the group of the caller once no process of the child's group runs.
+    ///
+    /// The caller or the child must have the terminal as a descriptor, or this gives
+    /// [`Error::NotTerminal`](crate::Error::NotTerminal). A child without one can still be ended by
+    /// Ctrl+C.
     ///
     /// Only `init`, a process in the terminal's current group, and the one that this group would
     /// go back to can ask for this. Others get [`Error::NotPermitted`](crate::Error::NotPermitted).

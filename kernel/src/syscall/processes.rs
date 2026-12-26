@@ -41,7 +41,12 @@ pub fn start(request: u64) -> CallResult {
     let flags = StartFlags::from_bits(request.flags).ok_or(Error::InvalidArgument)?;
     let descriptors = named_descriptors(request.descriptors)?;
     let takes_foreground = flags.contains(StartFlags::FOREGROUND);
-    if takes_foreground && !descriptors.contains(&Some(Descriptor::Terminal)) {
+    let caller_has_terminal =
+        || process::with_descriptors(|open| open.iter().any(|open| open == Descriptor::Terminal));
+    if takes_foreground
+        && !descriptors.contains(&Some(Descriptor::Terminal))
+        && !caller_has_terminal()
+    {
         return Err(Error::NotTerminal);
     }
     let group = match request.group {

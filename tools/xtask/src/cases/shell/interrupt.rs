@@ -54,7 +54,12 @@ pub fn exercise(guest: &mut Guest) -> Result<(), String> {
     session.send(b"cat\rtyped\r")?;
     session.expect_end(guest, "typed\ntyped\n")?;
     interrupt(guest, &mut session)?;
-    for command in ["echo go; sleep 100", "echo go; sleep 100 | cat", "sh script; echo never"] {
+    for command in [
+        "echo go; sleep 100",
+        "echo go; sleep 100 | cat",
+        "echo go; sleep 100 < script > out 2> errors",
+        "sh script; echo never",
+    ] {
         session.send(format!("{command}\r").as_bytes())?;
         session.expect(guest, &format!("{command}\ngo\n"))?;
         thread::sleep(START_TIME);

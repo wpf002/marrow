@@ -7,7 +7,7 @@ use user::files::File;
 use user::filesystem::open;
 use user::message::describe;
 use user::process::{Command, Group, Pipe};
-use user::streams::{Stream, standard};
+use user::streams::Stream;
 
 use crate::grammar::Operator;
 
@@ -104,16 +104,6 @@ impl Connections {
         self.descriptors[stream as usize] = file.descriptor() as u32;
         self.files.push(file);
     }
-
-    /// Whether the command can read or write at the terminal.
-    fn has_terminal(&self) -> bool {
-        STREAMS.into_iter().any(|stream| {
-            self.descriptors.contains(&(stream as u32))
-                && standard(stream)
-                    .and_then(|stream| stream.status().ok())
-                    .is_some_and(|status| status.kind == FileKind::Terminal)
-        })
-    }
 }
 
 fn target(operator: Operator) -> (Stream, OpenFlags) {
@@ -153,8 +143,7 @@ pub fn start(
         .arguments(arguments)
         .streams(connections.descriptors)
         .group(group)
-        // Without a terminal there is none to have in the foreground.
-        .in_foreground(is_foreground && connections.has_terminal())
+        .in_foreground(is_foreground)
         .start()
         .map_err(|error| match error {
             Error::NotFound if !is_path => unknown,
