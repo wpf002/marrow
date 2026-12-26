@@ -274,6 +274,17 @@ mod tests {
     }
 
     #[test]
+    fn a_line_that_was_begun_is_not_for_another_group() {
+        let mut state = State::new();
+        press_all(&mut state, "for the program");
+        assert_eq!(read(&mut state, PROGRAM, 99), None);
+        press_all(&mut state, "ls\r");
+        assert_eq!(read(&mut state, SHELL, 99), line("ls\n"));
+        press_all(&mut state, "new\r");
+        assert_eq!(read(&mut state, PROGRAM, 99), line("new\n"));
+    }
+
+    #[test]
     fn a_copy_that_fails_keeps_the_line() {
         let mut state = State::new();
         press_all(&mut state, "ab\r");
