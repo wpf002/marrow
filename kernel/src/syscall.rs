@@ -2,6 +2,7 @@
 //! they do.
 
 mod files;
+mod network;
 mod processes;
 
 use crate::log::{self, Level};
@@ -52,6 +53,18 @@ pub fn dispatch(number: u64, arguments: [u64; 6]) -> u64 {
         Some(Call::Pipe) => files::pipe(first),
         Some(Call::ReadLine) => files::read_line(first, second, third),
         Some(Call::NextProcess) => processes::next_process(first, second),
+        Some(Call::Connect) => network::connect(first, second),
+        Some(Call::Listen) => network::listen(first, second),
+        Some(Call::Accept) => network::accept(first, second),
+        Some(Call::OpenDatagram) => network::open_datagram(first, second),
+        Some(Call::SendTo) => network::send_to(first, second, third, fourth),
+        Some(Call::ReceiveFrom) => network::receive_from(first, second, third, fourth),
+        Some(Call::ShutDown) => network::shut_down(first),
+        Some(Call::SetTimeout) => network::set_timeout(first, second),
+        Some(Call::SocketAddresses) => network::socket_addresses(first, second),
+        Some(Call::Resolve) => network::resolve(first, second, third, fourth),
+        Some(Call::NetworkStatus) => network::status(first),
+        Some(Call::ConfigureNetwork) => network::configure(first),
         None => Err(Error::UnknownCall),
     };
     abi::encode_result(result)

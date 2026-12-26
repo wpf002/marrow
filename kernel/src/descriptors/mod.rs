@@ -1,4 +1,4 @@
-//! What the numbers that programs use for files, terminals and pipes stand for.
+//! What the numbers that programs use for files, terminals, pipes and sockets stand for.
 //!
 //! A process has a table of [`Descriptor`]s. Each is a reference to something that several processes
 //! can share, and that goes away with the last reference.
@@ -6,6 +6,8 @@
 pub mod pipe;
 
 use crate::fs::open_files::OpenFileId;
+#[cfg(target_os = "none")]
+use crate::net::sockets::Socket;
 use abi::Error;
 use abi::limits::OPEN_FILES;
 use pipe::PipeId;
@@ -23,6 +25,8 @@ pub enum Descriptor {
     Terminal,
     PipeReader(PipeId),
     PipeWriter(PipeId),
+    #[cfg(target_os = "none")]
+    Socket(Socket),
 }
 
 /// The descriptors of a process, which are indexes.

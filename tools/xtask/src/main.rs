@@ -42,7 +42,9 @@ fn run() -> Result<ExitCode, String> {
         Command::Image { loader, kernel, programs, out } => {
             image::build(&loader, &kernel, &programs, &out)?;
         }
-        Command::Run { image, disk } => run::run_interactive(&image, &disk)?,
+        Command::Run { image, disk, forwards } => {
+            run::run_interactive(&image, &disk, &forwards)?;
+        }
         Command::Test(options) => harness::run_all(cases::all(), &options)?,
         Command::CheckPrograms { released_kernel, guest_test_kernel, programs } => {
             programs::check(&released_kernel, &guest_test_kernel, &programs)?;

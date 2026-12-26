@@ -24,6 +24,8 @@ pub mod mmu;
 #[cfg(target_os = "none")]
 mod pic;
 #[cfg(target_os = "none")]
+mod random;
+#[cfg(target_os = "none")]
 mod tables;
 #[cfg(target_os = "none")]
 mod user_copy;
@@ -36,6 +38,8 @@ pub use cpu::{
 };
 #[cfg(all(target_os = "none", feature = "guest-tests"))]
 pub use cpu::{raise_interrupt, raise_nmi, write_port_u16};
+#[cfg(target_os = "none")]
+pub use random::hardware_random;
 #[cfg(target_os = "none")]
 pub use tables::{EXCEPTION_STACK_SIZE, ExceptionStackTops, set_exception_stacks};
 #[cfg(all(target_os = "none", feature = "guest-tests"))]

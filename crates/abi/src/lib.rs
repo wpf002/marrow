@@ -192,10 +192,53 @@ pub enum Call {
     /// `(process_id, entry)`: writes the [`RawProcessEntry`] of the process with the lowest id above
     /// that one and returns 1, or returns 0 if there is none.
     NextProcess = 28,
+    /// `(peer, nanoseconds)`: opens a TCP connection and returns its descriptor once the peer has
+    /// accepted it. Nothing is left if that fails or takes longer. All calls for the network take a
+    /// socket address by value, as [`SocketAddress::to_bits`] gives it. A time limit of 0 never waits,
+    /// `u64::MAX` is none, and one that passes gives [`Error::TimedOut`].
+    ///
+    /// [`Call::Read`] waits until something has arrived and returns 0 once the peer has ended its
+    /// data. [`Call::Write`] waits for room until everything is queued. An error after a part of that
+    /// makes it return the length of the part.
+    Connect = 29,
+    /// `(local, backlog)`: opens a socket that waits for TCP connections. The address is one of this
+    /// machine, or zeros for all. With port 0 the kernel chooses one, which
+    /// [`Call::SocketAddresses`] tells. Up to `backlog` connections, at most [`limits::BACKLOG`], wait
+    /// for [`Call::Accept`].
+    Listen = 30,
+    /// `(descriptor, peer)`: waits for a connection, returns its descriptor and writes the peer's
+    /// address as [`SocketAddress::to_bytes`] gives it.
+    Accept = 31,
+    /// `(kind, local)`: opens a socket for a [`DatagramKind`]. The address is as for
+    /// [`Call::Listen`].
+    OpenDatagram = 32,
+    /// `(descriptor, buffer, length, peer)`: sends one datagram of at most
+    /// [`limits::DATAGRAM_BYTES`]. Waits only while too many wait to be sent. Returns the length.
+    SendTo = 33,
+    /// `(descriptor, buffer, length, sender)`: waits for a datagram, writes the sender's address as
+    /// [`Call::Accept`] does, and returns the number of bytes copied. The rest of a longer datagram is
+    /// lost.
+    ReceiveFrom = 34,
+    /// `(descriptor)`: tells the peer of a connection that no more data comes. Reading goes on.
+    ShutDown = 35,
+    /// `(descriptor, nanoseconds)`: how long each later call may wait for this socket. It counts for
+    /// all processes that share it. A new socket has no limit.
+    SetTimeout = 36,
+    /// `(descriptor, addresses)`: writes the [`RawSocketAddresses`] of a socket.
+    SocketAddresses = 37,
+    /// `(name, length, addresses, nanoseconds)`: writes up to [`limits::RESOLVED_ADDRESSES`]
+    /// addresses of a machine and returns how many there are. The memory must have room for all.
+    Resolve = 38,
+    /// `(status)`: writes a [`RawNetworkStatus`].
+    NetworkStatus = 39,
+    /// `(configuration)`: replaces the network configuration by a [`RawNetworkConfiguration`].
+    /// Connections and sockets that used an address that goes away fail with
+    /// [`Error::Unreachable`].
+    ConfigureNetwork = 40,
 }
 
 impl Call {
-    pub const ALL: [Self; 29] = [
+    pub const ALL: [Self; 41] = [
         Self::Exit,
         Self::Log,
         Self::Yield,
@@ -225,6 +268,18 @@ impl Call {
         Self::Pipe,
         Self::ReadLine,
         Self::NextProcess,
+        Self::Connect,
+        Self::Listen,
+        Self::Accept,
+        Self::OpenDatagram,
+        Self::SendTo,
+        Self::ReceiveFrom,
+        Self::ShutDown,
+        Self::SetTimeout,
+        Self::SocketAddresses,
+        Self::Resolve,
+        Self::NetworkStatus,
+        Self::ConfigureNetwork,
     ];
 
     pub fn from_number(number: u64) -> Option<Self> {
@@ -393,7 +448,7 @@ mod tests {
         for (number, call) in (0..).zip(Call::ALL) {
             assert_eq!(Call::from_number(number), Some(call));
         }
-        assert_eq!(Call::from_number(29), None);
+        assert_eq!(Call::from_number(41), None);
         assert_eq!(Call::from_number(1 << 32), None);
         assert_eq!(Call::from_number(u64::MAX), None);
     }

@@ -35,6 +35,34 @@ const fn flag(letter: char, help: &'static str) -> CommandOption {
     CommandOption { letter, value: None, help }
 }
 
+const CONNECT: &[CommandOption] = &[
+    flag('r', "send nothing"),
+    CommandOption {
+        letter: 'w',
+        value: Some("SECONDS"),
+        help: "how long opening may take, 30 without it",
+    },
+];
+
+const PING: &[CommandOption] = &[
+    CommandOption { letter: 'c', value: Some("COUNT"), help: "how many requests, 4 without it" },
+    CommandOption {
+        letter: 'i',
+        value: Some("SECONDS"),
+        help: "from one request to the next, 1 without it",
+    },
+    CommandOption {
+        letter: 'w',
+        value: Some("SECONDS"),
+        help: "how long to wait for each answer, 1 without it",
+    },
+];
+
+const SERVE: &[CommandOption] = &[
+    CommandOption { letter: 'a', value: Some("ADDRESS"), help: "accept only at this address" },
+    CommandOption { letter: 'n', value: Some("COUNT"), help: "end after so many connections" },
+];
+
 const LINE_COUNT: CommandOption =
     CommandOption { letter: 'n', value: Some("COUNT"), help: "how many lines, 10 without it" };
 
@@ -64,6 +92,7 @@ const WC: &[CommandOption] =
 pub const ALL: &[Command] = &[
     command("cat", "[FILE...]", (0, ANY_NUMBER), "Copy files to the output", &[]),
     command("cd", "[DIRECTORY]", (0, 1), "Change the current directory of the shell", &[]),
+    command("connect", "HOST PORT", (2, 2), "Open a TCP connection", CONNECT),
     command("cp", "SOURCE... TARGET", (2, ANY_NUMBER), "Copy files", CP),
     command("echo", "[WORD...]", (0, ANY_NUMBER), "Print words", ECHO),
     command("exit", "[STATUS]", (0, 1), "End the shell", &[]),
@@ -73,12 +102,28 @@ pub const ALL: &[Command] = &[
     command("help", "[NAME]", (0, 1), "List the commands, or show one", &[]),
     command("hexdump", "[FILE...]", (0, ANY_NUMBER), "Print bytes as numbers and text", &[]),
     command("kill", "ID...", (1, ANY_NUMBER), "End processes", &[]),
+    command("lookup", "NAME...", (1, ANY_NUMBER), "Print the addresses of names", &[]),
     command("ls", "[PATH...]", (0, ANY_NUMBER), "List directories", LS),
     command("mkdir", "PATH...", (1, ANY_NUMBER), "Make directories", MKDIR),
     command("mv", "SOURCE... TARGET", (2, ANY_NUMBER), "Move or rename", &[]),
+    command(
+        "network",
+        "[off | dhcp | static ADDRESS/LENGTH [GATEWAY [SERVER...]]]",
+        (0, 6),
+        "Show or set the network",
+        &[],
+    ),
+    command("ping", "HOST", (1, 1), "Ask a machine for answers", PING),
     command("ps", "", (0, 0), "List the processes", &[]),
     command("pwd", "", (0, 0), "Print the current directory", &[]),
     command("rm", "PATH...", (1, ANY_NUMBER), "Remove files", RM),
+    command(
+        "serve",
+        "PORT [COMMAND [ARGUMENT...]]",
+        (1, ANY_NUMBER),
+        "Accept TCP connections",
+        SERVE,
+    ),
     command("sh", "[FILE [ARGUMENT...]]", (0, ANY_NUMBER), "Run commands", SH),
     command("sleep", "SECONDS", (1, 1), "Wait", &[]),
     command("sort", "[FILE...]", (0, ANY_NUMBER), "Sort lines", SORT),
@@ -146,7 +191,7 @@ mod tests {
     #[test]
     fn exactly_the_programs_and_what_the_shell_does_are_listed() {
         let mut expected = programs();
-        assert_eq!(expected.len(), 20);
+        assert_eq!(expected.len(), 25);
         expected.extend(["cd", "exit", "false", "sh", "true"]);
         let listed: Vec<&str> = ALL.iter().map(|command| command.name).collect();
         assert_eq!(listed, expected.into_iter().collect::<Vec<_>>());

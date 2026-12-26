@@ -11,6 +11,9 @@ pub struct SocketAddress {
 }
 
 impl SocketAddress {
+    /// How many bytes the calls write to memory for one.
+    pub const BYTES: usize = size_of::<u64>();
+
     pub const fn new(address: Address, port: u16) -> Self {
         Self { address, port }
     }
@@ -29,11 +32,11 @@ impl SocketAddress {
     }
 
     /// As the calls write it to memory.
-    pub const fn to_bytes(self) -> [u8; 8] {
+    pub const fn to_bytes(self) -> [u8; Self::BYTES] {
         self.to_bits().to_le_bytes()
     }
 
-    pub const fn from_bytes(bytes: [u8; 8]) -> Option<Self> {
+    pub const fn from_bytes(bytes: [u8; Self::BYTES]) -> Option<Self> {
         Self::from_bits(u64::from_le_bytes(bytes))
     }
 }

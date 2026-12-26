@@ -30,6 +30,8 @@ pub mod interrupts;
 #[cfg(target_os = "none")]
 pub mod log;
 #[cfg(target_os = "none")]
+pub mod net;
+#[cfg(target_os = "none")]
 pub mod programs;
 #[cfg(target_os = "none")]
 pub mod syscall;

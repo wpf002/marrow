@@ -17,6 +17,7 @@ pub enum Group {
 }
 
 /// A program that can be started.
+#[derive(Clone, Copy)]
 pub struct Command<'a> {
     path: &'a str,
     name: &'a str,

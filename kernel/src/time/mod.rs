@@ -23,7 +23,6 @@ mod kernel_time {
     use crate::arch::apic::{self, ApicError, LocalApic, MappedRegisters};
     use crate::interrupts::{SPURIOUS_VECTOR, TIMER_VECTOR};
     use crate::memory::{self, MemoryError};
-    #[cfg(feature = "guest-tests")]
     use crate::sync::SpinLock;
     use crate::{arch, info};
     use bootinfo::MemoryRegion;
@@ -33,7 +32,6 @@ mod kernel_time {
 
     static CLOCK: Clock = Clock::new();
     static TICKS: AtomicU64 = AtomicU64::new(0);
-    #[cfg(feature = "guest-tests")]
     static REFERENCE: SpinLock<Option<PmTimerLocation>> = SpinLock::new(None);
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,10 +99,7 @@ mod kernel_time {
         local_apic.enable(SPURIOUS_VECTOR);
 
         let reference = pm_timer(hardware.pm_timer);
-        #[cfg(feature = "guest-tests")]
-        {
-            *REFERENCE.lock() = Some(hardware.pm_timer);
-        }
+        *REFERENCE.lock() = Some(hardware.pm_timer);
         let frequencies = calibrate(&CpuCounters { local_apic: &local_apic }, &reference)?;
         CLOCK.start(arch::read_time_stamp_counter(), frequencies.time_stamp);
         local_apic.start_periodic_timer(TIMER_VECTOR, frequencies.apic_counts_per_tick());
@@ -171,7 +166,6 @@ mod kernel_time {
     }
 
     /// `None` until [`init`] has found it.
-    #[cfg(feature = "guest-tests")]
     pub fn reference_clock() -> Option<PmTimer<PmTimerPort>> {
         REFERENCE.lock().map(pm_timer)
     }

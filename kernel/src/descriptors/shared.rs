@@ -5,6 +5,7 @@ use super::pipe::{self, End, PipeId, PipeTable, Step};
 use crate::fs::open_files::{OpenFile, OpenFileId, OpenFileTable};
 use crate::memory;
 use crate::memory::user_buffer::UserBuffer;
+use crate::net::sockets;
 use crate::sync::SpinLock;
 use crate::task::{Interrupted, WaitQueue};
 use abi::Error;
@@ -23,6 +24,7 @@ pub fn retain(descriptor: Descriptor) {
         Descriptor::Terminal => {}
         Descriptor::PipeReader(id) => PIPES.lock().retain(id, End::Reader),
         Descriptor::PipeWriter(id) => PIPES.lock().retain(id, End::Writer),
+        Descriptor::Socket(socket) => sockets::retain(socket),
     }
 }
 
@@ -33,6 +35,7 @@ pub fn release(descriptor: Descriptor) {
         Descriptor::Terminal => {}
         Descriptor::PipeReader(id) => release_pipe(id, End::Reader),
         Descriptor::PipeWriter(id) => release_pipe(id, End::Writer),
+        Descriptor::Socket(socket) => sockets::release(socket),
     }
 }
 

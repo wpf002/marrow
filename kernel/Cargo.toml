@@ -16,6 +16,7 @@ elf = { path = "../crates/elf" }
 font = { path = "../crates/font" }
 heap = { path = "../crates/heap" }
 marrowfs = { path = "../crates/marrowfs" }
+netstack = { path = "../crates/netstack" }
 paging = { path = "../crates/paging" }
 random = { path = "../crates/random", optional = true }
 terminal = { path = "../crates/terminal" }

@@ -5,6 +5,7 @@
 extern crate alloc;
 
 pub mod commands;
+pub mod network;
 pub mod numbers;
 pub mod options;
 pub mod text;

@@ -4,8 +4,9 @@ use super::{
     checks, drivers, faults, files, fw_cfg, input, interrupts, network, process, processes,
     storage, threads, threads_load, threads_waiting, time, user, user_access, user_images,
 };
+use crate::drivers::registry::network_devices;
 use crate::log::{self, Level};
-use crate::{arch, error, info};
+use crate::{arch, error, info, net};
 
 /// The name is mirrored in `tools/xtask/src/qemu.rs`.
 const TEST_NAME_ITEM: &str = "opt/org.marrowos/test";
@@ -126,6 +127,10 @@ pub fn prepare_memory() {
 
 /// Runs the test named by the host and stops the CPU.
 pub fn run() -> ! {
+    // The tests of the drivers take the frames of the cards themselves.
+    if network_devices().is_empty() {
+        net::start();
+    }
     let mut buffer = [0; LONGEST_TEST_NAME];
     match fw_cfg::read_text(&FwCfgPorts, TEST_NAME_ITEM, &mut buffer) {
         Ok(name) => match TESTS.iter().find(|test| test.name == name) {

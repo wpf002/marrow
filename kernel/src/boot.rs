@@ -12,6 +12,7 @@ use crate::{
     descriptors::Descriptor,
     drivers::registry::block_devices,
     fs::{self, path::Path},
+    net,
     process::log_lines::Ended,
     process::table::{Parent, Relations},
     process::{self, Argument, ProcessId, Setup, SpawnError},
@@ -136,6 +137,7 @@ fn finish() -> ! {
     log::write_to_screen(format_args!("Boot Complete"));
     log::write_to_serial(Level::Info, format_args!("boot complete"));
     log::finish_boot();
+    net::start();
     match start_init() {
         Ok(id) => {
             info!("process {id} runs {INIT_FILE} from the root filesystem");

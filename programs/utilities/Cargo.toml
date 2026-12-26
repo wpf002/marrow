@@ -22,6 +22,10 @@ name = "cat"
 path = "src/bin/files/cat.rs"
 
 [[bin]]
+name = "connect"
+path = "src/bin/network/connect.rs"
+
+[[bin]]
 name = "cp"
 path = "src/bin/files/cp.rs"
 
@@ -50,6 +54,10 @@ name = "kill"
 path = "src/bin/system/kill.rs"
 
 [[bin]]
+name = "lookup"
+path = "src/bin/network/lookup.rs"
+
+[[bin]]
 name = "ls"
 path = "src/bin/files/ls.rs"
 
@@ -62,6 +70,14 @@ name = "mv"
 path = "src/bin/files/mv.rs"
 
 [[bin]]
+name = "network"
+path = "src/bin/network/network.rs"
+
+[[bin]]
+name = "ping"
+path = "src/bin/network/ping.rs"
+
+[[bin]]
 name = "ps"
 path = "src/bin/system/ps.rs"
 
@@ -72,6 +88,10 @@ path = "src/bin/files/pwd.rs"
 [[bin]]
 name = "rm"
 path = "src/bin/files/rm.rs"
+
+[[bin]]
+name = "serve"
+path = "src/bin/network/serve.rs"
 
 [[bin]]
 name = "sleep"

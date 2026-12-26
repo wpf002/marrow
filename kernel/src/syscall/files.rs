@@ -1,10 +1,11 @@
-//! The calls for files, terminals and pipes. What a program gave is checked completely before anything has an effect.
+//! The calls for files, terminals, pipes and what works alike on connections. What a program gave is checked completely before anything has an effect.
 
 use super::{CallResult, read_bytes};
 use crate::descriptors::{self, Descriptor};
 use crate::fs::open_files::OpenFileId;
 use crate::fs::path::Path;
 use crate::memory::user_buffer::UserBuffer;
+use crate::net::sockets::{self, Socket};
 use crate::{fs, process, terminal};
 use abi::limits::{PATH_BYTES, TRANSFER_BYTES};
 use abi::{Error, FileKind, OpenFlags, Origin, RawDirectoryEntry, RawFileStatus, RawPipe};
@@ -14,7 +15,7 @@ pub fn read_path(address: u64, byte_length: u64, storage: &mut [u8]) -> Result<P
     Path::parse(read_bytes(address, byte_length, storage)?)
 }
 
-fn descriptor(number: u64) -> Result<Descriptor, Error> {
+pub fn descriptor(number: u64) -> Result<Descriptor, Error> {
     process::with_descriptors(|descriptors| descriptors.get(number))
 }
 
@@ -66,7 +67,10 @@ pub fn read(number: u64, address: u64, byte_length: u64) -> CallResult {
         Descriptor::PipeReader(id) => {
             descriptors::read_pipe(id, &buffer()?).map(|count| count as u64)
         }
-        Descriptor::PipeWriter(_) => Err(Error::BadDescriptor),
+        Descriptor::Socket(Socket::Connection(id)) => {
+            sockets::read(id, &buffer()?).map(|count| count as u64)
+        }
+        Descriptor::PipeWriter(_) | Descriptor::Socket(_) => Err(Error::BadDescriptor),
     }
 }
 
@@ -103,7 +107,10 @@ pub fn write(number: u64, address: u64, byte_length: u64) -> CallResult {
         Descriptor::PipeWriter(id) => {
             descriptors::write_pipe(id, &buffer()?).map(|count| count as u64)
         }
-        Descriptor::PipeReader(_) => Err(Error::BadDescriptor),
+        Descriptor::Socket(Socket::Connection(id)) => {
+            sockets::write(id, &buffer()?).map(|count| count as u64)
+        }
+        Descriptor::PipeReader(_) | Descriptor::Socket(_) => Err(Error::BadDescriptor),
     }
 }
 
@@ -154,6 +161,7 @@ pub fn status_of_open(number: u64, address: u64) -> CallResult {
         }
         Descriptor::Terminal => FileKind::Terminal,
         Descriptor::PipeReader(_) | Descriptor::PipeWriter(_) => FileKind::Pipe,
+        Descriptor::Socket(_) => FileKind::Socket,
     };
     buffer.write(&RawFileStatus { kind: kind as u64, size: 0, node: 0 }.to_bytes())?;
     Ok(0)

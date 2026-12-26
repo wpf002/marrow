@@ -7,6 +7,7 @@ extern crate alloc;
 
 pub mod arguments;
 pub mod message;
+pub mod network;
 pub mod path;
 #[cfg(feature = "test-programs")]
 pub mod random;

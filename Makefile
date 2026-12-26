@@ -13,6 +13,8 @@ BIN_PROGRAMS := init $(shell sed -n '/^\[\[bin\]\]/{n;s/^name = "\(.*\)"/\1/p;}'
 BIN_ARGUMENTS := $(foreach program,$(BIN_PROGRAMS),--program "$(PROGRAMS)/$(program)")
 # What `make run` boots. It keeps what the system writes.
 RUN_DISK := build/run.img
+# TCP ports of the host that lead to the system in `make run`, such as FORWARD="8080:80".
+FORWARD ?=
 
 # The kernel with the guest tests has its own target directory, so neither build replaces the other.
 GUEST_TEST_TARGET := target/guest-tests
@@ -57,7 +59,7 @@ check-released-kernel: iso guest-test-iso
 		--guest-test-kernel "$(GUEST_TEST_KERNEL)" --programs "$(GUEST_TEST_PROGRAMS)"
 
 run: iso ## Boot the system in a QEMU window with serial on stdio, with a disk that keeps its files outside /bin
-	cargo xtask run --image "$(IMAGE)" --disk "$(RUN_DISK)"
+	cargo xtask run --image "$(IMAGE)" --disk "$(RUN_DISK)" $(foreach ports,$(FORWARD),--forward $(ports))
 
 reset-disk: ## Delete the disk of `make run`, so the next one starts afresh
 	rm -f "$(RUN_DISK)"

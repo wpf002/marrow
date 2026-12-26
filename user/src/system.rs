@@ -133,7 +133,7 @@ pub unsafe fn start(request: &RawStartRequest) -> Result<u64, Error> {
     unsafe { call(Call::Start, [&raw const *request as u64]) }
 }
 
-/// How long a wait for any child can take.
+/// How long a wait can take.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WaitLimit {
     Forever,
@@ -141,18 +141,24 @@ pub enum WaitLimit {
     AtMost(Duration),
 }
 
+impl WaitLimit {
+    /// As the calls take it.
+    pub fn nanoseconds(self) -> u64 {
+        match self {
+            Self::Forever => u64::MAX,
+            // `u64::MAX` would mean no limit.
+            Self::AtMost(limit) => u64::try_from(limit.as_nanos())
+                .map_or(u64::MAX - 1, |nanoseconds| nanoseconds.min(u64::MAX - 1)),
+        }
+    }
+}
+
 /// Waits until any child has ended, and returns its process id and how it ended. `None` if none did
 /// in that time.
 pub fn wait_any(limit: WaitLimit) -> Result<Option<(u64, ExitStatus)>, Error> {
-    let nanoseconds = match limit {
-        WaitLimit::Forever => u64::MAX,
-        // `u64::MAX` would mean no limit.
-        WaitLimit::AtMost(limit) => u64::try_from(limit.as_nanos())
-            .map_or(u64::MAX - 1, |nanoseconds| nanoseconds.min(u64::MAX - 1)),
-    };
     let mut raw = RawExitStatus::default();
     // SAFETY: the kernel writes only to `raw`, which is borrowed for this alone.
-    let child = unsafe { call(Call::WaitAny, [&raw mut raw as u64, nanoseconds]) }?;
+    let child = unsafe { call(Call::WaitAny, [&raw mut raw as u64, limit.nanoseconds()]) }?;
     if child == 0 {
         return Ok(None);
     }

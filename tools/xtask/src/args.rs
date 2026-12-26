@@ -10,9 +10,10 @@ Usage: cargo xtask <command>
 
   image --loader <path> --kernel <path> --program <path>... --out <path>
       Write a bootable raw GPT disk image. Each --program becomes a file in /bin
-  run --image <path> --disk <path>
+  run --image <path> --disk <path> [--forward <host port>:<guest port>]...
       Boot the disk in QEMU with serial on stdio, where keys like Ctrl+C go to the guest. Close the
-      window to stop it. The disk is made from the image if it is missing.
+      window to stop it. The disk is made from the image if it is missing. Each --forward leads a
+      TCP port of 127.0.0.1 to the guest.
       Otherwise it gets the loader, the kernel and the programs of the image, and keeps the rest
   test --image <path> --guest-test-image <path> [--artifacts <directory>] [--time-limit <seconds>]
        [--only <case>]
@@ -37,6 +38,7 @@ pub enum Command {
     Run {
         image: PathBuf,
         disk: PathBuf,
+        forwards: Vec<Forward>,
     },
     Test(TestOptions),
     CheckPrograms {
@@ -71,10 +73,12 @@ pub fn parse(mut arguments: impl Iterator<Item = OsString>) -> Result<Command, S
             })
         }
         Some("run") => {
-            let mut options = Options::parse(arguments, &["--image", "--disk"])?;
+            let mut options =
+                Options::parse_with_repeated(arguments, &["--image", "--disk"], &["--forward"])?;
             Ok(Command::Run {
                 image: options.required("--image")?.into(),
                 disk: options.required("--disk")?.into(),
+                forwards: options.all("--forward").map(parse_forward).collect::<Result<_, _>>()?,
             })
         }
         Some("test") => {
@@ -124,8 +128,24 @@ fn parse_seconds(value: &OsStr) -> Result<Duration, String> {
         .ok_or_else(|| format!("--time-limit needs a whole number of seconds, got {value:?}"))
 }
 
+fn parse_forward(value: OsString) -> Result<Forward, String> {
+    let port = |text: &str| text.parse::<u16>().ok().filter(|&port| port != 0);
+    value
+        .to_str()
+        .and_then(|text| text.split_once(':'))
+        .and_then(|(host, guest)| Some(Forward { host: port(host)?, guest: port(guest)? }))
+        .ok_or_else(|| format!("--forward needs two ports like 8080:80, got {value:?}"))
+}
+
 fn parse_case_name(value: OsString) -> Result<String, String> {
     value.into_string().map_err(|value| format!("--only needs the name of a case, got {value:?}"))
+}
+
+/// A TCP port of the host that leads to one of the guest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Forward {
+    pub host: u16,
+    pub guest: u16,
 }
 
 struct Options(Vec<(&'static str, OsString)>);
@@ -167,10 +187,13 @@ impl Options {
     }
 
     /// Returns all values of a repeated option in the order in which they were given.
+    fn all(&mut self, name: &str) -> impl Iterator<Item = OsString> {
+        self.0.extract_if(.., move |option| option.0 == name).map(|(_, value)| value)
+    }
+
+    /// As [`Self::all`].
     fn at_least_one(&mut self, name: &str) -> Result<Vec<PathBuf>, String> {
-        let is_wanted = |option: &mut (&str, OsString)| option.0 == name;
-        let values: Vec<PathBuf> =
-            self.0.extract_if(.., is_wanted).map(|(_, value)| value.into()).collect();
+        let values: Vec<PathBuf> = self.all(name).map(PathBuf::from).collect();
         if values.is_empty() { Err(format!("{name} is required")) } else { Ok(values) }
     }
 
@@ -264,6 +287,15 @@ mod tests {
         let error = |words: &[&str]| parse_words(words).unwrap_err();
         assert!(error(&[]).starts_with("no command given"));
         assert!(error(&["boot"]).starts_with("unknown command \"boot\""));
+        let run = ["run", "--image", "i", "--disk", "d", "--forward", "8080:80", "--forward"];
+        let forwards = vec![Forward { host: 8080, guest: 80 }, Forward { host: 1, guest: 2 }];
+        assert_eq!(
+            parse_words(&[&run[..], &["1:2"]].concat()),
+            Ok(Command::Run { image: "i".into(), disk: "d".into(), forwards })
+        );
+        for wrong in ["80", "0:80", "1:65536", "a:1"] {
+            assert!(error(&[&run[..], &[wrong]].concat()).starts_with("--forward needs"));
+        }
         assert_eq!(error(&["run"]), "--image is required");
         assert_eq!(error(&["run", "--image", "i"]), "--disk is required");
         let image = ["image", "--loader", "l", "--kernel", "k", "--out", "o"];
