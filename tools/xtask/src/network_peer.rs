@@ -62,6 +62,17 @@ impl NetworkPeer {
         }
     }
 
+    /// The cable itself, once QEMU has connected, for a thread that reads while another one sends.
+    /// Reading from it waits without a limit.
+    pub fn stream(&mut self) -> Result<TcpStream, String> {
+        self.connection()
+            .and_then(|connection| {
+                connection.set_read_timeout(None)?;
+                connection.try_clone()
+            })
+            .map_err(|error| format!("QEMU doesn't connect: {error}"))
+    }
+
     /// Sends the frames in one piece, so that they reach the guest without a pause.
     pub fn send(&mut self, frames: &[Vec<u8>]) -> Result<(), String> {
         let mut bytes = Vec::new();
@@ -81,7 +92,7 @@ impl NetworkPeer {
     }
 }
 
-fn read_frame(connection: &mut impl Read) -> io::Result<Vec<u8>> {
+pub fn read_frame(connection: &mut impl Read) -> io::Result<Vec<u8>> {
     let mut length = [0; 4];
     connection.read_exact(&mut length)?;
     let length = u32::from_be_bytes(length);

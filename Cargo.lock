@@ -287,5 +287,7 @@ dependencies = [
  "elf",
  "font",
  "marrowfs",
+ "netstack",
+ "random",
  "usertests",
 ]

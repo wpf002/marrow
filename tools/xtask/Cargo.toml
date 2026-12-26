@@ -15,4 +15,6 @@ diskimage = { path = "../../crates/diskimage" }
 elf = { path = "../../crates/elf" }
 font = { path = "../../crates/font" }
 marrowfs = { path = "../../crates/marrowfs" }
+netstack = { path = "../../crates/netstack" }
+random = { path = "../../crates/random" }
 usertests = { path = "../../crates/usertests" }

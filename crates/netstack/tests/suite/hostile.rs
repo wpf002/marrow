@@ -201,7 +201,7 @@ impl Victim {
         self.good.drain(..recent);
         let status = self.stack.status(self.now);
         assert!(status.connections as usize <= limits::CONNECTIONS);
-        assert!(status.half_open as usize <= limits::BACKLOG + self.connections.len());
+        assert!(status.half_open as usize <= limits::HALF_OPEN + self.connections.len());
         assert_eq!((status.listeners, status.datagram_sockets), (1, 2));
     }
 

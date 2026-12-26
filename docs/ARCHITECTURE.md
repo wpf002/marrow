@@ -307,7 +307,7 @@ All states of RFC 9293. A connection has 16 KiB for sending and 32 KiB for recei
 | Options | The largest segment size. Others are skipped. Without one it is 536 |
 | Spoofed segments | RFC 5961: a reset counts only with exactly the next sequence number. One elsewhere in the window, and a `SYN` in an open connection, are answered with an acknowledgement, at most 10 a second for each connection. An acknowledgement of something never sent changes nothing |
 | `TIME-WAIT` | 60 s. A reset doesn't end it. A new `SYN` with a higher sequence number does |
-| Half-open connections | They count towards the listener's backlog of at most 16. If it is full, the oldest half-open one is dropped for a new one. If only complete ones fill it, the new one is ignored |
+| Half-open connections | Up to 32 for each listener, besides its backlog of at most 16 open ones. For one more, the oldest half-open one is dropped, and its peer gets a reset if it answers after that. While the backlog is full, new ones are ignored, and those that are half open can still complete |
 | Full table | The oldest connection in `TIME-WAIT` makes room for a new one that a program opens or a peer begins, then the oldest one that no program has any more |
 
 When the last descriptor of a connection is closed, what was written is still sent, followed by `FIN`. If bytes were there that nobody has read, or if more arrive, the peer gets a reset. The remains of such a connection go away after 60 s without progress. Urgent data is treated as ordinary data. Window scaling, timestamps, selective acknowledgements, keep-alive and `SYN` cookies are left out.

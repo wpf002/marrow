@@ -8,11 +8,14 @@ mod seed;
 pub mod sockets;
 mod threads;
 
+use crate::drivers::network::NetworkDevice;
 use crate::drivers::registry::network_devices;
 use crate::sync::SpinLock;
 use crate::time::{self, Instant};
 use crate::{error, info};
 use abi::{Error, RawNetworkConfiguration, RawNetworkStatus};
+use alloc::sync::Arc;
+use alloc::vec::Vec;
 use core::time::Duration;
 use netstack::Stack;
 
@@ -20,8 +23,10 @@ use netstack::Stack;
 static STACK: SpinLock<Option<Stack>> = SpinLock::new(None);
 
 /// Must be called once, after the drivers have started and before the first program does.
-pub fn start() {
-    let mut cards = network_devices().into_iter();
+///
+/// Uses the first of the cards.
+pub fn start(cards: Vec<Arc<dyn NetworkDevice>>) {
+    let mut cards = cards.into_iter();
     let card = cards.next();
     let mut stack = Stack::new(seed::hardware_seed());
     seed::stir_time_stamps(&mut stack);

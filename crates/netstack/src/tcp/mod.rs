@@ -249,16 +249,22 @@ impl Table {
         })
     }
 
+    /// Whether the listener takes one more. A half-open connection may go for it, but its peer can
+    /// believe that it is open, so many of them have to be there first.
     fn make_room_in_backlog(&mut self, listener: usize, changes: &mut Changes) -> bool {
         let Some(Some(Listener { backlog, .. })) = self.listeners.get(listener) else {
             return false;
         };
         let waiting = self.connections.iter().enumerate();
         let waiting = waiting.filter(|(_, connection)| connection.listener == Some(listener));
-        if waiting.clone().count() < *backlog {
+        let half_open = waiting.clone().filter(|(_, connection)| connection.is_opening());
+        let half_open_count = half_open.clone().count();
+        if waiting.count() - half_open_count >= *backlog {
+            return false;
+        }
+        if half_open_count < limits::HALF_OPEN {
             return true;
         }
-        let half_open = waiting.filter(|(_, connection)| connection.is_opening());
         let Some((oldest, _)) = half_open.min_by_key(|(_, connection)| connection.order) else {
             return false;
         };

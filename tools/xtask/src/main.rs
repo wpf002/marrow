@@ -19,6 +19,7 @@ mod run;
 mod screen;
 mod serial;
 mod supervisor;
+mod virtual_host;
 
 use std::process::ExitCode;
 

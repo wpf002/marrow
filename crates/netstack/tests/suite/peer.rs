@@ -505,34 +505,50 @@ fn closing_resets_if_bytes_were_or_are_lost() {
     }
 }
 
+/// Asks for a connection from a port. Returns the number that confirms it.
+fn begin(peer: &mut Peer, port: u16) -> Option<u32> {
+    peer.peer_port = port;
+    peer.exchange(SYN, 10, 0, &[]).first().map(|answer| answer.sequence.wrapping_add(1))
+}
+
+/// Data can come with the acknowledgement that opens the connection.
+fn confirm(peer: &mut Peer, port: u16, number: u32) -> Option<u8> {
+    peer.peer_port = port;
+    peer.exchange(ACK, 11, number, b"hello").first().map(|answer| answer.flags)
+}
+
+#[test]
+fn a_burst_that_is_larger_than_the_backlog_loses_no_connection() {
+    let mut peer = Peer::new();
+    let listener = peer.listen(16);
+    let numbers: Vec<_> = (1..=24).map(|port| begin(&mut peer, port).unwrap()).collect();
+    for (port, number) in (1..).zip(numbers) {
+        assert_ne!(confirm(&mut peer, port, number), Some(RST), "port {port}");
+    }
+    for port in 1..=24 {
+        assert_eq!(peer.stack.accept(listener).unwrap().1, SocketAddress::new(PEER, port));
+    }
+}
+
 #[test]
 fn a_backlog_keeps_open_connections_and_drops_the_oldest_half_open_one() {
     let mut peer = Peer::new();
     let listener = peer.listen(2);
-    let begin = |peer: &mut Peer, port: u16| {
-        peer.peer_port = port;
-        peer.exchange(SYN, 10, 0, &[]).first().map(|answer| answer.sequence.wrapping_add(1))
-    };
-    let first = begin(&mut peer, 1).unwrap();
-    let second = begin(&mut peer, 2).unwrap();
-    let third = begin(&mut peer, 3).unwrap();
-    assert_eq!(peer.stack.status(peer.now).half_open, 2);
-    let confirm = |peer: &mut Peer, port: u16, number: u32| {
-        peer.peer_port = port;
-        // Data can come with the acknowledgement that opens the connection.
-        peer.exchange(ACK, 11, number, b"hello").first().map(|answer| answer.flags)
-    };
-    assert_eq!(confirm(&mut peer, 1, first), Some(RST));
-    assert_ne!(confirm(&mut peer, 3, third), Some(RST));
-    assert_ne!(confirm(&mut peer, 2, second), Some(RST));
-    assert_eq!(begin(&mut peer, 4), None);
+    let count = limits::HALF_OPEN as u16;
+    let numbers: Vec<_> = (1..=count + 1).map(|port| begin(&mut peer, port).unwrap()).collect();
+    assert_eq!(peer.stack.status(peer.now).half_open, u32::from(count));
+    assert_eq!(confirm(&mut peer, 1, numbers[0]), Some(RST));
+    assert_ne!(confirm(&mut peer, 3, numbers[2]), Some(RST));
+    assert_ne!(confirm(&mut peer, 2, numbers[1]), Some(RST));
+    assert_eq!(begin(&mut peer, 100), None);
+    assert_eq!(peer.stack.status(peer.now).half_open, u32::from(count) - 2);
     peer.peer_port = 2;
     peer.exchange(RST, 16, 0, &[]);
     let (id, address) = peer.stack.accept(listener).unwrap();
     assert_eq!(address, SocketAddress::new(PEER, 3));
     assert_eq!(peer.read(id), Ok(Some(b"hello".to_vec())));
     assert!(peer.stack.accept(listener).is_none());
-    begin(&mut peer, 5).unwrap();
+    begin(&mut peer, 101).unwrap();
     peer.stack.close_listener(listener, peer.now);
     assert_eq!(peer.take()[0].flags & RST, RST);
     assert_eq!(peer.connections(), 1);

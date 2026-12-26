@@ -10,7 +10,7 @@ use crate::{arch, drivers, error, info, memory_summary, task, time};
 #[cfg(not(feature = "guest-tests"))]
 use crate::{
     descriptors::Descriptor,
-    drivers::registry::block_devices,
+    drivers::registry::{block_devices, network_devices},
     fs::{self, path::Path},
     net,
     process::log_lines::Ended,
@@ -137,7 +137,7 @@ fn finish() -> ! {
     log::write_to_screen(format_args!("Boot Complete"));
     log::write_to_serial(Level::Info, format_args!("boot complete"));
     log::finish_boot();
-    net::start();
+    net::start(network_devices());
     match start_init() {
         Ok(id) => {
             info!("process {id} runs {INIT_FILE} from the root filesystem");

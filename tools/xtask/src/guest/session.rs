@@ -89,13 +89,44 @@ impl Session {
         line: &str,
         parts: &[&str],
     ) -> Result<String, String> {
-        self.send(format!("{line}\r").as_bytes())?;
-        let output = self
-            .expect_end(guest, &format!("\n{FIRST_PROMPT}"))
-            .map_err(|error| format!("after {line:?}: {error}"))?;
-        match parts.iter().find(|part| !output.contains(**part)) {
-            None => Ok(output),
-            Some(part) => Err(format!("after {line:?}: no {part:?} in\n{}", quote(&output))),
+        self.type_line(line)?;
+        self.finish_command(guest, line, parts)
+    }
+
+    /// Types a line without waiting for anything.
+    pub fn type_line(&mut self, line: &str) -> Result<(), String> {
+        self.send(format!("{line}\r").as_bytes())
+    }
+
+    /// The second half of [`Self::command`], for a line that has been typed.
+    pub fn finish_command(
+        &mut self,
+        guest: &mut Guest,
+        line: &str,
+        parts: &[&str],
+    ) -> Result<String, String> {
+        let start = self.position;
+        let end = format!("\n{FIRST_PROMPT}");
+        let mut output = String::new();
+        let result = guest.wait_for_output(|raw| {
+            let new = raw.get(start..).unwrap_or(&[]);
+            self.position = start + new.len();
+            output = without_carriage_returns(new);
+            // The kernel can log something behind the prompt.
+            let answer = output.split_once(line).map(|(_, answer)| answer);
+            if answer.is_some_and(|answer| answer.contains(&end)) {
+                Progress::Done
+            } else {
+                Progress::Running
+            }
+        });
+        let missing = parts.iter().find(|part| !output.contains(**part));
+        match (result, missing) {
+            (Ok(()), None) => Ok(output),
+            (Ok(()), Some(part)) => {
+                Err(format!("after {line:?}: no {part:?} in\n{}", quote(&output)))
+            }
+            (Err(error), _) => Err(format!("after {line:?}: {error}\n{}", quote(&output))),
         }
     }
 
@@ -107,9 +138,7 @@ impl Session {
             // The output starts with the line as it was typed.
             let typed_ids = step.line.matches(ID).count();
             let expected = step.expected.replacen(ID, &self.last_id, typed_ids);
-            let result = self
-                .send(format!("{line}\r").as_bytes())
-                .and_then(|()| self.expect(guest, &expected));
+            let result = self.type_line(&line).and_then(|()| self.expect(guest, &expected));
             result.map_err(|error| format!("after {line:?}: {error}"))?;
         }
         Ok(())

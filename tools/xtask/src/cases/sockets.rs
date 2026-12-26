@@ -2,14 +2,16 @@
 
 mod alone;
 mod user_network;
+mod virtual_network;
 
 use std::path::Path;
+use std::thread::ScopedJoinHandle;
 
 use super::{TestCase, boot_case};
 use crate::rig::Rig;
 
 pub fn all() -> impl Iterator<Item = &'static TestCase> {
-    user_network::ALL.iter().chain(alone::ALL)
+    user_network::ALL.iter().chain(alone::ALL).chain(virtual_network::ALL)
 }
 
 const VIRTIO: &str = "virtio-net-pci";
@@ -34,6 +36,10 @@ fn contents(seed: u32) -> Vec<u8> {
         (state >> 24) as u8
     };
     std::iter::repeat_with(next).take(FILE_BYTES).collect()
+}
+
+fn join<T>(thread: ScopedJoinHandle<Result<T, String>>) -> Result<T, String> {
+    thread.join().map_err(|_| "a thread of the host panicked".to_owned())?
 }
 
 /// Says where the first difference is, because a megabyte is too much for a message.

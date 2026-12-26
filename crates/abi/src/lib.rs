@@ -87,8 +87,11 @@ pub mod limits {
     pub const CONNECTIONS: usize = 64;
     /// Sockets in total that wait for connections.
     pub const LISTENERS: usize = 16;
-    /// Connections that one of them keeps until a program accepts them.
+    /// Open connections that one of them keeps until a program accepts them. Those that are half open
+    /// when it is full can still join.
     pub const BACKLOG: usize = 16;
+    /// Connections of one of them whose peer hasn't answered yet.
+    pub const HALF_OPEN: usize = 32;
     /// Sockets for UDP and ICMP echo in total.
     pub const DATAGRAM_SOCKETS: usize = 32;
     /// Bytes in one datagram. More would need several packets.

@@ -5,7 +5,7 @@ use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::{E1000E, NETDEV_ID, VIRTIO, compare, contents, network_case};
+use super::{E1000E, NETDEV_ID, VIRTIO, compare, contents, join, network_case};
 use crate::cases::TestCase;
 use crate::guest::Guest;
 use crate::guest::session::Session;
@@ -87,10 +87,6 @@ impl Rig for UserNetwork {
         })?;
         compare("the file that the guest served", &served, &download)
     }
-}
-
-fn join<T>(thread: thread::ScopedJoinHandle<Result<T, String>>) -> Result<T, String> {
-    thread.join().map_err(|_| "a thread of the host panicked".to_owned())?
 }
 
 fn accept(listener: &TcpListener) -> std::io::Result<TcpStream> {

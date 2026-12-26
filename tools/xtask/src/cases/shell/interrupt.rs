@@ -47,7 +47,7 @@ kept
 
 const FULL_TABLE: &str = "\
 /$ sh -c ls; echo $?
-sh: ls: too many processes, pipes or open files
+sh: ls: too many processes, open files, pipes or sockets
 126
 /$ ls /bin | head -n 1
 cat

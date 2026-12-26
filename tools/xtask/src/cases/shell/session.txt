@@ -190,7 +190,7 @@ pwd
 Print the current directory
 help: nothing: no such command
 /home/a$ help | wc -l; sh --help | head -n 1
-25
+30
 sh [-c TEXT] [FILE [ARGUMENT...]]
 /home/a$ cd; pwd; cd /home; cd ..; pwd
 /
