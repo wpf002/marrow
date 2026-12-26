@@ -440,6 +440,90 @@ mod tests {
         }
     }
 
+    /// Types a line with the cursor in the middle, and returns the editor and what it sends when the
+    /// terminal gets other `columns`.
+    fn resized(prompt: usize, text: &str, columns: usize) -> (LineEditor, String) {
+        let mut editor = LineEditor::new();
+        let mut sent = Vec::new();
+        editor.start(prompt, &mut sent);
+        text.bytes().for_each(|byte| {
+            editor.press(Key::Character(byte), None, &mut sent);
+        });
+        editor.press(Key::Left, None, &mut sent);
+        sent.clear();
+        editor.resize(columns, &mut sent);
+        (editor, String::from_utf8(sent).unwrap())
+    }
+
+    #[test]
+    fn a_line_that_still_fits_is_shown_again_in_its_row() {
+        let back = char::from(BACK);
+        let erase = char::from(ERASE_TO_END);
+        for columns in [40, COLUMNS, COLUMNS + 40] {
+            let (editor, sent) = resized(2, "abc", columns);
+            assert_eq!(sent, format!("{back}{back}abc{erase}{back}"), "{columns} columns");
+            assert_eq!((editor.width, editor.columns), (columns - 3, columns));
+        }
+    }
+
+    #[test]
+    fn a_line_that_no_longer_fits_gets_a_row_of_its_own() {
+        let text = "0123456789".repeat(5);
+        for (prompt, columns) in [(2, 40), (30, 40), (30, 20)] {
+            let (editor, sent) = resized(prompt, &text, columns);
+            let (new_line, rest) = sent.split_at(1);
+            assert_eq!(new_line.as_bytes(), [NEW_LINE]);
+            assert_eq!(editor.width, columns - 1);
+            assert_eq!(editor.line(), text.as_bytes());
+            let mut screen = Screen { rows: vec![[b' '; COLUMNS]], column: 0 };
+            screen.extend(rest.bytes());
+            let shown = &text.as_bytes()[editor.first_shown..];
+            assert!(shown.len() < columns, "the last column stays free");
+            assert_eq!(&screen.rows[0][..shown.len()], shown);
+            assert_eq!(screen.column, shown.len() - 1, "the cursor is before the last character");
+        }
+    }
+
+    #[test]
+    fn keys_go_on_after_any_change_of_size() {
+        for seed in 1..200 {
+            let mut random = Random::new(seed);
+            let mut session = Session::new(random.below(20) as usize);
+            for _ in 0..100 {
+                match random.below(12) {
+                    0 => {
+                        let rows = session.screen.rows.len();
+                        let columns = 2 + random.below(COLUMNS as u64 - 1) as usize;
+                        session.editor.resize(columns, &mut session.screen);
+                        if session.screen.rows.len() > rows {
+                            session.prompt = 0;
+                        }
+                    }
+                    1..=3 => drop(session.press(Key::Left)),
+                    4 => drop(session.press(Key::Backspace)),
+                    5 => drop(session.press(Key::End)),
+                    _ => session.type_text("x"),
+                }
+                session.check();
+                assert!(session.screen.column < session.editor.columns);
+            }
+        }
+    }
+
+    #[test]
+    fn a_wiped_line_leaves_nothing_behind() {
+        let mut session = Session::new(0);
+        session.history.add(b"earlier");
+        session.type_text("draft");
+        session.press(Key::Up);
+        session.type_text(" and more");
+        session.editor.wipe();
+        assert_eq!(session.editor.line(), b"");
+        assert_eq!(session.editor.line, [0; LINE_BYTES]);
+        assert_eq!(session.editor.draft, [0; LINE_BYTES]);
+        assert_eq!(session.editor.draft_length, 0);
+    }
+
     #[test]
     fn random_keys_keep_line_and_row_in_step() {
         for seed in 1..20 {

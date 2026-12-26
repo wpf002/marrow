@@ -254,6 +254,14 @@ impl State {
         Ok(count)
     }
 
+    /// Drops the unfinished line of another group than the one that has just got the foreground, so
+    /// that its reader starts anew if the foreground comes back.
+    pub fn pass_to(&mut self, group: ProcessId) {
+        if self.edited_for.is_some_and(|(editing, _)| editing != group) {
+            self.drop_line();
+        }
+    }
+
     /// Drops the line of a read that ends without a result.
     pub fn abandon(&mut self, reader: Reader) {
         let is_edited = self.edited_for.is_some_and(|(group, _)| group == reader.group);
@@ -353,6 +361,58 @@ mod tests {
         assert_eq!(read(&mut state, SHELL, 99), line("ls\n"));
         press_all(&mut state, "new\r");
         assert_eq!(read(&mut state, PROGRAM, 99), line("new\n"));
+    }
+
+    fn read_secret(state: &mut State, group: ProcessId) -> Option<Result<String, Error>> {
+        let secret_reader = Reader { kind: ReadKind::Secret, ..reader(state, group) };
+        let mut text = String::new();
+        let result = state.read(secret_reader, 99, |bytes| {
+            text.extend(bytes.iter().copied().map(char::from));
+            Ok(())
+        });
+        result.map(|result| result.map(|_| text))
+    }
+
+    #[test]
+    fn a_secret_is_neither_shown_nor_kept() {
+        let mut state = State::new();
+        press_all(&mut state, "hidden");
+        assert_eq!(read_secret(&mut state, SHELL), None);
+        state.resize(40);
+        press_all(&mut state, "!\r");
+        assert_eq!(read_secret(&mut state, SHELL), line("hidden!\n"));
+        assert_eq!(shown(&mut state), "\n");
+        assert_eq!(state.editor.line(), b"");
+        state.press(Key::Up);
+        state.press(Key::Enter);
+        assert_eq!(read(&mut state, SHELL, 99), line("\n"), "not in the history");
+    }
+
+    #[test]
+    fn a_secret_that_was_begun_does_not_become_a_shown_line() {
+        let mut state = State::new();
+        press_all(&mut state, "hidden");
+        assert_eq!(read_secret(&mut state, SHELL), None);
+        press_all(&mut state, "ls\r");
+        assert_eq!(read(&mut state, SHELL, 99), line("ls\n"));
+        assert_eq!(shown(&mut state), "ls\n");
+    }
+
+    #[test]
+    fn a_begun_line_ends_with_the_foreground() {
+        let mut state = State::new();
+        press_all(&mut state, "half");
+        assert_eq!(read(&mut state, SHELL, 99), None);
+        state.pass_to(SHELL);
+        press_all(&mut state, "+");
+        assert_eq!(read(&mut state, SHELL, 99), None);
+        state.pass_to(PROGRAM);
+        press_all(&mut state, "ls\r");
+        assert_eq!(read(&mut state, SHELL, 99), line("ls\n"));
+        press_all(&mut state, "whole\r");
+        assert_eq!(read(&mut state, SHELL, 3), line("who"));
+        state.pass_to(PROGRAM);
+        assert_eq!(read(&mut state, SHELL, 3), line("le\n"), "the user has finished that one");
     }
 
     #[test]

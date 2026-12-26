@@ -23,6 +23,20 @@ const CONTROL_D: &[u8] = b"\x04";
 const CONTROL_BACKSLASH: &[u8] = b"\x1c";
 
 const UNDEFINED_INSTRUCTION: [u8; 2] = [0x0f, 0x0b];
+/// Makes pipes until the kernel refuses one, and then sleeps.
+#[rustfmt::skip]
+const HOARD_PIPES: [u8; 32] = [
+    0x50, // push rax
+    0x48, 0x89, 0xe7, // mov rdi, rsp
+    0xb8, 26, 0, 0, 0, // mov eax, Call::Pipe
+    0x0f, 0x05, // syscall
+    0x48, 0x85, 0xc0, // test rax, rax
+    0x74, 0xf1, // jz to the first mov
+    0x48, 0xc7, 0xc7, 0xff, 0xff, 0xff, 0xff, // mov rdi, -1
+    0xb8, 3, 0, 0, 0, // mov eax, Call::Sleep
+    0x0f, 0x05, // syscall
+    0xeb, 0xf0, // jmp to the second mov
+];
 /// The length of the longest line that the terminal takes.
 const LINE_LIMIT: usize = 1024;
 
@@ -52,6 +66,11 @@ const SESSIONS: &[TestCase] = &[
     session_case("shell-restart", |directory| {
         add_file(&directory.join(DISK_FILE), "/fill", interrupt::FILL_SCRIPT.as_bytes())?;
         session_disk(directory, interrupt::exercise_full_table)
+    }),
+    session_case("shell-without-pipes", |directory| {
+        let image = directory.join(DISK_FILE);
+        add_file(&image, "/hoard", &program_with(&image, &HOARD_PIPES)?)?;
+        session_disk(directory, |guest| play(guest, include_str!("shell/without-pipes.txt")))
     }),
     TestCase { is_timed: true, ..session_case("shell-pipes", pipes::build) },
 ];

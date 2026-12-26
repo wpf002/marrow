@@ -4,7 +4,7 @@ use super::output::WRITTEN_BYTES;
 use super::state::{ReadKind, Reader, State};
 use super::{References, Side, TerminalId};
 use crate::memory::user_buffer::UserBuffer;
-use crate::process::{self, InterruptScope};
+use crate::process::{self, InterruptScope, ProcessId};
 use crate::sync::SpinLock;
 use crate::task::{Interrupted, WaitQueue, notify_pollers};
 use abi::{Error, Readiness};
@@ -165,6 +165,13 @@ pub fn readiness(id: TerminalId) -> Readiness {
         terminal.wake_display();
     }
     ready
+}
+
+/// To be called once `group` has got the foreground. Who had it learns that without another key.
+pub fn pass_to(id: TerminalId, group: ProcessId) {
+    let terminal = terminal(id);
+    terminal.state.lock().pass_to(group);
+    terminal.readers.wake_all();
 }
 
 /// Takes a key from any device. Ctrl+C and Ctrl+\ work at once, even if nobody reads.

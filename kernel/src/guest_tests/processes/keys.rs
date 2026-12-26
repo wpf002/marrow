@@ -96,15 +96,14 @@ fn children_are_interrupted() -> bool {
     ends_with(program, SUCCESS)
 }
 
-/// A program that waits for a line only finds out with the next key that others have the foreground.
+/// A program that waits for a line learns without another key that others have the foreground.
 fn background() -> bool {
     let Some(program) = start_at_terminal(scenario::TERMINAL_BACKGROUND, false) else {
         return false;
     };
-    press_until(Key::Left, || !process::is_running(program));
-    press(TerminalId::MACHINE, Key::Interrupt);
+    let has_succeeded = ends_with(program, SUCCESS);
     shown();
-    ends_with(program, SUCCESS)
+    has_succeeded
 }
 
 /// A writer that found the terminal's buffer full goes on when there is room.

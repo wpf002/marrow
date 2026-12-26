@@ -1,0 +1,13 @@
+/$ ./hoard & ./hoard & ./hoard & ./hoard &
+<id>
+<id>
+<id>
+<id>
+/$ sleep 1
+/$ sleep 1|cat|cat|cat|cat|cat|cat|cat|echo unread|wc; echo $?
+sh: too many processes, open files, pipes or sockets
+sh: too many processes, open files, pipes or sockets
+1
+/$ echo a | cat | wc -c
+2
+/$

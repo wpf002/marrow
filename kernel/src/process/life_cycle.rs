@@ -215,6 +215,10 @@ fn start(id: ProcessId, image: &Image, setup: &Setup) -> Result<(), SpawnError> 
     if let Some(thread) = PROCESSES.lock().start(id, resources) {
         thread.interrupt();
     }
+    if setup.relations.takes_foreground {
+        let group = PROCESSES.lock().group(id);
+        terminal::pass_to(terminal, group);
+    }
     Ok(())
 }
 
