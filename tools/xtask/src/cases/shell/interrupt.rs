@@ -65,6 +65,7 @@ pub fn exercise(guest: &mut Guest) -> Result<(), String> {
         thread::sleep(START_TIME);
         interrupt(guest, &mut session)?;
     }
+    outlive_a_script(guest, &mut session)?;
     end_session(guest, &mut session)?;
     session.play(guest, include_str!("kill.txt"))?;
     restart_shell(guest, &mut session)
@@ -74,6 +75,14 @@ fn interrupt(guest: &mut Guest, session: &mut Session) -> Result<(), String> {
     session.send(CONTROL_C)?;
     session.expect(guest, "^C\n/$ ")?;
     session.play(guest, NOTHING_LEFT)
+}
+
+/// What a script leaves behind must not keep the terminal, or the shell couldn't read any more.
+fn outlive_a_script(guest: &mut Guest, session: &mut Session) -> Result<(), String> {
+    session.play(guest, "/$ V=set; sh -c 'sleep 100 &'\n<id>\n/$ echo $V\nset\n/$")?;
+    session.send(CONTROL_BACKSLASH)?;
+    session.expect_end(guest, "/$ ")?;
+    session.play(guest, "/$ echo $V; ps > list; wc -l list\nset\n4 list\n/$")
 }
 
 /// Ctrl+\ also ends what runs in the background. As for Ctrl+C, the shell needs no message for that.
@@ -89,7 +98,8 @@ fn end_session(guest: &mut Guest, session: &mut Session) -> Result<(), String> {
 
 fn restart_shell(guest: &mut Guest, session: &mut Session) -> Result<(), String> {
     const RESTARTED: &str = "init: the shell ended, starting it again\n/$ ";
-    session.play(guest, "/$ cd bin\n/bin$")?;
+    // It ends together with the shell, because no other shell could end it.
+    session.play(guest, "/$ cd bin; sleep 100 &\n<id>\n/bin$")?;
     session.send(b"exit 3\r")?;
     session.expect(guest, &format!("exit 3\n{RESTARTED}"))?;
     session.send(CONTROL_D)?;

@@ -30,7 +30,7 @@ const FAILURE: u8 = 1;
 const WRONG_USE: u8 = 2;
 /// Added to the vector of a CPU exception.
 const CRASHED: u8 = 128;
-const INTERRUPTED: u8 = 130;
+pub const INTERRUPTED: u8 = 130;
 const TERMINATED: u8 = 143;
 
 /// What happens after a command.
@@ -341,7 +341,10 @@ impl Shell<'_> {
     }
 
     fn report_start_error(&self, name: &str, error: &StartError) -> u8 {
-        self.report(format_args!("{name}: {}", error.reason));
+        // Ctrl+C has ended the commands before this one.
+        if error.status != INTERRUPTED {
+            self.report(format_args!("{name}: {}", error.reason));
+        }
         error.status
     }
 

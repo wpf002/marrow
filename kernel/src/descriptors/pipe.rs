@@ -6,6 +6,9 @@ use alloc::vec::Vec;
 
 /// Pipes that exist at one time.
 pub const CAPACITY: usize = 64;
+/// Of these, those that only `init` and the shells can make, so that a program with all others can't
+/// keep the user from running a pipeline.
+pub const RESERVED: usize = 8;
 
 /// A pipe. Whoever has one holds a reference to one of its ends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,14 +108,18 @@ pub struct PipeTable([Option<Pipe>; CAPACITY]);
 impl PipeTable {
     pub const EMPTY: Self = Self([const { None }; CAPACITY]);
 
-    pub fn has_room(&self) -> bool {
-        self.0.iter().any(Option::is_none)
+    pub fn has_room(&self, has_reserve: bool) -> bool {
+        let free = self.0.iter().filter(|entry| entry.is_none()).count();
+        free > if has_reserve { 0 } else { RESERVED }
     }
 
     /// Adds an empty pipe with one reference to each end. `buffer` must have [`PIPE_BYTES`] bytes.
     /// Gives it back if there are too many pipes.
-    pub fn insert(&mut self, buffer: Vec<u8>) -> Result<PipeId, Vec<u8>> {
+    pub fn insert(&mut self, buffer: Vec<u8>, has_reserve: bool) -> Result<PipeId, Vec<u8>> {
         assert!(buffer.len() == PIPE_BYTES, "the buffer has the wrong size");
+        if !self.has_room(has_reserve) {
+            return Err(buffer);
+        }
         let Some(free) = self.0.iter().position(Option::is_none) else { return Err(buffer) };
         self.0[free] = Some(Pipe { buffer, start: 0, length: 0, readers: 1, writers: 1 });
         Ok(PipeId(free as u8))
@@ -149,7 +156,7 @@ mod tests {
 
     fn table() -> (PipeTable, PipeId) {
         let mut table = PipeTable::EMPTY;
-        let id = table.insert(vec![0; PIPE_BYTES]).unwrap();
+        let id = table.insert(vec![0; PIPE_BYTES], true).unwrap();
         (table, id)
     }
 
@@ -249,13 +256,26 @@ mod tests {
     #[test]
     fn a_full_table_gives_the_buffer_back() {
         let mut table = PipeTable::EMPTY;
-        let new = |table: &mut PipeTable| table.insert(vec![0; PIPE_BYTES]);
+        let new = |table: &mut PipeTable| table.insert(vec![0; PIPE_BYTES], true);
         let pipes: Vec<_> = (0..CAPACITY).map(|_| new(&mut table).unwrap()).collect();
-        assert!(!table.has_room());
+        assert!(!table.has_room(true));
         assert!(new(&mut table).is_err());
         table.release(pipes[5], End::Reader);
         assert!(new(&mut table).is_err(), "the writer is still there");
         table.release(pipes[5], End::Writer);
         assert_eq!(new(&mut table), Ok(pipes[5]));
+    }
+
+    #[test]
+    fn the_last_places_are_kept_back() {
+        let mut table = PipeTable::EMPTY;
+        for _ in 0..CAPACITY - RESERVED {
+            table.insert(vec![0; PIPE_BYTES], false).unwrap();
+        }
+        assert!(!table.has_room(false));
+        assert!(table.insert(vec![0; PIPE_BYTES], false).is_err());
+        for _ in 0..RESERVED {
+            table.insert(vec![0; PIPE_BYTES], true).unwrap();
+        }
     }
 }

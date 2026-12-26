@@ -70,12 +70,13 @@ pub fn pipe_count() -> usize {
 }
 
 /// Returns the reader and the writer of a new pipe, each with the only reference to its end.
-pub fn add_pipe() -> Result<[Descriptor; 2], Error> {
-    if !PIPES.lock().has_room() {
+/// `has_reserve` tells whether the last places are for the caller too.
+pub fn add_pipe(has_reserve: bool) -> Result<[Descriptor; 2], Error> {
+    if !PIPES.lock().has_room(has_reserve) {
         return Err(Error::LimitReached);
     }
     let buffer = memory::allocate_for_program(PIPE_BYTES).ok_or(Error::OutOfMemory)?;
-    let added = PIPES.lock().insert(buffer);
+    let added = PIPES.lock().insert(buffer, has_reserve);
     // Another thread may have taken the last place meanwhile.
     let id = added.map_err(|_buffer| Error::LimitReached)?;
     Ok([Descriptor::PipeReader(id), Descriptor::PipeWriter(id)])

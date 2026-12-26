@@ -238,13 +238,51 @@ fn ctrl_c_ends_the_group_in_front_but_never_a_shell() {
     assert_eq!(ctrl_c(&mut table), [], "the shell is in front");
     let leader = start_as(&mut table, leader_of(shell, true));
     let member = start(&mut table, Parent::Process(leader));
-    table.finish(leader, DONE);
-    assert!(table.is_in_foreground(leader), "a process of the group still runs");
-    assert_eq!(ctrl_c(&mut table), [member.get()]);
+    assert_eq!(ctrl_c(&mut table), [leader.get(), member.get()]);
     assert_eq!(table.ordered_end(member), Some(ExitStatus::Interrupted));
-    table.finish(member, DONE);
+    let join =
+        Relations { group: Group::OfChild(leader), ..Relations::child_of(Parent::Process(shell)) };
+    assert_eq!(table.reserve(join, "p"), Err(Refusal::GroupInterrupted));
+    table.finish(leader, ExitStatus::Interrupted);
+    assert_eq!(table.reserve(join, "p"), Err(Refusal::GroupInterrupted), "nobody has waited");
     assert!(table.is_in_foreground(shell));
     assert_eq!(table.ordered_end(in_background), None);
+}
+
+#[test]
+fn a_group_gives_the_foreground_back_when_its_starter_has_nobody_left_to_wait_for() {
+    let (mut table, _, shell) = with_shell();
+    let first = start_as(&mut table, leader_of(shell, true));
+    let join =
+        Relations { group: Group::OfChild(first), ..Relations::child_of(Parent::Process(shell)) };
+    let second = start_as(&mut table, join);
+    let left = start(&mut table, Parent::Process(second));
+    start(&mut table, Parent::Process(left));
+    table.finish(first, DONE);
+    assert!(table.is_in_foreground(first), "the shell waits for the second one");
+    table.finish(second, DONE);
+    assert!(table.is_in_foreground(shell), "what is left has nobody who waits, nor its child");
+}
+
+#[test]
+fn a_session_ends_with_its_first_process() {
+    let (mut table, init, shell) = with_shell();
+    let other_shell = start_as(&mut table, leader_of(init, false));
+    let foreign = start(&mut table, Parent::Process(other_shell));
+    let child = start_as(&mut table, leader_of(shell, false));
+    let orphan = start(&mut table, Parent::Process(child));
+    let ended_by = |table: &mut Table, id| {
+        let threads = RefCell::new(Vec::new());
+        table.end_session_of(id, |thread| threads.borrow_mut().push(*thread));
+        threads.into_inner()
+    };
+    for id in [child, init] {
+        assert_eq!(ended_by(&mut table, id), [], "{id} isn't the first of a session with others");
+    }
+    table.finish(child, DONE);
+    assert_eq!(ended_by(&mut table, shell), [orphan.get()]);
+    assert_eq!(table.ordered_end(orphan), Some(ExitStatus::Terminated));
+    assert_eq!(table.ordered_end(foreign), None);
 }
 
 #[test]

@@ -102,6 +102,8 @@ pub mod processes {
     pub const FILE: &str = "/bin/processes";
     /// Mirrors how many the kernel has.
     pub const PIPES: usize = 64;
+    /// Mirrored as well: those that only `init` and the first process of a session can make.
+    pub const RESERVED_PIPES: usize = 8;
 
     /// Arguments of the first process.
     pub mod scenario {

@@ -136,7 +136,7 @@ fn bomb_ends() -> bool {
 
 pub fn leaks() -> bool {
     with_program(|| {
-        let Ok([reader, writer]) = descriptors::add_pipe() else { return false };
+        let Ok([reader, writer]) = descriptors::add_pipe(true) else { return false };
         let streams = [reader, writer, Descriptor::Terminal];
         let all_hold = play(scenario::LEAKS)
             && starts_without_memory(streams)

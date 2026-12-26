@@ -9,6 +9,8 @@ use core::time::Duration;
 use user::process::{WaitLimit, is_running, list, terminate, wait_any};
 use user::system;
 
+const TIME_LIMIT: Duration = Duration::from_secs(60);
+
 pub fn run() {
     orphans_are_adopted();
     nobody_ends_init();
@@ -28,47 +30,40 @@ fn children() -> Vec<RawProcessEntry> {
 fn orphans_are_adopted() {
     const PARENTS: usize = 3;
     const ORPHANS: usize = 14;
-    let parents = [(); PARENTS].map(|()| start(&["orphans", &format!("{ORPHANS}")], [NONE; 3]));
-    let mut left = PARENTS * (1 + ORPHANS / 2);
-    while left > PARENTS * ORPHANS / 2 {
-        // Children of the parents that ended before them have gone with them, but one can also end
-        // after its parent, and is waited for here then.
-        let (child, status) = wait_any(WaitLimit::Forever)
-            .expect("there are children")
-            .expect("there is no time limit");
-        assert_eq!(status, SUCCESS);
-        left -= usize::from(parents.contains(&child));
+    const LEFT: usize = PARENTS * ORPHANS / 2;
+    let end = system::clock() + TIME_LIMIT;
+    let first = start(&["orphan-makers", &format!("{PARENTS}"), &format!("{ORPHANS}")], [NONE; 3]);
+    // The parents have ended once only `init`, the first one of the session and the orphans are left.
+    while processes().len() != LEFT + 2 || children().len() != LEFT + 1 {
+        assert!(system::clock() < end, "{} processes are left", processes().len());
+        if let Ok(Some((_, status))) = wait_any(WaitLimit::AtMost(Duration::from_millis(20))) {
+            assert_eq!(status, SUCCESS);
+        }
     }
-    while let Ok(Some((_, status))) = wait_any(WaitLimit::AtMost(Duration::from_millis(100))) {
-        assert_eq!(status, SUCCESS);
-    }
-    let adopted = children();
-    assert_eq!(adopted.len(), left);
-    assert_eq!(processes().len(), left + 1);
-    assert!(adopted.iter().all(|entry| is_running(entry) && entry.name() == Some("processes")));
+    let is_right = |entry: &RawProcessEntry| is_running(entry) && entry.name() == Some("processes");
+    assert!(children().iter().all(is_right));
     // They don't count as children that `init` has started.
-    let own = [(); CHILDREN].map(|()| start(&["sleep"], [NONE; 3]));
+    let own = [(); CHILDREN - 1].map(|()| start(&["sleep"], [NONE; 3]));
     assert_eq!(command(&["sleep"], [NONE; 3]).start(), Err(Error::LimitReached));
     for child in own {
         terminate(child).expect("init may end everything");
         expect_end(child, ExitStatus::Terminated);
     }
-    end_all();
+    end_session(first);
 }
 
-/// Ends all other processes and waits for them.
-fn end_all() {
-    const TIME_LIMIT: Duration = Duration::from_secs(60);
+/// Ends the first process of the only session, and with it all others.
+fn end_session(first: u64) {
     let end = system::clock() + TIME_LIMIT;
-    let own = system::process_id();
-    while processes().len() > 1 {
+    terminate(first).expect("init may end everything");
+    loop {
         assert!(system::clock() < end, "{} processes are left", processes().len());
-        for entry in processes().iter().filter(|entry| entry.id != own && is_running(entry)) {
-            assert!(matches!(terminate(entry.id), Ok(()) | Err(Error::NoSuchProcess)));
+        match wait_any(WaitLimit::AtMost(TIME_LIMIT)) {
+            Ok(ended) => assert_eq!(ended.map(|(_, status)| status), Some(ExitStatus::Terminated)),
+            Err(error) => break assert_eq!(error, Error::NoSuchChild),
         }
-        while let Ok(Some(_)) = wait_any(WaitLimit::AtMost(Duration::ZERO)) {}
     }
-    assert_eq!(wait_any(WaitLimit::Forever), Err(Error::NoSuchChild));
+    assert_eq!(processes().len(), 1);
 }
 
 fn nobody_ends_init() {
@@ -96,11 +91,9 @@ fn entries_are_kept_for_init() {
         system::sleep(Duration::from_millis(20));
     }
     assert!(most >= PROCESSES - RESERVED, "the table never had more than {most} entries");
-    terminate(bomb).expect("init may end everything");
     for _ in 0..5 {
         expect_end(start(&["exit", "0"], [NONE; 3]), SUCCESS);
-        while let Ok(Some(_)) = wait_any(WaitLimit::AtMost(Duration::ZERO)) {}
     }
-    assert!(count() >= PROCESSES - RESERVED, "the rest of the bomb still fills the table");
-    end_all();
+    assert!(count() >= PROCESSES - RESERVED, "the bomb still fills the table");
+    end_session(bomb);
 }

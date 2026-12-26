@@ -44,7 +44,7 @@ pub fn pipe(address: u64) -> CallResult {
     if !process::with_descriptors(|descriptors| descriptors.has_room_for(2)) {
         return Err(Error::LimitReached);
     }
-    let [reader, writer] = descriptors::add_pipe()?;
+    let [reader, writer] = descriptors::add_pipe(process::has_reserve())?;
     let pipe = process::with_descriptors(|descriptors| {
         Ok(RawPipe { reader: descriptors.insert(reader)?, writer: descriptors.insert(writer)? })
     })?;

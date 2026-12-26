@@ -6,10 +6,11 @@ use abi::limits::{OPEN_FILES, PIPE_BYTES};
 use abi::{Error, ExitStatus, FileKind};
 use alloc::vec;
 use alloc::vec::Vec;
+use core::iter;
 use core::time::Duration;
 use user::process::{Pipe, terminate};
 use user::system;
-use usertests::processes::PIPES;
+use usertests::processes::{PIPES, RESERVED_PIPES};
 
 fn new_pipe() -> Pipe {
     Pipe::new().expect("a pipe is free")
@@ -95,8 +96,8 @@ fn waiting_takes_no_time() {
     let writer = start(&["flood"], [NONE, full.writer.descriptor() as u32, NONE]);
     let reader = start(&["copy"], [empty.reader.descriptor() as u32, NONE, NONE]);
     system::sleep(Duration::from_millis(100));
-    let best = (0..5).map(|_| cpu_share(Duration::from_millis(400)).percent).max();
-    assert!(best >= Some(90), "beside waiting programs only {best:?} % of the CPU are left");
+    let least = (0..5).map(|_| cpu_share(Duration::from_millis(400)).percent).min();
+    assert!(least >= Some(90), "beside waiting programs only {least:?} % of the CPU are left");
     // The writer has filled the pipe to the last byte, and goes on once there is room.
     let mut data = vec![0; PIPE_BYTES];
     assert_eq!(full.reader.read(&mut data), Ok(PIPE_BYTES));
@@ -107,20 +108,25 @@ fn waiting_takes_no_time() {
     expect_end(reader, SUCCESS);
 }
 
-/// One process can't have all of them, so its children do.
+/// The children want all of them. They get all but those that are kept back for this program, which is
+/// the first one of its session.
 fn pipes_have_a_limit() {
     const PIPES_OF_CHILD: usize = OPEN_FILES / 2;
     const TIME_LIMIT: Duration = Duration::from_secs(20);
-    let mut children = [(); PIPES / PIPES_OF_CHILD]
+    let children = [(); PIPES / PIPES_OF_CHILD]
         .map(|()| start(&["hold-pipes", &alloc::format!("{PIPES_OF_CHILD}")], [NONE; 3]));
     let end = system::clock() + TIME_LIMIT;
-    // The pipe that this makes can keep a child from its last one, which tries again.
-    while Pipe::new().is_ok() {
+    loop {
+        let own: Vec<_> = iter::from_fn(|| Pipe::new().ok()).collect();
+        assert!(own.len() >= RESERVED_PIPES, "only {} pipes are left", own.len());
+        if own.len() == RESERVED_PIPES {
+            assert_eq!(Pipe::new().map(drop), Err(Error::LimitReached));
+            break;
+        }
+        drop(own);
         assert!(system::clock() < end, "there is no limit");
         system::sleep(Duration::from_millis(20));
     }
-    assert_eq!(Pipe::new().map(drop), Err(Error::LimitReached));
-    children.reverse();
     for child in children {
         terminate(child).expect("it is a child");
         expect_end(child, ExitStatus::Terminated);

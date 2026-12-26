@@ -91,7 +91,7 @@ fn started(child: Result<ProcessId, SpawnError>) -> CallResult {
         SpawnError::TooManyPages | SpawnError::LimitReached => Error::LimitReached,
         SpawnError::OutOfMemory => Error::OutOfMemory,
         SpawnError::NotPermitted => Error::NotPermitted,
-        SpawnError::ParentEnds => Error::Interrupted,
+        SpawnError::ParentEnds | SpawnError::GroupInterrupted => Error::Interrupted,
     })?;
     Ok(child.get())
 }

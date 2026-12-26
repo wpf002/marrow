@@ -76,6 +76,8 @@ pub enum Refusal {
     NotPermitted,
     /// The parent is to end.
     ParentEnds,
+    /// The user has ended the group that the child was to join.
+    GroupInterrupted,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -209,11 +211,22 @@ impl<Space, Thread> ProcessTable<Space, Thread> {
         {
             return Err(Refusal::NotPermitted);
         }
+        if let Group::OfChild(group) = relations.group
+            && self.children(relations.parent).any(|child| {
+                child.group == group && child.ordered_end == Some(ExitStatus::Interrupted)
+            })
+        {
+            return Err(Refusal::GroupInterrupted);
+        }
         self.check_foreground(relations)?;
-        let has_reserve = Some(parent.id) == self.init || parent.is_first_of_session();
         let child_count = self.children(relations.parent).filter(|child| !child.is_adopted).count();
-        let is_full = free <= if has_reserve { 0 } else { RESERVED };
+        let is_full = free <= if self.has_reserve(parent.id) { 0 } else { RESERVED };
         if is_full || child_count >= CHILDREN { Err(Refusal::LimitReached) } else { Ok(()) }
+    }
+
+    /// Whether the process can use what is kept back for `init` and the shells.
+    pub fn has_reserve(&self, id: ProcessId) -> bool {
+        Some(id) == self.init || self.get(id).is_first_of_session()
     }
 
     fn check_foreground(&self, relations: Relations) -> Result<(), Refusal> {
@@ -356,6 +369,16 @@ impl<Space, Thread> ProcessTable<Space, Thread> {
         self.order_ends(is_ended, ExitStatus::Interrupted, interrupt)
     }
 
+    /// Ends what is left of a session whose first process is about to finish, because nobody else could
+    /// end it any more. Without `init` there are no sessions.
+    pub fn end_session_of(&mut self, id: ProcessId, interrupt: impl FnMut(&Thread)) {
+        if self.init.is_none() || self.init == Some(id) || !self.get(id).is_first_of_session() {
+            return;
+        }
+        let is_left = |process: &Process<Space, Thread>| process.session == id && process.id != id;
+        self.order_ends(is_left, ExitStatus::Terminated, interrupt);
+    }
+
     /// Records the end of a process, whose descriptors must have been closed. Drops it if nobody can
     /// wait for it. `init` adopts its running children. But if a child has ended that wasn't waited
     /// for, only drops that child and returns its thread. Then the caller must wait for the thread and
@@ -385,11 +408,21 @@ impl<Space, Thread> ProcessTable<Space, Thread> {
         None
     }
 
-    /// Takes groups without a running process out of the foreground.
+    /// Takes groups out of the foreground whose starter has nobody left to wait for. What such a group
+    /// has left behind runs on in the background.
     fn update_foreground(&mut self) {
         let Self { entries, foreground, .. } = self;
+        let group_of = |parent: Option<Parent>| {
+            let Some(Parent::Process(parent)) = parent else { return None };
+            entries.iter().flatten().find(|process| process.id == parent).map(|found| found.group)
+        };
         foreground.keep(|group| {
-            entries.iter().flatten().any(|process| process.group == group && process.is_running())
+            entries.iter().flatten().any(|process| {
+                process.group == group
+                    && process.is_running()
+                    && !process.is_adopted
+                    && group_of(process.parent) != Some(group)
+            })
         });
     }
 

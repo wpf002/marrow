@@ -80,6 +80,8 @@ pub enum SpawnError {
     NotPermitted,
     /// The parent is to end.
     ParentEnds,
+    /// The user has ended the group that the child was to join.
+    GroupInterrupted,
 }
 
 impl fmt::Display for SpawnError {
@@ -95,6 +97,7 @@ impl fmt::Display for SpawnError {
             Self::OutOfMemory => write!(formatter, "not enough free memory"),
             Self::NotPermitted => write!(formatter, "the parent may not use this group"),
             Self::ParentEnds => write!(formatter, "the parent ends"),
+            Self::GroupInterrupted => write!(formatter, "the user has ended the group"),
         }
     }
 }
@@ -111,6 +114,7 @@ impl From<Refusal> for SpawnError {
             Refusal::LimitReached => Self::LimitReached,
             Refusal::NotPermitted => Self::NotPermitted,
             Refusal::ParentEnds => Self::ParentEnds,
+            Refusal::GroupInterrupted => Self::GroupInterrupted,
         }
     }
 }
@@ -243,6 +247,11 @@ pub(crate) fn with_descriptors<Value>(action: impl FnOnce(&mut Descriptors) -> V
     action(PROCESSES.lock().descriptors(id))
 }
 
+/// Whether the current process can use what is kept back for `init` and the shells.
+pub(crate) fn has_reserve() -> bool {
+    PROCESSES.lock().has_reserve(current())
+}
+
 /// As [`abi::Call::Terminate`].
 pub(crate) fn terminate(target: ProcessId) -> Result<(), Error> {
     let caller = current();
@@ -290,6 +299,7 @@ pub(crate) fn end(status: ExitStatus) -> ! {
     open.iter().for_each(descriptors::release);
     let space = PROCESSES.lock().take_space(id);
     drop(space);
+    PROCESSES.lock().end_session_of(id, JoinHandle::interrupt);
     loop {
         let ended_child = PROCESSES.lock().finish(id, status);
         match ended_child {

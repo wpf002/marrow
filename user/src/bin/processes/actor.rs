@@ -39,7 +39,9 @@ pub fn play(block: &'static [u8]) -> i32 {
         "produce" => produce(number(1)),
         "consume" => consume(number(1)),
         "position" => read_ten_bytes(),
-        "flood" => flood(),
+        "flood" => flood(78),
+        // Almost as wide as the screen, so every line changes every cell when it scrolls.
+        "flood-wide" => flood(159),
         "wait" => wait(start(&["sleep"], [NONE; 3])).map(drop),
         "wait-any" => {
             start(&["sleep"], [NONE; 3]);
@@ -55,6 +57,7 @@ pub fn play(block: &'static [u8]) -> i32 {
             leave_orphans(number(1));
             Ok(())
         }
+        "orphan-makers" => make_orphans(number(1), number(2)),
         "read" => Stream(0).read(&mut [0; 10]).map(drop),
         "take-foreground" => command(&["exit", "0"], [0, 1, 2])
             .group(Group::New)
@@ -132,16 +135,28 @@ fn read_ten_bytes() -> Result<(), Error> {
 }
 
 /// Writes lines without end. Each cell of the screen changes with every line.
-fn flood() -> Result<(), Error> {
+fn flood(columns: usize) -> Result<(), Error> {
     const LETTERS: usize = 26;
-    const COLUMNS: usize = 78;
     let mut text = Vec::new();
     for line in 0..LETTERS {
-        text.extend((0..COLUMNS).map(|column| b'a' + ((line + column) % LETTERS) as u8));
+        text.extend((0..columns).map(|column| b'a' + ((line + column) % LETTERS) as u8));
         text.push(b'\n');
     }
     loop {
         Stream(1).write_all(&text)?;
+    }
+}
+
+/// Starts processes that leave orphans, waits for them, and stays.
+fn make_orphans(parents: u64, orphans: u64) -> Result<(), Error> {
+    let parents: Vec<_> = (0..parents)
+        .map(|_| start(&["orphans", &alloc::format!("{orphans}")], [NONE; 3]))
+        .collect();
+    for parent in parents {
+        wait(parent)?;
+    }
+    loop {
+        system::sleep(Duration::from_secs(1));
     }
 }
 

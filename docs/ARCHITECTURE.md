@@ -120,14 +120,15 @@ A descriptor names a file or directory, a terminal, or one end of a pipe. By con
 
 Open files are in one table of the kernel. A descriptor points to an entry there, so a child shares the position with its parent, and commands of a script that write to one file follow each other. An entry is free again when the last descriptor is closed.
 
-A pipe holds 16 KiB. Reading waits for data and writing waits for room, both asleep. Reading gives 0 once nobody has the other end, and writing gives `BrokenPipe`. There are at most 64 pipes, and a program can't take the kernel's memory reserve with them.
+A pipe holds 16 KiB. Reading waits for data and writing waits for room, both asleep. Reading gives 0 once nobody has the other end, and writing gives `BrokenPipe`. There are at most 64 pipes, of which only `init` and the programs that it started itself can make the last 8, and a program can't take the kernel's memory reserve with them.
 
 #### Groups, sessions and ending processes
 
 - A group is what the user starts with one command: all processes of a pipeline, and what they start. A session is a process that `init` started, with everything below it. Both stay the same for an adopted process.
 - `Terminate` lets a process end itself and all processes of its session except the first one, which is the shell. `init` can end every other process. Nobody can end `init`. There are no users yet, so within a session nothing is protected.
+- When the first process of a session ends, the kernel ends the rest of the session with the status `Terminated`. Nobody but `init` could end it later.
 - A process that is to end runs no further instruction in user mode. It ends in the kernel on its way back to user mode. Sleeping, and waiting for a child, a pipe or a terminal, are cut short. Waiting for the disk isn't, because that always ends. What a process had is freed the same way, however it ends.
-- A process that is to end can't start another one, so ending a session or group reaches all of it.
+- A process that is to end can't start another one, so ending a session or group reaches all of it. After Ctrl+C the parent can't add processes to that group either, and `Start` gives `Interrupted`.
 
 #### First process
 
@@ -144,7 +145,7 @@ The terminal is a device of the kernel that takes keys and shows text. The shell
 - The line is edited while a program reads. What is typed before that is kept and shown then, so it never mixes with the output of the program before. The keys are Left, Right, Home, End, Backspace, Delete, Ctrl+A, Ctrl+E, Ctrl+U and Ctrl+K. The line takes up one row. A longer one scrolls sideways within 80 columns.
 - `ReadLine` also offers Up and Down for earlier lines. Only the shell uses it, so the input of other programs isn't in its history.
 - `crates/terminal` holds the line editor, the history and the decoder for the escape sequences of a serial terminal. It has no access to hardware and is tested on the host.
-- One group has the terminal in the foreground. Others can write, but a read gives `NotPermitted`. `Start` can put the child's group there if the caller or the child has the terminal as a descriptor, so Ctrl+C also ends a command whose three streams are files. The foreground goes back to the caller's group once no process of the child's group runs.
+- One group has the terminal in the foreground. Others can write, but a read gives `NotPermitted`. `Start` can put the child's group there if the caller or the child has the terminal as a descriptor, so Ctrl+C also ends a command whose three streams are files. The foreground goes back to the caller's group once nobody outside the group waits for a running process of it. What a command leaves behind then runs on in the background.
 - Ctrl+C ends all processes of that group with the status `Interrupted`. If it is the group of the first process of the session, the shell, nothing ends. The line that it reads is dropped and the read gives `Interrupted`.
 - Ctrl+\\ ends all processes of the session except the first one. That gets rid of programs that start new groups to escape Ctrl+C.
 - Output goes through a buffer that a thread of the kernel empties a small part at a time. A writer sleeps while the buffer is full, so writing takes no more than its share of the CPU.
@@ -333,8 +334,8 @@ All give 0 if everything worked, 1 if something failed, and 2 for wrong options,
 
 | Command | Does |
 |---|---|
-| `cat [FILE…]` | Copies files to the output |
-| `cp [-r] SOURCE… TARGET` | Copies files, and with `-r` directories. Into `TARGET` if that is a directory |
+| `cat [FILE…]` | Copies files to the output. Like `grep`, refuses a file that is its output |
+| `cp [-r] SOURCE… TARGET` | Copies files, and with `-r` directories. Into `TARGET` if that is a directory. Refuses a source that would replace what an earlier one has written |
 | `echo [-n] [WORD…]` | Prints words. `-n`: no line end |
 | `grep [-c] [-i] [-n] [-v] TEXT [FILE…]` | Prints lines that contain the text. Status 1 if there are none, 2 after an error |
 | `head [-n COUNT] [FILE…]`, `tail` | Prints the first or last lines, 10 without `-n` |
@@ -343,7 +344,7 @@ All give 0 if everything worked, 1 if something failed, and 2 for wrong options,
 | `kill ID…` | Ends processes |
 | `ls [-l] [PATH…]` | Lists names in the order of their bytes. `-l`: kind and size too |
 | `mkdir [-p] PATH…` | Makes directories. `-p`: also those above, and none is an error |
-| `mv SOURCE… TARGET` | Moves or renames |
+| `mv SOURCE… TARGET` | Moves or renames, with the same rule for several sources |
 | `ps` | Lists processes |
 | `pwd` | Prints the current directory |
 | `rm [-f] [-r] PATH…` | Removes files, and with `-r` directories. `-f`: a missing one is no error |

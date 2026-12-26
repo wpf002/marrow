@@ -9,6 +9,7 @@ use user::message::describe;
 use user::process::{Command, Group, Pipe};
 use user::streams::Stream;
 
+use crate::execution::INTERRUPTED;
 use crate::grammar::Operator;
 
 const STREAMS: [Stream; 3] = [Stream::Input, Stream::Output, Stream::Error];
@@ -147,6 +148,7 @@ pub fn start(
         .start()
         .map_err(|error| match error {
             Error::NotFound if !is_path => unknown,
+            Error::Interrupted => StartError { reason: describe(error), status: INTERRUPTED },
             Error::NotFound => StartError { reason: describe(error), status: NOT_FOUND },
             error => StartError { reason: describe(error), status: NOT_STARTED },
         })
