@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::cases::BOOT_COMPLETE;
 use crate::guest::{Guest, Progress};
 use crate::ppm::{self, Image};
 use crate::qmp::MouseButton;
@@ -29,11 +30,12 @@ pub struct Desktop<'a> {
     /// For the captures.
     directory: PathBuf,
     pointer: Option<(i32, i32)>,
+    boots: usize,
 }
 
 impl<'a> Desktop<'a> {
     pub fn new(guest: &'a mut Guest, directory: &Path) -> Self {
-        Self { guest, directory: directory.to_owned(), pointer: None }
+        Self { guest, directory: directory.to_owned(), pointer: None, boots: 1 }
     }
 
     /// Looks at the screen and keeps the picture under `name`.
@@ -93,14 +95,12 @@ impl<'a> Desktop<'a> {
         })
     }
 
-    pub fn has(&mut self, text: &str) -> Result<bool, String> {
-        Ok(!text::find(&self.capture("latest")?, text).is_empty())
-    }
-
-    /// Presses the reset button of the machine.
+    /// Presses the reset button of the machine. The old picture is gone when this returns.
     pub fn restart(&mut self) -> Result<(), String> {
         self.pointer = None;
-        self.guest.qmp()?.reset()
+        self.guest.qmp()?.reset()?;
+        self.boots += 1;
+        self.guest.wait_for_lines_with(BOOT_COMPLETE, self.boots)
     }
 
     pub fn wait_until_gone(&mut self, text: &str) -> Result<(), String> {

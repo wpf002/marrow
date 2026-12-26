@@ -25,7 +25,7 @@ use crate::harness::{Expectation, NmiMoment, Startup, TestCase};
 use crate::qemu::{DEFAULT_CPU, DEFAULT_IMAGE_INTERFACE, DEFAULT_MACHINE};
 use crate::rig::Rig;
 
-const BOOT_COMPLETE: &str = "[info] boot complete";
+pub const BOOT_COMPLETE: &str = "[info] boot complete";
 const LOADER_PREFIX: &str = "[loader] ";
 const KERNEL_PREFIX: &str = "[info] ";
 /// The kernel takes its version from the same workspace.

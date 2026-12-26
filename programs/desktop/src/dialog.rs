@@ -13,6 +13,8 @@ use windows::keys::{is_enter, usage};
 const MARGIN: i32 = 24;
 const WIDTH: i32 = 440;
 const LINE: i32 = 20;
+/// Between a label and its field, so that the ring of the focus covers no letter.
+const LABEL_GAP: i32 = 4;
 
 struct LabelledField {
     label: &'static str,
@@ -136,7 +138,11 @@ impl Dialog {
             (_, Some(_)) => {}
             (key, None) => {
                 if let Some(labelled) = self.fields.get_mut(self.focus) {
+                    let length = labelled.field.text().len();
                     labelled.field.press(key, character);
+                    if labelled.field.text().len() != length {
+                        labelled.error.clear();
+                    }
                 }
             }
         }
@@ -170,7 +176,7 @@ impl Dialog {
     }
 
     /// A label, the field, and a line for an error.
-    const FIELD_HEIGHT: i32 = LINE + CONTROL_HEIGHT + LINE + 2 * GAP;
+    const FIELD_HEIGHT: i32 = LINE + LABEL_GAP + CONTROL_HEIGHT + LINE + 2 * GAP;
 
     pub fn size(&self, scale: Scale) -> (i32, i32) {
         let fields = self.fields.len() as i32 * scale.of(Self::FIELD_HEIGHT);
@@ -186,7 +192,8 @@ impl Dialog {
         let mut fields = Vec::new();
         for _ in &self.fields {
             let (area, below) = rest.split_top(scale.of(Self::FIELD_HEIGHT));
-            fields.push(area.split_top(scale.of(LINE)).1.split_top(scale.of(CONTROL_HEIGHT)).0);
+            let field = area.split_top(scale.of(LINE + LABEL_GAP)).1;
+            fields.push(field.split_top(scale.of(CONTROL_HEIGHT)).0);
             rest = below;
         }
         let mut row = inner.split_bottom(scale.of(CONTROL_HEIGHT)).1;
@@ -224,7 +231,7 @@ impl Dialog {
         for (index, (labelled, &area)) in self.fields.iter().zip(&layout.fields).enumerate() {
             let has_focus = index == self.focus && self.busy.is_none();
             let line = Rectangle::new(area.x(), area.y(), area.width(), scale.of(LINE));
-            canvas.text_in(line.moved(0, -scale.of(LINE)), labelled.label, plain, INK);
+            canvas.text_in(line.moved(0, -scale.of(LINE + LABEL_GAP)), labelled.label, plain, INK);
             labelled.field.draw(canvas, area, scale, has_focus);
             let below = line.moved(0, area.height() + scale.of(4));
             canvas.text_in(below, &labelled.error, plain, ERROR);
@@ -273,6 +280,19 @@ mod tests {
         dialog.press(usage::TAB, 0, true);
         assert_eq!(dialog.press(usage::ENTER, 0, false), Answer::Pressed(2));
         assert_eq!(dialog.press(usage::ESCAPE, 0, false), Answer::Dismissed);
+    }
+
+    #[test]
+    fn an_error_stays_until_its_field_changes() {
+        let mut dialog = login();
+        dialog.set_error(1, "Wrong name or password");
+        dialog.press(usage::LEFT, 0, false);
+        dialog.press(usage::TAB, 0, true);
+        dialog.press(LETTER, b'a', false);
+        assert_eq!(dialog.fields[1].error, "Wrong name or password");
+        dialog.press(usage::TAB, 0, false);
+        dialog.press(LETTER, b'b', false);
+        assert_eq!(dialog.fields[1].error, "");
     }
 
     #[test]

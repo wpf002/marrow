@@ -1,32 +1,30 @@
 //! The boot sequence, from the loader's jump to the end of the main thread.
 
 use crate::handoff::{self, Handoff};
-use crate::log;
-#[cfg(not(feature = "guest-tests"))]
-use crate::log::Level;
+use crate::log::{self, Level};
 use crate::memory::stack::KernelStack;
 use crate::memory::{self, MemoryError};
-use crate::{arch, drivers, error, info, memory_summary, task, time, warning};
-#[cfg(not(feature = "guest-tests"))]
 use crate::{
+    arch,
     descriptors::Descriptor,
+    drivers,
     drivers::registry::{block_devices, network_devices},
+    error,
     fs::{self, path::Path},
-    net,
+    info, memory_summary, net,
     process::log_lines::Ended,
     process::table::{Parent, Relations},
     process::{self, Argument, ProcessId, Setup, SpawnError},
-    random_numbers,
+    random_numbers, task,
     terminal::{self, TerminalId},
+    time, warning,
 };
 use bootinfo::layout::PAGE_SIZE;
 use bootinfo::{BootInfo, FramebufferInfo, MemoryRegion};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-#[cfg(not(feature = "guest-tests"))]
 const INIT_FILE: &str = "/bin/init";
 /// The current directory, and the name the program is called by.
-#[cfg(not(feature = "guest-tests"))]
 const INIT_ARGUMENTS: &[u8] = b"/\0/bin/init\0";
 
 /// # Safety
@@ -47,7 +45,8 @@ pub unsafe fn run(boot_info: *const BootInfo) -> ! {
     };
     let Handoff { info, regions } = handoff;
 
-    if let Some(framebuffer) = info.screen() {
+    let screen = screen(info);
+    if let Some(framebuffer) = &screen {
         // SAFETY: the loader mapped the framebuffer at the address in `info`, which the handoff
         // checks placed in the MMIO range. Nothing else uses that memory.
         if let Err(error) = unsafe { log::attach_screen(framebuffer) } {
@@ -59,7 +58,7 @@ pub unsafe fn run(boot_info: *const BootInfo) -> ! {
         error!("no serial output: COM1 not found");
     }
 
-    report_framebuffer(info.screen());
+    report_framebuffer(screen.as_ref());
     report_memory(regions);
 
     // SAFETY: `arch::init` loaded the kernel's descriptor tables, and the loader made `handoff`
@@ -86,6 +85,21 @@ pub unsafe fn run(boot_info: *const BootInfo) -> ! {
     unsafe { drivers::init(root_pointer(info), regions) };
 
     finish()
+}
+
+#[cfg(feature = "guest-tests")]
+fn screen(info: &BootInfo) -> Option<FramebufferInfo> {
+    let screen = info.screen().copied();
+    if crate::guest_tests::has_narrow_screen() {
+        screen.map(crate::guest_tests::narrow)
+    } else {
+        screen
+    }
+}
+
+#[cfg(not(feature = "guest-tests"))]
+fn screen(info: &BootInfo) -> Option<FramebufferInfo> {
+    info.screen().copied()
 }
 
 #[cfg(feature = "guest-tests")]
@@ -131,12 +145,19 @@ fn guard_exception_stacks() -> Result<(), MemoryError> {
 
 #[cfg(feature = "guest-tests")]
 fn finish() -> ! {
-    crate::random_numbers::start();
+    if crate::guest_tests::has_narrow_screen() {
+        run_system();
+    }
+    random_numbers::start();
     crate::guest_tests::run()
 }
 
 #[cfg(not(feature = "guest-tests"))]
 fn finish() -> ! {
+    run_system()
+}
+
+fn run_system() -> ! {
     fs::mount_root(&block_devices());
     log::write_to_screen(format_args!("Boot Complete"));
     log::write_to_serial(Level::Info, format_args!("boot complete"));
@@ -158,7 +179,6 @@ fn finish() -> ! {
 
 /// The machine goes on without it after an error. Any program can change the file, and starting it
 /// again would only repeat what went wrong.
-#[cfg(not(feature = "guest-tests"))]
 fn start_init() -> Result<ProcessId, SpawnError> {
     let path = Path::parse(INIT_FILE.as_bytes()).map_err(SpawnError::File)?;
     let relations =

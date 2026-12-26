@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::{BOOT_COMPLETE, TIME_LIMIT};
 use crate::desktop::Desktop;
@@ -75,11 +75,15 @@ pub const ALL: &[TestCase] = &[
     case("desktop-first-boot-ps2", |directory| person(directory, &[], first_boot)),
     case("desktop-first-boot-usb", |directory| person(directory, USB_INPUT, first_boot)),
     case("desktop-size-800", |directory| {
-        person(directory, &["-global", "VGA.xres=800", "-global", "VGA.yres=600"], size_800)
+        person(directory, &["-device", "VGA,xres=800,yres=600"], size_800)
     }),
     case("desktop-size-2560", |directory| {
-        person(directory, &["-global", "VGA.xres=2560", "-global", "VGA.yres=1440"], size_2560)
+        person(directory, &["-device", "VGA,xres=2560,yres=1440"], size_2560)
     }),
+    TestCase {
+        guest_test: Some("desktop-stride"),
+        ..case("desktop-stride", |directory| person(directory, &[], narrow))
+    },
     case("desktop-files", |directory| person(directory, &[], files)),
     case("desktop-login", |directory| person(directory, &[], logins)),
     case("desktop-no-mouse", |directory| person(directory, &[], keyboard_only)),
@@ -219,11 +223,35 @@ fn use_size(
     open(desktop, "Terminal")?;
     desktop.wait_for("/home/ada$")?;
     desktop.press(&["alt", "f10"])?;
-    desktop
-        .wait_for_frame("Terminal", |frame| {
-            (frame.x, frame.y, frame.width, frame.height) == (0, 0, width, height - 36 * scale)
-        })
-        .map(drop)
+    desktop.wait_for_frame("Terminal", |frame| {
+        (frame.x, frame.y, frame.width, frame.height) == (0, 0, width, height - 36 * scale)
+    })?;
+    // Far from the text and from the border.
+    let places = [(width / 4, height / 4), (width - 40, height - 80)];
+    desktop.watch("a terminal that fills its window", |image| {
+        let [inside, corner] = places.map(|(x, y)| image.pixels[y * image.width + x]);
+        (inside == corner).then_some(())
+    })
+}
+
+/// Mirrored in `kernel/src/guest_tests/runner.rs`.
+const UNUSED_PIXELS: usize = 88;
+
+/// The guest leaves the end of each row of the framebuffer alone.
+fn narrow(desktop: &mut Desktop) -> Result<(), String> {
+    create_first_user(desktop)?;
+    open(desktop, "Terminal")?;
+    desktop.wait_for("/home/ada$")?;
+    desktop.press(&["alt", "f10"])?;
+    desktop.wait_for_frame("Terminal", |frame| {
+        (frame.x, frame.y, frame.width, frame.height) == (0, 0, 1280 - UNUSED_PIXELS, 800 - 36)
+    })?;
+    let image = desktop.capture("narrow")?;
+    let mut unused = image.pixels.chunks(image.width).flat_map(|row| &row[1280 - UNUSED_PIXELS..]);
+    match unused.all(|pixel| *pixel == [0; 3]) {
+        true => Ok(()),
+        false => Err("something was drawn beside the screen".to_owned()),
+    }
 }
 
 fn size_800(desktop: &mut Desktop) -> Result<(), String> {
@@ -307,28 +335,51 @@ fn files(desktop: &mut Desktop) -> Result<(), String> {
     desktop.capture("row-error").map(drop)
 }
 
+/// Leaves the name empty, and returns how long the answer took.
+fn fail_to_log_in(desktop: &mut Desktop, name: &str) -> Result<Duration, String> {
+    log_in(desktop, name, "a wrong password")?;
+    let asked = Instant::now();
+    desktop.wait_for("Wrong name or password")?;
+    let took = asked.elapsed();
+    desktop.press(&["shift", "tab"])?;
+    for _ in 0..name.len() {
+        desktop.press(&["backspace"])?;
+    }
+    Ok(took)
+}
+
 fn logins(desktop: &mut Desktop) -> Result<(), String> {
     create_first_user(desktop)?;
     open(desktop, "Terminal")?;
     desktop.wait_for("/home/ada$")?;
     desktop.enter("echo hidden-words > secret; sync")?;
     desktop.enter(&format!("user add {OTHER_NAME}"))?;
-    desktop.wait_for("assword")?;
-    for _ in 0..3 {
-        thread::sleep(Duration::from_secs(3));
-        let is_new = desktop.has("New password")?;
-        desktop.enter(if is_new { OTHER_PASSWORD } else { PASSWORD })?;
+    for (question, answer) in [
+        ("Your Password", PASSWORD),
+        ("New Password", OTHER_PASSWORD),
+        ("Repeat Password", OTHER_PASSWORD),
+    ] {
+        desktop.wait_for(question)?;
+        desktop.enter(answer)?;
     }
+    desktop.enter("user list")?;
+    desktop.wait_for("1001  bela")?;
+    check_password_is_nowhere(desktop)?;
     desktop.click_text("Log Out")?;
+    desktop.wait_for("1 window is open")?;
     desktop.press(&["ret"])?;
-    for name in ["nobody", OTHER_NAME] {
-        log_in(desktop, name, "a wrong password")?;
-        desktop.wait_for("Wrong name or password")?;
-        desktop.press(&["shift", "tab"])?;
-        for _ in 0..10 {
-            desktop.press(&["backspace"])?;
+    for name in ["nobody", OTHER_NAME, OTHER_NAME] {
+        fail_to_log_in(desktop, name)?;
+    }
+    // The count is on the disk, so a restart gives nobody a new start.
+    desktop.restart()?;
+    for least_seconds in [1, 2, 4] {
+        let took = fail_to_log_in(desktop, OTHER_NAME)?;
+        if took < Duration::from_secs(least_seconds) {
+            return Err(format!("the answer to a repeated failure came after {took:?}"));
         }
     }
+    desktop.capture("wrong")?;
     log_in(desktop, OTHER_NAME, OTHER_PASSWORD)?;
     desktop.wait_for("Log Out")?;
     open(desktop, "Terminal")?;

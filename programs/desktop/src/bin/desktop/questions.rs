@@ -85,13 +85,9 @@ impl Shown {
 }
 
 fn login_dialog(is_new: bool) -> Dialog {
-    let (heading, message, button) = if is_new {
-        ("Create Account", "The first account is an administrator", "Create")
-    } else {
-        ("MarrowOS", "", "Log In")
-    };
+    let (heading, button) =
+        if is_new { ("Create Account", "Create") } else { ("MarrowOS", "Log In") };
     let dialog = Dialog::new(heading)
-        .message(message)
         .field("Name", Field::new("", LONGEST_NAME))
         .field("Password", Field::secret(LONGEST_PASSWORD));
     let dialog = if is_new {

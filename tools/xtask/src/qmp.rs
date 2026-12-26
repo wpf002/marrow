@@ -104,7 +104,18 @@ impl<W: Write> Client<W> {
 
     /// Starts the machine anew with the disks as they are, as its reset button does.
     pub fn reset(&mut self) -> Result<(), String> {
-        self.execute("{\"execute\":\"system_reset\"}").map(drop)
+        self.set_reboot_action("reset")?;
+        self.execute("{\"execute\":\"system_reset\"}")?;
+        // The guest itself must not restart, because that would hide how it ended.
+        self.set_reboot_action("shutdown")
+    }
+
+    fn set_reboot_action(&mut self, action: &str) -> Result<(), String> {
+        self.execute(&format!(
+            "{{\"execute\":\"set-action\",\"arguments\":{{\"reboot\":{}}}}}",
+            json::quote(action)
+        ))
+        .map(drop)
     }
 
     /// Saves the display as a PPM file. QEMU answers once the file is complete.
@@ -271,6 +282,18 @@ mod tests {
             String::from_utf8(client.commands).unwrap(),
             "{\"execute\":\"qmp_capabilities\"}\n\
              {\"execute\":\"screendump\",\"arguments\":{\"filename\":\"/a \\\"b\\\"/screen.ppm\"}}\n"
+        );
+    }
+
+    #[test]
+    fn only_a_reset_by_the_host_restarts_the_machine() {
+        let mut client = client(&"{\"return\": {}}\n".repeat(3));
+        client.reset().unwrap();
+        assert_eq!(
+            String::from_utf8(client.commands).unwrap(),
+            "{\"execute\":\"set-action\",\"arguments\":{\"reboot\":\"reset\"}}\n\
+             {\"execute\":\"system_reset\"}\n\
+             {\"execute\":\"set-action\",\"arguments\":{\"reboot\":\"shutdown\"}}\n"
         );
     }
 

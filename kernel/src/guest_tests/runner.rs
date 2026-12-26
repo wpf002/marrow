@@ -7,12 +7,18 @@ use super::{
 use crate::log::{self, Level};
 use crate::{arch, error, info, net};
 use alloc::vec::Vec;
+use bootinfo::FramebufferInfo;
 
 /// The name is mirrored in `tools/xtask/src/qemu.rs`.
 const TEST_NAME_ITEM: &str = "opt/org.marrowos/test";
 const LONGEST_TEST_NAME: usize = 64;
 /// Ends during boot, so it isn't among the tests below.
 const TEST_WITHOUT_ACPI: &str = "no-acpi";
+/// Runs the released system on a screen with unused pixels at the end of each row, which no display
+/// of QEMU has. The host judges it, so it isn't among the tests below.
+const TEST_WITH_NARROW_SCREEN: &str = "desktop-stride";
+/// Mirrored in `tools/xtask/src/cases/desktop.rs`.
+const UNUSED_PIXELS: u32 = 88;
 
 struct GuestTest {
     name: &'static str,
@@ -116,8 +122,22 @@ const TESTS: &[GuestTest] = &[
 
 /// True if the boot must act as if the firmware had no ACPI tables.
 pub fn hides_acpi() -> bool {
+    is_selected(TEST_WITHOUT_ACPI)
+}
+
+pub fn has_narrow_screen() -> bool {
+    is_selected(TEST_WITH_NARROW_SCREEN)
+}
+
+/// Leaves out the last pixels of each row, which stay part of the stride.
+pub fn narrow(mut screen: FramebufferInfo) -> FramebufferInfo {
+    screen.width = screen.width.saturating_sub(UNUSED_PIXELS);
+    screen
+}
+
+fn is_selected(test: &str) -> bool {
     let mut buffer = [0; LONGEST_TEST_NAME];
-    fw_cfg::read_text(&FwCfgPorts, TEST_NAME_ITEM, &mut buffer) == Ok(TEST_WITHOUT_ACPI)
+    fw_cfg::read_text(&FwCfgPorts, TEST_NAME_ITEM, &mut buffer) == Ok(test)
 }
 
 /// Must be called before the drivers allocate memory.
