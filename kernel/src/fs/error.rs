@@ -22,7 +22,7 @@ pub fn for_program(error: VolumeError) -> Error {
         VolumeError::IsDirectory => Error::IsDirectory,
         VolumeError::DirectoryNotEmpty => Error::DirectoryNotEmpty,
         VolumeError::DirectoryFull | VolumeError::NoSpace => Error::NoSpace,
-        VolumeError::MoveIntoItself => Error::InvalidArgument,
+        VolumeError::MoveIntoItself | VolumeError::InvalidMode => Error::InvalidArgument,
         VolumeError::FileTooLarge => Error::FileTooLarge,
     }
 }

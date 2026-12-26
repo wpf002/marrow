@@ -78,6 +78,15 @@ impl Framebuffer {
         }
     }
 
+    /// Draws pixels as [`abi::RawDisplay`] describes them, from (`x`, `y`) on. They must fit in the
+    /// row.
+    pub fn write_row(&mut self, (x, y): (usize, usize), pixels: impl Iterator<Item = u32>) {
+        for (offset, pixel) in pixels.enumerate() {
+            let [blue, green, red, _] = pixel.to_le_bytes();
+            self.write_pixel(x + offset, y, Color { red, green, blue }.encode(self.format));
+        }
+    }
+
     /// Draws a glyph with its top left corner at (`left`, `top`).
     pub fn draw_glyph(
         &mut self,

@@ -6,9 +6,8 @@
 sh: process <id> terminated
 /$ ps | grep -c sleep
 0
-/$ sh -c 'kill 1; kill 2'; echo $?
+/$ sh -c 'kill 1'; echo $?
 kill: 1: not permitted
-kill: 2: not permitted
 1
 /$ echo still here
 still here

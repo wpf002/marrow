@@ -2,7 +2,7 @@
 //! buffers.
 
 use super::files::descriptor;
-use super::{CallResult, read_bytes};
+use super::{CallResult, NO_LIMIT, read_bytes};
 use crate::descriptors::{self, Descriptor};
 use crate::memory::user_buffer::{UserBuffer, copy_from_user};
 use crate::net::sockets::{self, Socket};
@@ -14,9 +14,6 @@ use abi::{
 };
 use core::time::Duration;
 use netstack::{ConnectionId, DatagramId};
-
-/// A time limit that stands for none.
-const NO_LIMIT: u64 = u64::MAX;
 
 fn timeout(nanoseconds: u64) -> Option<Duration> {
     (nanoseconds != NO_LIMIT).then_some(Duration::from_nanos(nanoseconds))

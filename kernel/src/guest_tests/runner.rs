@@ -78,6 +78,7 @@ const TESTS: &[GuestTest] = &[
     GuestTest { name: "process-calls", body: Body::Check(processes::calls) },
     GuestTest { name: "process-terminal", body: Body::Check(processes::terminal) },
     GuestTest { name: "process-share", body: Body::Check(processes::share) },
+    GuestTest { name: "desktop-calls", body: Body::Check(processes::desktop_calls) },
     GuestTest { name: "net-calls", body: Body::Check(processes::network_calls) },
     GuestTest { name: "net-leaks", body: Body::Check(processes::network_leaks) },
     GuestTest { name: "net-idle", body: Body::Check(processes::network_idle) },

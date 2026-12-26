@@ -16,6 +16,8 @@ pub enum Error<E> {
     AlreadyExists,
     NotDirectory,
     IsDirectory,
+    /// A mode has bits without a meaning.
+    InvalidMode,
     DirectoryNotEmpty,
     DirectoryFull,
     MoveIntoItself,
@@ -65,6 +67,7 @@ impl<E: fmt::Display> fmt::Display for Error<E> {
             Self::AlreadyExists => "the name exists already",
             Self::NotDirectory => "not a directory",
             Self::IsDirectory => "is a directory",
+            Self::InvalidMode => "the mode has unknown bits",
             Self::DirectoryNotEmpty => "the directory isn't empty",
             Self::DirectoryFull => "the directory is full",
             Self::MoveIntoItself => "a directory can't be moved into itself",

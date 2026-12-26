@@ -9,7 +9,7 @@ use crate::layout::{
     height_for,
 };
 use crate::name::{Entry, Name};
-use crate::{BLOCK_SIZE, BlockDevice, Kind, NodeId};
+use crate::{Attributes, BLOCK_SIZE, BlockDevice, Kind, NodeId};
 
 /// What a search through a whole directory finds.
 struct Search {
@@ -81,7 +81,7 @@ impl<D: BlockDevice> Volume<D> {
         while let Some((index, entry)) = self.next_entry(&inode, cursor)? {
             if entry.name() == name.as_str() {
                 let target = self.entry_target(directory, &entry)?;
-                return Ok(Status { node: entry.node, kind: target.kind, size: target.size });
+                return Ok(target.status(entry.node));
             }
             cursor = index + 1;
         }
@@ -101,7 +101,16 @@ impl<D: BlockDevice> Volume<D> {
     }
 
     /// Makes an empty file or directory.
-    pub fn create(&mut self, directory: NodeId, name: Name, kind: Kind) -> Result<NodeId, D> {
+    pub fn create(
+        &mut self,
+        directory: NodeId,
+        name: Name,
+        kind: Kind,
+        attributes: Attributes,
+    ) -> Result<NodeId, D> {
+        if attributes.mode & !Attributes::MODE_BITS != 0 {
+            return Err(Error::InvalidMode);
+        }
         self.prepare_change()?;
         let inode = self.directory(directory)?;
         let search = self.search(&inode, name)?;
@@ -115,7 +124,7 @@ impl<D: BlockDevice> Volume<D> {
         let place = self.prepare_entry(directory, &inode, search.free)?;
         self.prepare_new_inode(node)?;
         let result = self
-            .add_inode(node, &Inode::empty(kind, directory.0))
+            .add_inode(node, &Inode::empty(kind, directory.0, attributes))
             .and_then(|()| self.store_entry(&place, Some(&Entry::new(name, node, kind))));
         self.finish(result)?;
         Ok(node)

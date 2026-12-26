@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use marrowfs::{BLOCK_SIZE, Error, Kind, Name, NodeId, Options, Volume};
+use marrowfs::{Attributes, BLOCK_SIZE, Error, Kind, Name, NodeId, Options, Volume};
 
 use crate::disk::{Disk, DiskError};
 
@@ -186,7 +186,7 @@ impl Operation {
         match self {
             Self::Create(path, kind) => {
                 let (directory, name) = parent(volume, path)?;
-                volume.create(directory, name, *kind).map(|_| ())
+                volume.create(directory, name, *kind, Attributes::DEFAULT).map(|_| ())
             }
             Self::Write(path, offset, data) => {
                 let file = resolve(volume, path)?;

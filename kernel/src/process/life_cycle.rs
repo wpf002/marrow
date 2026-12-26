@@ -5,7 +5,9 @@
 //! to the kernel's page tables.
 
 use super::log_lines::Killed;
-use super::table::{ChildState, Children, Parent, ProcessTable, Refusal, Relations, Resources};
+use super::table::{
+    ChildState, Children, Identity, Parent, ProcessTable, Refusal, Relations, Resources,
+};
 use super::{ProcessId, ProcessName};
 use crate::arch::exception::ExceptionFrame;
 use crate::arch::{self, user};
@@ -14,11 +16,12 @@ use crate::fs::path::Path;
 use crate::memory::user_space::{OutOfMemory, UserSpace};
 use crate::sync::{SpinLock, ThreadLock};
 use crate::task::sleep_lock::SleepLock;
-use crate::task::{self, Interrupted, JoinHandle, WaitQueue};
+use crate::task::{self, Interrupted, JoinHandle, WaitQueue, notify_pollers};
+use crate::terminal::{self, Side, TerminalId};
 use crate::{fs, info, memory, programs};
 use abi::layout::{ARGUMENTS_START, IMAGE_END, IMAGE_START, PAGE_SIZE, STACK_TOP};
 use abi::limits::IMAGE_PAGES;
-use abi::{Error, ExitStatus, RawProcessEntry};
+use abi::{Error, ExitStatus, RawProcessEntry, SYSTEM_USER};
 use core::time::Duration;
 use core::{fmt, mem};
 use elf::{ElfError, Image};
@@ -89,6 +92,8 @@ pub enum SpawnError {
     ParentEnds,
     /// The user has ended the group that the child was to join.
     GroupInterrupted,
+    /// Nobody shows the terminal of the child any more.
+    TerminalClosed,
 }
 
 impl fmt::Display for SpawnError {
@@ -105,6 +110,7 @@ impl fmt::Display for SpawnError {
             Self::NotPermitted => write!(formatter, "the parent may not use this group"),
             Self::ParentEnds => write!(formatter, "the parent ends"),
             Self::GroupInterrupted => write!(formatter, "the user has ended the group"),
+            Self::TerminalClosed => write!(formatter, "the terminal was closed"),
         }
     }
 }
@@ -141,12 +147,17 @@ pub fn spawn_image(name: &str, file: &[u8], argument: u64) -> Result<ProcessId, 
 /// Starts the executable in a file of the root filesystem.
 pub fn spawn_file(path: Path, setup: &Setup) -> Result<ProcessId, SpawnError> {
     let _loading = LOADING.lock();
-    let file = fs::with_root(|root| {
-        root.read_program(path, LARGEST_FILE as usize, memory::allocate_for_program)
+    let user = match setup.relations.parent {
+        Parent::Kernel => SYSTEM_USER,
+        Parent::Process(parent) => PROCESSES.lock().identity_of(parent).user,
+    };
+    let program = fs::with_root(|root| {
+        root.read_program(user, path, LARGEST_FILE as usize, memory::allocate_for_program)
     });
-    let file = file.map_err(SpawnError::File)?;
+    let program = program.map_err(SpawnError::File)?;
     let name = path.split_last().map_or("", |(_, name)| name.as_str());
-    spawn_executable(name, &file, setup)
+    let relations = Relations { runs_as: program.runs_as, ..setup.relations };
+    spawn_executable(name, &program.contents, &Setup { relations, ..*setup })
 }
 
 /// Starts a program of the kernel image.
@@ -183,12 +194,17 @@ fn start(id: ProcessId, image: &Image, setup: &Setup) -> Result<(), SpawnError> 
     if !PROCESSES.lock().can_start(id) {
         return Err(SpawnError::NotPermitted);
     }
+    let terminal = PROCESSES.lock().terminal(id);
+    if !terminal::is_open(terminal) {
+        return Err(SpawnError::TerminalClosed);
+    }
     let before_program = setup.before_program;
     let thread = task::spawn(THREAD_NAME, move || {
         before_program(id);
         run(id, root, entry, registers);
     })
     .map_err(|_| SpawnError::OutOfMemory)?;
+    terminal::retain(terminal, Side::Process);
     setup.descriptors.into_iter().flatten().for_each(descriptors::retain);
     let resources = Resources {
         pages: space.page_count(),
@@ -241,6 +257,25 @@ pub(crate) fn current_group() -> ProcessId {
     PROCESSES.lock().group(current())
 }
 
+pub(crate) fn current_identity() -> Identity {
+    PROCESSES.lock().identity_of(current())
+}
+
+/// The user that the current process runs as.
+pub(crate) fn current_user() -> u32 {
+    current_identity().user
+}
+
+/// The terminal of the current process.
+pub(crate) fn current_terminal() -> TerminalId {
+    PROCESSES.lock().terminal(current())
+}
+
+/// Ends all processes whose terminal this is.
+pub(crate) fn end_terminal(terminal: TerminalId) {
+    PROCESSES.lock().end_terminal(terminal, JoinHandle::interrupt);
+}
+
 /// Lets the current process change its memory.
 pub(crate) fn with_current_space<Value>(action: impl FnOnce(&mut UserSpace) -> Value) -> Value {
     let id = current();
@@ -285,16 +320,16 @@ pub enum InterruptScope {
 }
 
 /// Ends processes in the foreground. Returns whether there were any that this key can end.
-pub(crate) fn interrupt_foreground(scope: InterruptScope) -> bool {
+pub(crate) fn interrupt_foreground(terminal: TerminalId, scope: InterruptScope) -> bool {
     let mut processes = PROCESSES.lock();
     match scope {
-        InterruptScope::Group => processes.interrupt_group(JoinHandle::interrupt),
-        InterruptScope::Session => processes.interrupt_session(JoinHandle::interrupt),
+        InterruptScope::Group => processes.interrupt_group(terminal, JoinHandle::interrupt),
+        InterruptScope::Session => processes.interrupt_session(terminal, JoinHandle::interrupt),
     }
 }
 
-pub(crate) fn is_in_foreground(group: ProcessId) -> bool {
-    PROCESSES.lock().is_in_foreground(group)
+pub(crate) fn is_in_foreground(terminal: TerminalId, group: ProcessId) -> bool {
+    PROCESSES.lock().is_in_foreground(terminal, group)
 }
 
 /// Describes the process with the lowest id above `id`.
@@ -311,6 +346,7 @@ pub(crate) fn end(status: ExitStatus) -> ! {
     let space = PROCESSES.lock().take_space(id);
     drop(space);
     PROCESSES.lock().end_session_of(id, JoinHandle::interrupt);
+    let terminal = PROCESSES.lock().terminal(id);
     loop {
         let ended_child = PROCESSES.lock().finish(id, status);
         match ended_child {
@@ -318,7 +354,10 @@ pub(crate) fn end(status: ExitStatus) -> ! {
             None => break,
         }
     }
+    terminal::release(terminal, Side::Process);
     ENDINGS.wake_all();
+    // The foreground may have changed.
+    notify_pollers();
     task::exit()
 }
 

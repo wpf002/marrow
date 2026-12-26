@@ -24,6 +24,7 @@ pub fn describe(error: Error) -> &'static str {
         Error::NoSpace => "no space left",
         Error::FileTooLarge => "file too large",
         Error::Busy => "in use",
+        Error::WouldBlock => "not possible without a wait",
         Error::ReadOnly => "read-only filesystem",
         Error::DiskFailed => "the disk failed",
         Error::WritesLost => "the disk may have lost changes",

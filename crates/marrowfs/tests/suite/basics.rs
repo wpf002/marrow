@@ -1,5 +1,6 @@
 use marrowfs::{
-    BLOCK_SIZE, Error, Kind, Name, Options, Summary, Volume, VolumeId, WRITE_BYTES, format,
+    Attributes, BLOCK_SIZE, Error, Kind, Name, Options, Summary, Volume, VolumeId, WRITE_BYTES,
+    format,
 };
 
 use crate::disk::{Disk, ID};
@@ -88,7 +89,7 @@ fn a_read_takes_any_range_and_stops_at_the_end() {
 #[test]
 fn a_write_is_cut_to_the_most_that_one_takes() {
     let mut volume = mount(Disk::formatted(SMALLEST));
-    let file = volume.create(ROOT, name("a"), Kind::File).unwrap();
+    let file = volume.create(ROOT, name("a"), Kind::File, Attributes::DEFAULT).unwrap();
     assert_eq!(volume.write_at(file, 5, &vec![1; WRITE_BYTES + 1]), Ok(WRITE_BYTES));
     assert_eq!(volume.write_at(file, 1 << 50, &[]), Ok(0));
     assert_eq!(volume.status(file).unwrap().size, 5 + WRITE_BYTES as u64);
@@ -218,7 +219,10 @@ fn a_volume_can_be_mounted_without_changing_it() {
     let file = volume.lookup(ROOT, name("a")).unwrap().node;
     assert_eq!(volume.write_at(file, 0, b"x"), Err(Error::ReadOnly));
     assert_eq!(volume.truncate(file), Err(Error::ReadOnly));
-    assert_eq!(volume.create(ROOT, name("b"), Kind::File), Err(Error::ReadOnly));
+    assert_eq!(
+        volume.create(ROOT, name("b"), Kind::File, Attributes::DEFAULT),
+        Err(Error::ReadOnly)
+    );
     assert_eq!(volume.remove(ROOT, name("a")), Err(Error::ReadOnly));
     assert_eq!(volume.rename(ROOT, name("a"), ROOT, name("b")), Err(Error::ReadOnly));
     assert_eq!(volume.sync(), Ok(()));

@@ -1,6 +1,6 @@
 //! Volumes that somebody broke, by chance or on purpose.
 
-use marrowfs::{BLOCK_SIZE, Error, Kind, Name, NodeId, Options, Volume};
+use marrowfs::{Attributes, BLOCK_SIZE, Error, Kind, Name, NodeId, Options, Volume};
 
 use crate::disk::{Disk, DiskError};
 use crate::image::{ENTRY_SIZE, INODE_SIZE, Image, POINTER_SIZE, number};
@@ -98,9 +98,14 @@ impl Visitor {
                 4 => volume.remove(*directory, name),
                 5 => volume.rename(*directory, name, *other_directory, other_name),
                 6 => volume.rename(*directory, name, *other_node, other_name),
-                7 => volume.create(*node, other_name, Kind::File).map(|_| ()),
+                7 => volume.create(*node, other_name, Kind::File, Attributes::DEFAULT).map(|_| ()),
                 _ => volume
-                    .create(*directory, Name::new("new").unwrap(), Kind::Directory)
+                    .create(
+                        *directory,
+                        Name::new("new").unwrap(),
+                        Kind::Directory,
+                        Attributes::DEFAULT,
+                    )
                     .map(|_| ()),
             };
         }
@@ -549,8 +554,8 @@ fn superblocks_are_trusted_only_as_far_as_they_are_right() {
         Volume::mount(Disk::from_bytes(image.bytes.clone()), OPTIONS).err()
     };
     for (offset, value, expected) in [
-        (8, 2 | 4096 << 32, Error::UnsupportedVersion(2)),
-        (8, 1 | 512 << 32, Error::Corrupted("the superblock has another block size")),
+        (8, 3 | 4096 << 32, Error::UnsupportedVersion(3)),
+        (8, 2 | 512 << 32, Error::Corrupted("the superblock has another block size")),
         (16, 1025, Error::Corrupted("the volume is larger than its device")),
         (16, 1023, Error::Corrupted("the superblock has an impossible number of blocks")),
         (16, 1 << 40, Error::Corrupted("the superblock has an impossible number of blocks")),
@@ -582,7 +587,7 @@ fn the_last_generation_can_be_read_but_not_followed() {
     image.repair();
     let mut volume = Volume::mount(Disk::from_bytes(image.bytes), OPTIONS).unwrap();
     crate::model::compare(&mut volume, &model).unwrap();
-    volume.create(ROOT, Name::new("new").unwrap(), Kind::File).unwrap();
+    volume.create(ROOT, Name::new("new").unwrap(), Kind::File, Attributes::DEFAULT).unwrap();
     let error = Error::Corrupted("the last possible generation is reached");
     assert_eq!(volume.sync(), Err(error));
     assert!(volume.has_changes());

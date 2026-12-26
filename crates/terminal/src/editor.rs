@@ -3,7 +3,8 @@
 use crate::output::{BACK, ERASE_TO_END, NEW_LINE};
 use crate::{COLUMNS, History, Key, LINE_BYTES};
 
-/// A line gets a row of its own if fewer columns than this are left after the prompt.
+/// A line gets a row of its own if fewer columns than this are left after the prompt, or fewer than
+/// half of the row.
 const FEWEST_COLUMNS: usize = 20;
 
 /// What a key did to the line.
@@ -23,6 +24,8 @@ pub struct LineEditor {
     line: [u8; LINE_BYTES],
     length: usize,
     cursor: usize,
+    /// Columns of the terminal.
+    columns: usize,
     /// How many characters fit in the row.
     width: usize,
     /// The first character that is shown.
@@ -48,6 +51,7 @@ impl LineEditor {
             line: [0; LINE_BYTES],
             length: 0,
             cursor: 0,
+            columns: COLUMNS,
             width: 0,
             first_shown: 0,
             shown: 0,
@@ -59,19 +63,74 @@ impl LineEditor {
 
     /// Starts an empty line at a column of the row.
     pub fn start(&mut self, column: usize, output: &mut impl Extend<u8>) {
-        // The last column stays free, because terminals differ in what they do after it.
-        let left = (COLUMNS - 1).saturating_sub(column);
-        if left < FEWEST_COLUMNS {
+        self.width = self.columns_after(column).unwrap_or_else(|| {
             output.extend([NEW_LINE]);
-            self.width = COLUMNS - 1;
-        } else {
-            self.width = left;
-        }
+            self.columns - 1
+        });
         self.length = 0;
         self.cursor = 0;
         self.first_shown = 0;
         self.shown = 0;
         self.age = 0;
+    }
+
+    /// How many characters fit after a prompt. `None` if they are too few.
+    fn columns_after(&self, column: usize) -> Option<usize> {
+        // The last column stays free, because terminals differ in what they do after it.
+        let left = (self.columns - 1).saturating_sub(column);
+        (column == 0 || left >= FEWEST_COLUMNS.min(self.columns / 2)).then_some(left)
+    }
+
+    /// Sets the number of columns, which is at least two, for lines that start later.
+    pub fn set_columns(&mut self, columns: usize) {
+        self.columns = columns;
+    }
+
+    /// As [`Self::set_columns`], while a line is edited. It moves to a row of its own if its row
+    /// has become too short for what it shows, because terminals differ in what they do with that.
+    pub fn resize(&mut self, columns: usize, output: &mut impl Extend<u8>) {
+        let start = self.columns - 1 - self.width;
+        self.columns = columns;
+        match self.columns_after(start) {
+            Some(width) if self.shown <= width => self.width = width,
+            _ => {
+                output.extend([NEW_LINE]);
+                self.width = columns - 1;
+                self.first_shown = self.cursor;
+                self.shown = 0;
+            }
+        }
+        // As much as fits, with the cursor where it was before if that is possible.
+        let old_column = self.cursor - self.first_shown;
+        self.first_shown =
+            if self.length <= self.width { 0 } else { self.cursor.saturating_sub(self.width / 2) };
+        self.redraw(old_column, output);
+    }
+
+    /// Writes all that is shown, from column `position` of the line on.
+    fn redraw(&mut self, position: usize, output: &mut impl Extend<u8>) {
+        let shown = (self.length - self.first_shown).min(self.width);
+        output.extend(core::iter::repeat_n(BACK, position));
+        self.write_from(0, 0, shown, output);
+        output.extend([ERASE_TO_END]);
+        self.write_from(
+            shown,
+            self.cursor - self.first_shown,
+            self.cursor - self.first_shown,
+            output,
+        );
+        self.shown = shown;
+    }
+
+    /// Overwrites the line and everything that was kept of it.
+    pub fn wipe(&mut self) {
+        for bytes in [&mut self.line, &mut self.draft] {
+            // The compiler can't leave this out, although nothing reads the bytes any more.
+            core::hint::black_box(bytes).fill(0);
+        }
+        self.length = 0;
+        self.cursor = 0;
+        self.draft_length = 0;
     }
 
     pub fn line(&self) -> &[u8] {

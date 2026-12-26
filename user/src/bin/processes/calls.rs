@@ -3,7 +3,9 @@
 use crate::program::{NONE, SUCCESS, command, expect_end, start};
 use abi::layout::{IMAGE_START, PAGE_SIZE, STACK_TOP, USER_END};
 use abi::limits::{ARGUMENT_BYTES, PATH_BYTES};
-use abi::{Call, Error, ExitStatus, RawExitStatus, RawPipe, RawProcessEntry, RawStartRequest};
+use abi::{
+    Call, Error, ExitStatus, RawExitStatus, RawPipe, RawProcessEntry, RawStartRequest, SAME_USER,
+};
 use alloc::format;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -77,6 +79,9 @@ fn good_request() -> RawStartRequest {
         descriptors: [NONE; 3],
         flags: 0,
         group: RawStartRequest::SAME_GROUP,
+        session: RawStartRequest::SAME_SESSION,
+        user: SAME_USER,
+        reserved: 0,
     }
 }
 

@@ -6,37 +6,39 @@ no line end!
 /
 /$ ls
 bin
-/$ mkdir home home/a
-/$ cd home
-/home$ pwd
-/home
-/home$ mkdir a
+home
+system
+/$ mkdir work work/a
+/$ cd work
+/work$ pwd
+/work
+/work$ mkdir a
 mkdir: a: already exists
-/home$ mkdir -p a x/y/z ./x/../w
-/home$ ls
+/work$ mkdir -p a x/y/z ./x/../w
+/work$ ls
 a
 w
 x
-/home$ cd x/y/../../a
-/home/a$ echo one > file; echo two >> file; echo "three  words here" >>file
-/home/a$ cat file
+/work$ cd x/y/../../a
+/work/a$ echo one > file; echo two >> file; echo "three  words here" >>file
+/work/a$ cat file
 one
 two
 three  words here
-/home/a$ cat < file | cat - ./file | wc
+/work/a$ cat < file | cat - ./file | wc
 6 10 52
-/home/a$ wc file ../a/file
+/work/a$ wc file ../a/file
 3 5 26 file
 3 5 26 ../a/file
 6 10 52 total
-/home/a$ wc -l <file; wc -w file; wc -cl file
+/work/a$ wc -l <file; wc -w file; wc -cl file
 3
 5 file
 3 26 file
-/home/a$ ls -l
+/work/a$ ls -l
 file       26  file
-/home/a$ ls -l /home ..
-/home:
+/work/a$ ls -l /work ..
+/work:
 directory    a
 directory    w
 directory    x
@@ -45,39 +47,39 @@ directory    x
 directory    a
 directory    w
 directory    x
-/home/a$ ls file /home/a/file
+/work/a$ ls file /work/a/file
 file
-/home/a/file
-/home/a$ hexdump file
+/work/a/file
+/work/a$ hexdump file
 00000000  6f 6e 65 0a 74 77 6f 0a  74 68 72 65 65 20 20 77  |one.two.three  w|
 00000010  6f 72 64 73 20 68 65 72  65 0a                    |ords here.|
-/home/a$ head -n 1 file; head -n2 file | tail -n 1; tail -n1 file
+/work/a$ head -n 1 file; head -n2 file | tail -n 1; tail -n1 file
 one
 two
 three  words here
-/home/a$ head -n 0 file; tail -n 1 file ../a/file
+/work/a$ head -n 0 file; tail -n 1 file ../a/file
 file:
 three  words here
 
 ../a/file:
 three  words here
-/home/a$ grep o file; echo $?
+/work/a$ grep o file; echo $?
 one
 two
 three  words here
 0
-/home/a$ grep -n TW file; echo $?
+/work/a$ grep -n TW file; echo $?
 1
-/home/a$ grep -in TW file ../a/file
+/work/a$ grep -in TW file ../a/file
 file:2:two
 ../a/file:2:two
-/home/a$ grep -vc two file
+/work/a$ grep -vc two file
 2
-/home/a$ sort file
+/work/a$ sort file
 one
 three  words here
 two
-/home/a$ echo "10
+/work/a$ echo "10
 > 9
 > 1
 > 9" > numbers; sort -n numbers | sort -ru; sort -nr numbers
@@ -88,113 +90,115 @@ two
 9
 9
 1
-/home/a$ sort -u - numbers < numbers
+/work/a$ sort -u - numbers < numbers
 1
 10
 9
-/home/a$ cp file copy; cp copy numbers ../w; ls ../w
+/work/a$ cp file copy; cp copy numbers ../w; ls ../w
 copy
 numbers
-/home/a$ cp -r ../w ../w2 && ls ../w2 && cat ../w2/copy | head -n 1
+/work/a$ cp -r ../w ../w2 && ls ../w2 && cat ../w2/copy | head -n 1
 copy
 numbers
 one
-/home/a$ mv copy moved; mv moved numbers ../x; ls; ls ../x
+/work/a$ mv copy moved; mv moved numbers ../x; ls; ls ../x
 file
 moved
 numbers
 y
-/home/a$ rm ../x/moved ../x/numbers; rm -r ../x ../w2; rm -f nothing; ls ..
+/work/a$ rm ../x/moved ../x/numbers; rm -r ../x ../w2; rm -f nothing; ls ..
 a
 w
-/home/a$ echo out 2> errors > output; cat errors output
+/work/a$ echo out 2> errors > output; cat errors output
 out
-/home/a$ cat nothing 2>errors; cat errors
+/work/a$ cat nothing 2>errors; cat errors
 cat: nothing: not found
-/home/a$ cat nothing file > both 2>&1; cat both
+/work/a$ cat nothing file > both 2>&1; cat both
 cat: nothing: not found
 one
 two
 three  words here
-/home/a$ cat nothing 2>&1 > output | sort
+/work/a$ cat nothing 2>&1 > output | sort
 cat: nothing: not found
-/home/a$ cat nothing 2>>errors; wc -l errors
+/work/a$ cat nothing 2>>errors; wc -l errors
 2 errors
-/home/a$ true && echo yes || echo no; false && echo yes || echo no
+/work/a$ true && echo yes || echo no; false && echo yes || echo no
 yes
 no
-/home/a$ false; echo $?; true; echo $?
+/work/a$ false; echo $?; true; echo $?
 1
 0
-/home/a$ false || false || echo last && echo then
+/work/a$ false || false || echo last && echo then
 last
 then
-/home/a$ NAME="a value"; echo $NAME "${NAME}s" '$NAME' \$NAME "\$NAME"
+/work/a$ NAME="a value"; echo $NAME "${NAME}s" '$NAME' \$NAME "\$NAME"
 a value a values $NAME $NAME $NAME
-/home/a$ EMPTY=; echo $EMPTY "$EMPTY" x$EMPTY; echo $# $0
+/work/a$ EMPTY=; echo $EMPTY "$EMPTY" x$EMPTY; echo $# $0
  x
 0 sh
-/home/a$ echo a'b  c'"d  $NAME" e\ \ f # not this
+/work/a$ echo a'b  c'"d  $NAME" e\ \ f # not this
 ab  cd  a value e  f
-/home/a$ echo one |
+/work/a$ echo one |
 > cat &&
 > echo two \
 > three
 one
 two three
-/home/a$ echo 'echo $0 $# $1 "$2."
+/work/a$ echo 'echo $0 $# $1 "$2."
 > cat nothing
 > nothing
-> cd /home/w && pwd; exit 7
+> cd /work/w && pwd; exit 7
 > echo never' > script
-/home/a$ sh script "first word" second; echo $?
+/work/a$ sh script "first word" second; echo $?
 script 2 first word second.
 cat: nothing: not found
 sh: script: line 3: nothing: command not found
-/home/w
+/work/w
 7
-/home/a$ sh -c 'echo $0 $1 $2; false' name one two; echo $?
+/work/a$ sh -c 'echo $0 $1 $2; false' name one two; echo $?
 name one two
 1
-/home/a$ echo 'echo read; pwd' | sh; sh < script; echo $?
+/work/a$ echo 'echo read; pwd' | sh; sh < script; echo $?
 read
-/home/a
+/work/a
 sh 0 .
 cat: nothing: not found
 sh: standard input: line 3: nothing: command not found
-/home/w
+/work/w
 7
-/home/a$ sleep 0.1 && sleep .1 && echo slept
+/work/a$ sleep 0.1 && sleep .1 && echo slept
 slept
-/home/a$ sleep 0.2 &
+/work/a$ sleep 0.2 &
 <id>
-/home/a$ cat & echo next
+/work/a$ cat & echo next
 <id>
 next
-/home/a$ sleep 0.3
-/home/a$ ps | grep -c sleep
+/work/a$ sleep 0.3
+/work/a$ ps | grep -c sleep
 0
-/home/a$ ps | grep init; ps | head -n 1
+/work/a$ ps | grep init; ps | head -n 1
      1       0       1  <id> KiB  running  init
     ID  Parent   Group   Memory  State    Name
-/home/a$ yes no | head -n 2; echo $?
+/work/a$ yes no | head -n 2; echo $?
 no
 no
 0
-/home/a$ sync; echo $?
+/work/a$ sync; echo $?
 0
-/home/a$ help pwd; pwd --help; help nothing
+/work/a$ help pwd; pwd --help; help nothing
 pwd
 Print the current directory
 pwd
 Print the current directory
 help: nothing: no such command
-/home/a$ help | wc -l; sh --help | head -n 1
+/work/a$ help | wc -l; sh --help | head -n 1
 30
 sh [-c TEXT] [FILE [ARGUMENT...]]
-/home/a$ cd; pwd; cd /home; cd ..; pwd
+/work/a$ cd; pwd; cd /work; cd ..; pwd
 /
 /
-/$ rm -r /home; ls
+/$ rm -r /work; ls
 bin
+home
+system
 /$

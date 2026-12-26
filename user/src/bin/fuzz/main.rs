@@ -15,7 +15,7 @@ mod program {
     };
     use abi::{
         Call, Error, OpenFlags, RawDirectoryEntry, RawFileStatus, RawNetworkStatus, RawPipe,
-        RawProcessEntry, RawSocketAddresses, RawStartRequest, SocketAddress, StartFlags,
+        RawProcessEntry, RawSocketAddresses, RawStartRequest, SAME_USER, SocketAddress, StartFlags,
         decode_result, limits,
     };
     use user::files;
@@ -386,7 +386,7 @@ mod program {
 
         /// Writes a request into the scratch memory, half of the time one that could succeed.
         fn start_request(&mut self) -> u64 {
-            const FIELDS: usize = 6;
+            const FIELDS: usize = 8;
             let can_be_bad = self.random.below(2) == 0;
             let bad_fields: [bool; FIELDS] =
                 core::array::from_fn(|_| can_be_bad && self.random.below(4) == 0);
@@ -415,6 +415,9 @@ mod program {
                 } else {
                     self.pick([RawStartRequest::SAME_GROUP, RawStartRequest::NEW_GROUP])
                 },
+                session: if bad_fields[6] { self.random.below(80) } else { 0 },
+                user: if bad_fields[7] { self.random.below(2) as u32 } else { SAME_USER },
+                reserved: 0,
             };
             let place = &raw mut SCRATCH;
             // SAFETY: the request fits, any address is good enough for this, and only calls use the

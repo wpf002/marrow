@@ -23,6 +23,9 @@ fn start(table: &mut Table, parent: Parent) -> ProcessId {
     start_as(table, Relations::child_of(parent))
 }
 
+const MACHINE: TerminalId = TerminalId::MACHINE;
+const USER: u32 = 1000;
+
 /// A child that is the first of its group.
 fn leader_of(parent: ProcessId, takes_foreground: bool) -> Relations {
     Relations {
@@ -183,15 +186,15 @@ fn groups_come_from_the_parent_or_its_children() {
 }
 
 #[test]
-fn a_process_can_end_what_is_below_the_first_of_its_session() {
+fn the_system_can_end_everything_except_init() {
     let (mut table, init, shell) = with_shell();
     let other_shell = start_as(&mut table, leader_of(init, false));
     let foreign = start(&mut table, Parent::Process(other_shell));
     let [first, second] = [(); 2].map(|()| start_as(&mut table, leader_of(shell, false)));
-    for allowed in [(shell, shell), (shell, first), (first, second), (first, first)] {
+    for allowed in [(shell, shell), (first, shell), (first, second), (shell, foreign)] {
         assert_eq!(table.may_end(allowed.0, allowed.1), Some(true), "{allowed:?}");
     }
-    for refused in [(first, shell), (first, init), (init, init), (shell, foreign)] {
+    for refused in [(first, init), (init, init)] {
         assert_eq!(table.may_end(refused.0, refused.1), Some(false), "{refused:?}");
     }
     for target in [shell, other_shell, foreign, first] {
@@ -232,7 +235,8 @@ fn a_process_can_be_told_to_end_before_it_has_a_thread() {
 #[test]
 fn ctrl_c_ends_the_group_in_front_but_never_a_shell() {
     let (mut table, _, shell) = with_shell();
-    let ctrl_c = |table: &mut Table| interrupted(|interrupt| table.interrupt_group(interrupt));
+    let ctrl_c =
+        |table: &mut Table| interrupted(|interrupt| table.interrupt_group(MACHINE, interrupt));
     let in_background = start_as(&mut table, leader_of(shell, false));
     start(&mut table, Parent::Process(shell));
     assert_eq!(ctrl_c(&mut table), [], "the shell is in front");
@@ -245,7 +249,7 @@ fn ctrl_c_ends_the_group_in_front_but_never_a_shell() {
     assert_eq!(table.reserve(join, "p"), Err(Refusal::GroupInterrupted));
     table.finish(leader, ExitStatus::Interrupted);
     assert_eq!(table.reserve(join, "p"), Err(Refusal::GroupInterrupted), "nobody has waited");
-    assert!(table.is_in_foreground(shell));
+    assert!(table.is_in_foreground(MACHINE, shell));
     assert_eq!(table.ordered_end(in_background), None);
 }
 
@@ -259,9 +263,12 @@ fn a_group_gives_the_foreground_back_when_its_starter_has_nobody_left_to_wait_fo
     let left = start(&mut table, Parent::Process(second));
     start(&mut table, Parent::Process(left));
     table.finish(first, DONE);
-    assert!(table.is_in_foreground(first), "the shell waits for the second one");
+    assert!(table.is_in_foreground(MACHINE, first), "the shell waits for the second one");
     table.finish(second, DONE);
-    assert!(table.is_in_foreground(shell), "what is left has nobody who waits, nor its child");
+    assert!(
+        table.is_in_foreground(MACHINE, shell),
+        "what is left has nobody who waits, nor its child"
+    );
 }
 
 /// The program that is left behind waits for a child to which it has given the terminal.
@@ -271,9 +278,9 @@ fn a_program_that_is_left_behind_cannot_keep_the_foreground_with_a_child() {
     let script = start_as(&mut table, leader_of(shell, true));
     let left = start(&mut table, Parent::Process(script));
     let front = start_as(&mut table, leader_of(left, true));
-    assert!(table.is_in_foreground(front));
+    assert!(table.is_in_foreground(MACHINE, front));
     table.finish(script, DONE);
-    assert!(table.is_in_foreground(shell));
+    assert!(table.is_in_foreground(MACHINE, shell));
     assert_eq!(table.reserve(leader_of(left, true), "p"), Err(Refusal::NotPermitted));
 }
 
@@ -305,10 +312,10 @@ fn ctrl_backslash_ends_the_session_except_the_shell() {
     start(&mut table, Parent::Process(other_shell));
     let hidden = start_as(&mut table, leader_of(shell, false));
     let front = start_as(&mut table, leader_of(shell, true));
-    let ended = interrupted(|interrupt| table.interrupt_session(interrupt));
+    let ended = interrupted(|interrupt| table.interrupt_session(MACHINE, interrupt));
     assert_eq!(ended, [hidden.get(), front.get()]);
     let mut empty = Table::EMPTY;
-    assert!(!empty.interrupt_session(|_| {}), "nobody has the terminal");
+    assert!(!empty.interrupt_session(MACHINE, |_| {}), "nobody has the terminal");
 }
 
 #[test]
@@ -321,16 +328,16 @@ fn only_the_front_and_the_group_before_it_can_hand_over_the_foreground() {
     let inner = start_as(&mut table, leader_of(front, true));
     assert_eq!(table.reserve(leader_of(shell, true), "p"), Err(Refusal::NotPermitted));
     table.finish(inner, DONE);
-    assert!(table.is_in_foreground(front));
+    assert!(table.is_in_foreground(MACHINE, front));
     let failed = table.reserve(leader_of(shell, true), "p").unwrap();
     assert!(table.can_start(failed));
-    assert!(table.is_in_foreground(front), "nothing changes before the start");
+    assert!(table.is_in_foreground(MACHINE, front), "nothing changes before the start");
     let deeper = start_as(&mut table, leader_of(front, true));
     assert!(!table.can_start(failed), "the shell is two groups away now");
     table.cancel(failed);
-    assert!(table.is_in_foreground(deeper));
+    assert!(table.is_in_foreground(MACHINE, deeper));
     start_as(&mut table, leader_of(init, true));
-    assert!(!table.is_in_foreground(deeper));
+    assert!(!table.is_in_foreground(MACHINE, deeper));
 }
 
 #[test]
@@ -359,4 +366,155 @@ fn processes_are_listed_in_the_order_of_their_ids() {
     assert_eq!(table.next_after(u64::MAX), None);
     table.finish(ProcessId::from_number(last), DONE);
     assert_eq!(table.next_after(shell).unwrap().state, ProcessState::Ended as u32);
+}
+
+fn as_user(parent: ProcessId, user: u32) -> Relations {
+    Relations { user: Some(user), ..Relations::child_of(Parent::Process(parent)) }
+}
+
+#[test]
+fn only_the_system_chooses_users_and_sessions() {
+    let (mut table, init, shell) = with_shell();
+    let login = start_as(&mut table, Relations { session: Session::New, ..as_user(shell, USER) });
+    let identity = Identity { user: USER, started_by: SYSTEM_USER, charged_to: USER };
+    assert_eq!(table.identity_of(login), identity);
+    let child = start(&mut table, Parent::Process(login));
+    assert_eq!(table.identity_of(child), Identity { started_by: USER, ..identity });
+    let of_child = Relations::child_of(Parent::Process(child));
+    for session in [Session::New, Session::Of(login), Session::Of(shell)] {
+        let refused = table.reserve(Relations { session, ..of_child }, "p");
+        assert_eq!(refused, Err(Refusal::NotPermitted), "{session:?}");
+    }
+    for user in [USER, SYSTEM_USER] {
+        assert_eq!(table.reserve(as_user(child, user), "p"), Err(Refusal::NotPermitted));
+    }
+
+    let of_init = Relations::child_of(Parent::Process(init));
+    let joined = start_as(&mut table, Relations { session: Session::Of(login), ..of_init });
+    let no_first = Relations { session: Session::Of(joined), ..of_init };
+    assert_eq!(table.reserve(no_first, "p"), Err(Refusal::NotPermitted));
+    let threads = RefCell::new(Vec::new());
+    table.end_session_of(login, |thread| threads.borrow_mut().push(*thread));
+    assert_eq!(threads.into_inner(), [child.get(), joined.get()], "whoever they run as");
+    table.finish(login, DONE);
+    let late = Relations { session: Session::Of(login), ..of_init };
+    assert_eq!(table.reserve(late, "p"), Err(Refusal::NotPermitted));
+}
+
+#[test]
+fn a_program_can_run_as_the_owner_of_its_file_for_whoever_starts_it() {
+    let (mut table, _, shell) = with_shell();
+    let login = start_as(&mut table, as_user(shell, USER));
+    let of_login = Relations::child_of(Parent::Process(login));
+    let admin = start_as(&mut table, Relations { runs_as: Some(SYSTEM_USER), ..of_login });
+    let identity = Identity { user: SYSTEM_USER, started_by: USER, charged_to: USER };
+    assert_eq!(table.identity_of(admin), identity);
+    let below = start(&mut table, Parent::Process(admin));
+    let expected = Identity { started_by: SYSTEM_USER, ..identity };
+    assert_eq!(table.identity_of(below), expected, "the user's limits still count");
+    let other = start_as(&mut table, as_user(admin, USER + 1));
+    assert_eq!(table.identity_of(other).charged_to, USER + 1);
+}
+
+#[test]
+fn a_user_has_a_share_of_the_processes() {
+    let (mut table, _, shell) = with_shell();
+    let login = start_as(&mut table, as_user(shell, USER));
+    let runner = start(&mut table, Parent::Process(login));
+    let of_runner =
+        Relations { runs_as: Some(SYSTEM_USER), ..Relations::child_of(Parent::Process(runner)) };
+    let mut parents = vec![login, runner];
+    while parents.len() < USER_PROCESSES {
+        let parent = parents[parents.len() / 8];
+        parents
+            .push(start_as(&mut table, Relations { parent: Parent::Process(parent), ..of_runner }));
+    }
+    let last = *parents.last().unwrap();
+    let too_many = Relations::child_of(Parent::Process(last));
+    assert_eq!(table.reserve(too_many, "p"), Err(Refusal::LimitReached));
+    start_as(&mut table, as_user(shell, USER + 1));
+    start(&mut table, Parent::Process(shell));
+    let parent = table.finish(last, DONE);
+    assert_eq!(parent, None);
+    assert_eq!(table.reserve(as_user(shell, USER), "p"), Err(Refusal::LimitReached), "it counts");
+}
+
+#[test]
+fn users_can_end_only_their_own_programs() {
+    let (mut table, init, shell) = with_shell();
+    let login = start_as(&mut table, as_user(shell, USER));
+    let own = start_as(&mut table, as_user(shell, USER));
+    let foreign = start_as(&mut table, as_user(shell, USER + 1));
+    let admin =
+        Relations { runs_as: Some(SYSTEM_USER), ..Relations::child_of(Parent::Process(login)) };
+    let admin = start_as(&mut table, admin);
+    let cases = [(own, true), (login, true), (foreign, false), (admin, false), (init, false)];
+    for (target, expected) in cases {
+        assert_eq!(table.may_end(login, target), Some(expected), "{target}");
+    }
+    for (target, expected) in [(own, true), (foreign, true), (init, false)] {
+        assert_eq!(table.may_end(shell, target), Some(expected), "{target}");
+    }
+}
+
+/// A shell in a window, and a program that it has in front.
+fn with_window(table: &mut Table, desktop: ProcessId) -> (ProcessId, ProcessId) {
+    let relations =
+        Relations { own_terminal: Some(WINDOW), user: Some(USER), ..leader_of(desktop, false) };
+    let shell = start_as(table, relations);
+    (shell, start_as(table, leader_of(shell, true)))
+}
+
+const WINDOW: TerminalId = TerminalId::for_test(1);
+
+#[test]
+fn every_terminal_has_a_foreground_of_its_own() {
+    let (mut table, _, desktop) = with_shell();
+    let (shell, front) = with_window(&mut table, desktop);
+    let first = start_as(&mut table, leader_of(desktop, true));
+    assert!(table.is_in_foreground(WINDOW, front) && table.is_in_foreground(MACHINE, first));
+    assert!(!table.is_in_foreground(MACHINE, front) && !table.is_in_foreground(WINDOW, first));
+    let ended = interrupted(|interrupt| table.interrupt_group(WINDOW, interrupt));
+    assert_eq!(ended, [front.get()]);
+    table.finish(front, ExitStatus::Interrupted);
+    assert!(table.is_in_foreground(WINDOW, shell));
+    assert_eq!(interrupted(|interrupt| table.interrupt_group(WINDOW, interrupt)), []);
+    let hidden = start_as(&mut table, leader_of(shell, false));
+    let again = start_as(&mut table, leader_of(shell, true));
+    let ended = interrupted(|interrupt| table.interrupt_session(WINDOW, interrupt));
+    assert_eq!(ended, [hidden.get(), again.get()], "neither the shell nor other terminals");
+
+    let threads = RefCell::new(Vec::new());
+    table.end_terminal(WINDOW, |thread| threads.borrow_mut().push(*thread));
+    assert_eq!(threads.into_inner(), [shell.get(), hidden.get(), again.get()]);
+    assert_eq!(table.ordered_end(first), None);
+    table.finish(shell, ExitStatus::Terminated);
+    assert!(!table.is_in_foreground(WINDOW, shell));
+}
+
+#[test]
+fn users_can_only_give_away_a_window_that_nobody_uses() {
+    let (mut table, _, desktop) = with_shell();
+    let (shell, _) = with_window(&mut table, desktop);
+    let give = |terminal| Relations { own_terminal: Some(terminal), ..leader_of(shell, false) };
+    assert_eq!(table.reserve(give(WINDOW), "p"), Err(Refusal::NotPermitted));
+    assert_eq!(table.reserve(give(MACHINE), "p"), Err(Refusal::NotPermitted));
+    let other = TerminalId::for_test(2);
+    let inner = start_as(&mut table, give(other));
+    assert!(table.is_in_foreground(other, inner));
+    assert_eq!(table.terminal(inner), other);
+}
+
+#[test]
+fn ctrl_c_between_two_stages_of_a_pipeline_stops_it() {
+    let (mut table, _, shell) = with_shell();
+    let first = start_as(&mut table, leader_of(shell, true));
+    let join =
+        Relations { group: Group::OfChild(first), ..Relations::child_of(Parent::Process(shell)) };
+    table.finish(first, DONE);
+    assert!(table.is_in_foreground(MACHINE, shell));
+    assert_eq!(interrupted(|interrupt| table.interrupt_group(MACHINE, interrupt)), []);
+    assert_eq!(table.reserve(join, "p"), Err(Refusal::GroupInterrupted));
+    let next = start_as(&mut table, leader_of(shell, true));
+    assert!(table.is_in_foreground(MACHINE, next), "the next line isn't stopped");
 }

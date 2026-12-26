@@ -44,6 +44,13 @@ name = "bootinfo"
 version = "0.1.0"
 
 [[package]]
+name = "chacha20"
+version = "0.1.0"
+dependencies = [
+ "abi",
+]
+
+[[package]]
 name = "crc32"
 version = "0.1.0"
 
@@ -109,6 +116,7 @@ dependencies = [
  "abi",
  "acpi",
  "bootinfo",
+ "chacha20",
  "diskimage",
  "elf",
  "font",
@@ -139,6 +147,7 @@ name = "netstack"
 version = "0.1.0"
 dependencies = [
  "abi",
+ "chacha20",
  "random",
 ]
 
