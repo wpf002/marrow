@@ -64,6 +64,8 @@ pub struct Setup<'a> {
     /// As QEMU's `-drive if=` takes it.
     pub image_interface: &'a str,
     pub serial_log: &'a Path,
+    /// Where QEMU listens for whoever types at the serial port.
+    pub serial_socket: &'a Path,
     /// As QEMU's `-machine` takes it.
     pub machine: &'a str,
     /// As QEMU's `-cpu` takes it.
@@ -75,8 +77,8 @@ pub struct Setup<'a> {
     pub extra_arguments: &'a [String],
 }
 
-/// A supervised machine without a window that writes its serial port to a file and speaks QMP on
-/// stdio.
+/// A supervised machine without a window that writes its serial port to a file, takes input for it at
+/// a socket and speaks QMP on stdio.
 pub fn headless_command(setup: &Setup) -> Result<Command, String> {
     supervisor::wrap(&headless_qemu(setup)?)
 }
@@ -85,7 +87,13 @@ fn headless_qemu(setup: &Setup) -> Result<Command, String> {
     let drive = format!("if={},file={}", setup.image_interface, option_value(setup.image)?);
     let mut command = base_command(setup.firmware, &drive, setup.machine, setup.cpu, setup.memory)?;
     command.args(["-display", "none"]);
-    command.args(["-chardev", &format!("file,id=serial,path={}", option_value(setup.serial_log)?)]);
+    // The log is complete whether anybody is connected to the socket or not.
+    let serial = format!(
+        "socket,id=serial,server=on,wait=off,path={},logfile={}",
+        option_value(setup.serial_socket)?,
+        option_value(setup.serial_log)?
+    );
+    command.args(["-chardev", &serial]);
     command.args(["-serial", "chardev:serial"]);
     command.args(["-qmp", "stdio"]);
     // The supervisor can't stop QEMU if both `xtask` processes are killed at once.
@@ -159,6 +167,7 @@ mod tests {
             image: Path::new("/my disk,1.img"),
             image_interface: "virtio",
             serial_log: Path::new("/logs/x,y/serial.log"),
+            serial_socket: Path::new("/tmp/a,b.sock"),
             machine: "q35,acpi=off",
             cpu: "max,smap=off",
             memory,
@@ -188,7 +197,9 @@ mod tests {
         let contains = |expected: &str| arguments.iter().any(|argument| argument == expected);
         assert!(contains("if=pflash,format=raw,readonly=on,file=/fw/a,,b.fd"));
         assert!(contains("format=raw,if=virtio,file=/my disk,,1.img"));
-        assert!(contains("file,id=serial,path=/logs/x,,y/serial.log"));
+        assert!(contains(
+            "socket,id=serial,server=on,wait=off,path=/tmp/a,,b.sock,logfile=/logs/x,,y/serial.log"
+        ));
         assert!(arguments.windows(2).any(|pair| pair == ["-display", "none"]));
     }
 }

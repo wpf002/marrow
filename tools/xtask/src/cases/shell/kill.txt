@@ -1,0 +1,15 @@
+/$ sleep 100 &
+<id>
+/$ ps | grep -c sleep
+1
+/$ kill <id> && sleep 0.3
+sh: process <id> terminated
+/$ ps | grep -c sleep
+0
+/$ sh -c 'kill 1; kill 2'; echo $?
+kill: 1: not permitted
+kill: 2: not permitted
+1
+/$ echo still here
+still here
+/$

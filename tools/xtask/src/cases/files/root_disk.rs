@@ -17,7 +17,8 @@ use crate::root_volume::{PartitionFile, open_root};
 
 pub type Root = Volume<PartitionFile>;
 
-const PROGRAM: &str = "/bin/hello";
+/// What the kernel starts after the boot.
+const PROGRAM: &str = "/bin/init";
 const PARTITION_START: u64 = ROOT_FIRST_BLOCK * diskimage::BLOCK_SIZE as u64;
 
 /// Mounts the root filesystem to read it, and checks all of it.
@@ -35,7 +36,7 @@ fn name(text: &str) -> Result<Name<'_>, String> {
 }
 
 /// `None` if there is nothing with this path.
-fn find(root: &mut Root, path: &str) -> Result<Option<Status>, String> {
+pub fn find(root: &mut Root, path: &str) -> Result<Option<Status>, String> {
     let mut status = root.status(Root::ROOT).map_err(|error| error.to_string())?;
     for part in path.split('/').filter(|part| !part.is_empty()) {
         status = match root.lookup(status.node, name(part)?) {
@@ -47,7 +48,7 @@ fn find(root: &mut Root, path: &str) -> Result<Option<Status>, String> {
     Ok(Some(status))
 }
 
-fn read_file(root: &mut Root, path: &str) -> Result<Vec<u8>, String> {
+pub fn read_file(root: &mut Root, path: &str) -> Result<Vec<u8>, String> {
     let status = find(root, path)?.ok_or_else(|| format!("there is no {path}"))?;
     let mut contents = vec![0; status.size as usize];
     let count = root
@@ -66,7 +67,7 @@ fn pattern(seed: u64, byte_length: usize) -> Vec<u8> {
     bytes
 }
 
-fn check_file(root: &mut Root, path: &str, expected: &[u8]) -> Result<(), String> {
+pub fn check_file(root: &mut Root, path: &str, expected: &[u8]) -> Result<(), String> {
     let contents = read_file(root, path)?;
     if contents == expected {
         return Ok(());
@@ -123,6 +124,13 @@ fn write_file(root: &mut Root, path: &str, contents: &[u8]) -> Result<(), String
     Ok(())
 }
 
+/// Adds a file to the top directory of an image.
+pub fn add_file(image: &Path, path: &str, contents: &[u8]) -> Result<(), String> {
+    let mut root = open_root(image, false)?;
+    write_file(&mut root, path, contents)?;
+    root.sync().map_err(|error| format!("cannot write {path}: {error}"))
+}
+
 /// Adds an intact file, a directory with a damaged block, which only its reader notices, and a file
 /// with a damaged inode, which the mount finds.
 pub fn break_volume(image: &Path) -> Result<(), String> {
@@ -150,19 +158,45 @@ pub fn break_volume(image: &Path) -> Result<(), String> {
     })
 }
 
-/// Damages the contents of the program that the kernel starts during boot.
+/// Damages the contents of the program that the kernel starts first.
 pub fn break_program(image: &Path) -> Result<(), String> {
     let program = read_file(&mut open_root(image, true)?, PROGRAM)?;
     let block = program.get(..BLOCK_SIZE).ok_or("the program is shorter than a block")?;
     change_partition(image, |partition| flip_byte_of(partition, block))
 }
 
-/// Puts `code` where the program that the kernel starts during boot begins. The volume and the file
+/// Puts `code` where the program that the kernel starts first begins. The volume and the file
 /// stay valid.
 pub fn replace_program_start(image: &Path, code: &[u8]) -> Result<(), String> {
+    let start = program_start(&read_file(&mut open_root(image, true)?, PROGRAM)?)?;
+    change_program(image, start, code)
+}
+
+/// Makes the program something that is no executable. The volume stays valid.
+pub fn replace_program_kind(image: &Path) -> Result<(), String> {
+    change_program(image, 0, b"text")
+}
+
+pub fn remove_program(image: &Path) -> Result<(), String> {
     let mut root = open_root(image, false)?;
-    let program = read_file(&mut root, PROGRAM)?;
-    let elf = elf::Image::parse(&program, IMAGE_START..IMAGE_END)
+    let (directory, file) = PROGRAM.rsplit_once('/').ok_or("the program has no directory")?;
+    let directory = find(&mut root, directory)?.ok_or("the directory is missing")?.node;
+    root.remove(directory, name(file)?)
+        .and_then(|_| root.sync())
+        .map_err(|error| format!("cannot remove {PROGRAM}: {error}"))
+}
+
+/// A copy of the first program that begins with `code`.
+pub fn program_with(image: &Path, code: &[u8]) -> Result<Vec<u8>, String> {
+    let mut program = read_file(&mut open_root(image, true)?, PROGRAM)?;
+    let start = program_start(&program)?;
+    program[start..start + code.len()].copy_from_slice(code);
+    Ok(program)
+}
+
+/// Where the first instruction is in the file.
+fn program_start(program: &[u8]) -> Result<usize, String> {
+    let elf = elf::Image::parse(program, IMAGE_START..IMAGE_END)
         .map_err(|error| format!("{PROGRAM}: {error}"))?;
     let start = elf
         .segments()
@@ -173,8 +207,13 @@ pub fn replace_program_start(image: &Path, code: &[u8]) -> Result<(), String> {
             Some(first.addr() - program.as_ptr().addr())
         })
         .ok_or("the program has no code at its entry point")?;
+    Ok(start)
+}
+
+fn change_program(image: &Path, start: usize, bytes: &[u8]) -> Result<(), String> {
+    let mut root = open_root(image, false)?;
     let file = find(&mut root, PROGRAM)?.ok_or("the program is missing")?.node;
-    root.write_at(file, start as u64, code)
+    root.write_at(file, start as u64, bytes)
         .and_then(|_| root.sync())
         .map_err(|error| format!("cannot change {PROGRAM}: {error}"))
 }

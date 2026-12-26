@@ -17,7 +17,8 @@ const INTERACTIVE_MEMORY: &str = "512M";
 /// Boots `disk` in a window until the user closes it, after putting the system of `image` on it.
 /// What the system writes stays there.
 ///
-/// QEMU replaces this process, so it gets the terminal and every signal meant for `xtask`. This
+/// QEMU replaces this process, so it gets the terminal and every signal meant for `xtask`. What is
+/// typed in the terminal goes to the serial port of the guest. This
 /// returns only if QEMU can't be started.
 pub fn run_interactive(image: &Path, disk: &Path) -> Result<(), String> {
     let lock = DiskLock::take(disk)?;
@@ -30,6 +31,8 @@ pub fn run_interactive(image: &Path, disk: &Path) -> Result<(), String> {
         DEFAULT_CPU,
         INTERACTIVE_MEMORY,
     )?;
-    command.args(["-serial", "stdio"]);
+    // Without this, Ctrl+C would end QEMU. Now it arrives in the guest like every other key.
+    command.args(["-chardev", "stdio,id=serial,signal=off", "-serial", "chardev:serial"]);
+    println!("This terminal is the serial port of the system. Close its window to stop it.");
     Err(format!("cannot start {QEMU}: {}", command.exec()))
 }

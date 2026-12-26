@@ -1,0 +1,7 @@
+/$ mkdir notes
+/$ cd notes
+/notes$ echo one > list; echo two >> list
+/notes$ echo three > draft; mv draft renamed
+/notes$ echo gone > deleted; rm deleted
+/notes$ sync
+/notes$

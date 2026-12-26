@@ -4,6 +4,7 @@ mod devices;
 mod files;
 mod input;
 mod network;
+mod shell;
 mod storage;
 mod user;
 
@@ -14,19 +15,20 @@ use bootinfo::layout;
 
 use crate::evidence::Evidence;
 use crate::fault::{ExpectedFault, Hit, Target};
+use crate::guest::Guest;
+use crate::guest::session::{FIRST_PROMPT, INIT_LINE, Session};
 use crate::harness::{Expectation, TestCase};
 use crate::qemu::{DEFAULT_CPU, DEFAULT_IMAGE_INTERFACE, DEFAULT_MACHINE};
+use crate::rig::Rig;
 
 const BOOT_COMPLETE: &str = "[info] boot complete";
 const LOADER_PREFIX: &str = "[loader] ";
 const KERNEL_PREFIX: &str = "[info] ";
 /// The kernel takes its version from the same workspace.
 const SCREEN_TITLE: &str = concat!("MarrowOS ", env!("CARGO_PKG_VERSION"));
-/// The program that the kernel starts during boot is the first process.
-const HELLO_LINE: &str = "[user] 1 hello: Hello from user space";
-/// Follows once the kernel has started it from the root filesystem, not from its own image.
-const PROGRAM_FILE_LINE: &str = "[info] process 1 runs /bin/hello from the root filesystem";
 const SCREEN_COMPLETE: &str = "Boot Complete";
+/// The first prompt of the shell without the space at its end.
+const SCREEN_PROMPT: &str = "/$";
 
 const MEMORY_LINE_START: &str = "[info] memory ";
 const MEMORY_LINE_UNIT: &str = " MiB usable";
@@ -62,6 +64,7 @@ pub fn all() -> impl Iterator<Item = &'static TestCase> {
         .chain(files::ALL)
         .chain(input::ALL)
         .chain(network::ALL)
+        .chain(shell::all())
 }
 
 const KERNEL_CASES: &[TestCase] = &[
@@ -94,6 +97,7 @@ const KERNEL_CASES: &[TestCase] = &[
     TestCase {
         expectation: Expectation::Error {
             line: "[error] can't start the timer: the firmware reported no ACPI root pointer",
+            check: |_| Ok(()),
         },
         ..check_case("no-acpi", "no-acpi", "", DEFAULT_MEMORY)
     },
@@ -242,7 +246,7 @@ const KERNEL_CASES: &[TestCase] = &[
     check_case("kernel-entry", "kernel-entry", "[info] test passed: kernel-entry", DEFAULT_MEMORY),
 ];
 
-/// A case that boots the released image in the default machine.
+/// A case that boots the released image in the default machine until the shell shows its prompt.
 const fn boot_case(name: &'static str, check: fn(&Evidence) -> Result<(), String>) -> TestCase {
     TestCase {
         name,
@@ -251,7 +255,7 @@ const fn boot_case(name: &'static str, check: fn(&Evidence) -> Result<(), String
         cpu: DEFAULT_CPU,
         memory: DEFAULT_MEMORY,
         image_interface: DEFAULT_IMAGE_INTERFACE,
-        rig: None,
+        rig: Some(|_| Ok(Box::new(UntilPrompt))),
         earlier_boots: &[],
         time_limit: TIME_LIMIT,
         is_timed: false,
@@ -272,6 +276,7 @@ const fn check_case(
     TestCase {
         guest_test: Some(guest_test),
         memory,
+        rig: None,
         // The harness has already refused any error line.
         expectation: Expectation::Completion { line: passed, check: |_| Ok(()) },
         ..boot_case(name, check_boot)
@@ -282,6 +287,7 @@ const fn check_case(
 const fn fault_case(name: &'static str, expected: ExpectedFault) -> TestCase {
     TestCase {
         guest_test: Some(name),
+        rig: None,
         expectation: Expectation::Fault(expected),
         ..boot_case(name, check_boot)
     }
@@ -303,26 +309,36 @@ fn usable_mib(line: &str) -> Option<u64> {
     number.parse().ok()
 }
 
+/// Adds nothing to the machine, and holds the case until the shell can be used.
+struct UntilPrompt;
+
+impl Rig for UntilPrompt {
+    fn arguments(&self) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
+
+    fn exercise(&mut self, guest: &mut Guest) -> Result<(), String> {
+        await_prompt(guest)
+    }
+}
+
+fn await_prompt(guest: &mut Guest) -> Result<(), String> {
+    Session::start(guest).map(drop)
+}
+
+/// The shell must have shown its prompt on serial and on the screen, and nothing else.
 fn check_boot(evidence: &Evidence) -> Result<(), String> {
-    check_boot_lines(evidence, &[(PROGRAM_FILE_LINE, 1), (HELLO_LINE, 1)])
+    check_boot_lines(evidence, &[INIT_LINE, FIRST_PROMPT])?;
+    let last = evidence.screen.iter().rfind(|line| !line.is_empty());
+    if last.is_some_and(|line| line == SCREEN_PROMPT) {
+        Ok(())
+    } else {
+        Err(format!("the last screen line is {last:?}, not {SCREEN_PROMPT:?}"))
+    }
 }
 
-/// The kernel has the program in its own image for this case.
-fn check_boot_without_root(evidence: &Evidence) -> Result<(), String> {
-    check_boot_lines(evidence, &[(PROGRAM_FILE_LINE, 0), (HELLO_LINE, 1)])
-}
-
-fn check_boot_with_damaged_program(evidence: &Evidence) -> Result<(), String> {
-    check_boot_lines(evidence, &[(PROGRAM_FILE_LINE, 0), (HELLO_LINE, 0)])
-}
-
-/// Only the program's own output is missing.
-fn check_boot_with_bad_program(evidence: &Evidence) -> Result<(), String> {
-    check_boot_lines(evidence, &[(PROGRAM_FILE_LINE, 1), (HELLO_LINE, 0)])
-}
-
-/// Each of the lines must be on serial as often as its number says.
-fn check_boot_lines(evidence: &Evidence, expected: &[(&str, usize)]) -> Result<(), String> {
+/// `last` must be all that is on serial after the kernel has booted.
+fn check_boot_lines(evidence: &Evidence, last: &[&str]) -> Result<(), String> {
     for prefix in [LOADER_PREFIX, KERNEL_PREFIX] {
         if !evidence.serial.iter().any(|line| line.starts_with(prefix)) {
             return Err(format!("no serial line starts with {prefix:?}"));
@@ -331,15 +347,12 @@ fn check_boot_lines(evidence: &Evidence, expected: &[(&str, usize)]) -> Result<(
     if !evidence.serial.iter().any(|line| line == ALL_PROTECTIONS) {
         return Err(format!("no serial line is {ALL_PROTECTIONS:?}"));
     }
-    for &(expected, expected_count) in expected {
-        let count = evidence.serial.iter().filter(|line| *line == expected).count();
-        if count != expected_count {
-            return Err(format!("{count} serial lines are {expected:?}, not {expected_count}"));
-        }
-    }
-    let last_line = evidence.serial.iter().rfind(|line| !line.is_empty());
-    if last_line.is_none_or(|line| line != BOOT_COMPLETE) {
-        return Err(format!("the last serial line is {last_line:?}, not {BOOT_COMPLETE:?}"));
+    let complete = evidence.serial.iter().position(|line| line == BOOT_COMPLETE);
+    let complete = complete.ok_or_else(|| format!("no serial line is {BOOT_COMPLETE:?}"))?;
+    let rest = evidence.serial[complete + 1..].iter().filter(|line| !line.is_empty());
+    let rest: Vec<&String> = rest.collect();
+    if rest != last {
+        return Err(format!("after {BOOT_COMPLETE:?}, serial has {rest:?}, not {last:?}"));
     }
     let (title, rest) = evidence.screen.split_first().ok_or("the screen has no text rows")?;
     if title != SCREEN_TITLE {
@@ -385,60 +398,48 @@ mod tests {
         "[loader] start",
         "[info] kernel",
         "[info] protections: WP NXE SMEP SMAP UMIP",
-        "[info] process 1 runs /bin/hello from the root filesystem",
-        "[user] 1 hello: Hello from user space",
         "[info] boot complete",
+        "[info] process 1 runs /bin/init from the root filesystem",
+        "/$ ",
     ];
+    const SCREEN: [&str; 4] = ["MarrowOS 0.1.0", "Boot Complete", "/$", ""];
 
     #[test]
     fn a_full_boot_passes() {
-        let screen = ["MarrowOS 0.1.0", "", "Boot Complete", ""];
-        assert_eq!(check_boot(&evidence(&SERIAL, &screen)), Ok(()));
+        assert_eq!(check_boot(&evidence(&SERIAL, &SCREEN)), Ok(()));
     }
 
     #[test]
     fn each_missing_piece_fails() {
-        let screen = ["MarrowOS 0.1.0", "Boot Complete"];
         let error =
             |serial: &[&str], screen: &[&str]| check_boot(&evidence(serial, screen)).unwrap_err();
-        assert!(error(&SERIAL[2..], &screen).contains("\"[loader] \""));
-        assert!(error(&SERIAL[..2], &screen).contains("\"[info] \""));
-        assert!(error(&SERIAL[..3], &screen).contains("protections"));
-        assert!(error(&SERIAL[..4], &screen).contains("0 serial lines are"));
-        assert!(error(&SERIAL[..5], &screen).contains("0 serial lines are"));
-        assert!(error(&SERIAL[..6], &screen).contains("last serial line"));
+        assert!(error(&SERIAL[2..], &SCREEN).contains("\"[loader] \""));
+        assert!(error(&SERIAL[..2], &SCREEN).contains("\"[info] \""));
+        assert!(error(&SERIAL[..3], &SCREEN).contains("protections"));
+        assert!(error(&SERIAL[..4], &SCREEN).contains("no serial line is"));
+        assert!(error(&SERIAL[..5], &SCREEN).contains("serial has []"));
+        assert!(error(&SERIAL[..6], &SCREEN).contains("serial has"));
         assert!(error(&SERIAL, &[]).contains("no text rows"));
-        assert!(error(&SERIAL, &["MarrowOS 0.1", "Boot Complete"]).contains("screen line 1"));
-        assert!(error(&SERIAL, &["MarrowOS 0.1.0", "Boot Complete."]).contains("after the first"));
+        assert!(error(&SERIAL, &["MarrowOS 0.1", "Boot Complete", "/$"]).contains("line 1"));
+        assert!(error(&SERIAL, &["MarrowOS 0.1.0", "Boot Complete.", "/$"]).contains("the first"));
+        assert!(error(&SERIAL, &SCREEN[..2]).contains("last screen line"));
     }
 
     #[test]
-    fn a_boot_without_the_file_must_not_claim_to_have_it() {
-        let screen = ["MarrowOS 0.1.0", "Boot Complete"];
-        let with_file = evidence(&SERIAL, &screen);
-        let mut serial = SERIAL.to_vec();
-        serial.remove(4);
-        let with_own_program = evidence(&serial, &screen);
-        serial.remove(4);
-        let without_program = evidence(&serial, &screen);
-        assert!(check_boot_without_root(&with_file).is_err());
-        assert_eq!(check_boot_without_root(&with_own_program), Ok(()));
-        assert!(check_boot_with_damaged_program(&with_own_program).is_err());
-        assert_eq!(check_boot_with_damaged_program(&without_program), Ok(()));
-        assert!(check_boot_with_bad_program(&with_file).is_err());
-        assert!(check_boot_with_bad_program(&without_program).is_err());
-        let mut serial = SERIAL.to_vec();
-        serial.remove(5);
-        assert_eq!(check_boot_with_bad_program(&evidence(&serial, &screen)), Ok(()));
+    fn anything_else_after_the_boot_fails() {
+        for index in 5..=SERIAL.len() {
+            let mut serial = SERIAL.to_vec();
+            serial.insert(index, "init: the shell ended, starting it again");
+            assert!(check_boot(&evidence(&serial, &SCREEN)).is_err(), "{index}");
+        }
     }
 
     #[test]
     fn a_large_machine_must_report_its_memory() {
-        let screen = ["MarrowOS 0.1.0", "Boot Complete"];
         let check = |memory_line: &str| {
             let mut serial = SERIAL.to_vec();
             serial.insert(3, memory_line);
-            check_large_boot(&evidence(&serial, &screen))
+            check_large_boot(&evidence(&serial, &SCREEN))
         };
         assert_eq!(check("[info] memory 5121 MiB usable, 9 regions"), Ok(()));
         assert!(check("[info] memory 5120 MiB usable, 9 regions").unwrap_err().contains("5120"));

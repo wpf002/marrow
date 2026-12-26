@@ -11,7 +11,8 @@ Usage: cargo xtask <command>
   image --loader <path> --kernel <path> --program <path>... --out <path>
       Write a bootable raw GPT disk image. Each --program becomes a file in /bin
   run --image <path> --disk <path>
-      Boot the disk in QEMU with serial on stdio. It is made from the image if it is missing.
+      Boot the disk in QEMU with serial on stdio, where keys like Ctrl+C go to the guest. Close the
+      window to stop it. The disk is made from the image if it is missing.
       Otherwise it gets the loader, the kernel and the programs of the image, and keeps the rest
   test --image <path> --guest-test-image <path> [--artifacts <directory>] [--time-limit <seconds>]
        [--only <case>]

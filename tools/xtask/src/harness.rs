@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use crate::evidence::Evidence;
 use crate::fault::{self, ExpectedFault};
-use crate::guest::{Guest, Progress};
+use crate::guest::{Guest, Progress, SocketPath};
 use crate::qemu::{self, Machine, Setup};
 use crate::rig::{BuildRig, Rig};
 use crate::{ppm, screen, serial};
@@ -68,9 +68,11 @@ pub struct TestCase {
 }
 
 /// A boot whose only purpose is what it leaves on the disks. It must not log a warning.
-pub struct EarlierBoot {
-    pub guest_test: &'static str,
-    pub end: BootEnd,
+pub enum EarlierBoot {
+    /// Of the image with the guest tests.
+    Test { guest_test: &'static str, end: BootEnd },
+    /// Of the released image. QEMU is killed as soon as this returns.
+    Session(fn(&mut Guest) -> Result<(), String>),
 }
 
 /// When QEMU is killed.
@@ -88,7 +90,7 @@ pub enum Expectation {
     /// The kernel reports exactly this fault and stops. An NMI after the report changes nothing.
     Fault(ExpectedFault),
     /// The first failure line is this one, and it is the last line on serial.
-    Error { line: &'static str },
+    Error { line: &'static str, check: fn(&Evidence) -> Result<(), String> },
 }
 
 /// Runs every selected case, also after a failure, and fails if any of them did. Cases that measure
@@ -187,14 +189,19 @@ impl Run<'_> {
     }
 
     fn boot_before(&self, boot: &EarlierBoot, serial_log: &Path) -> Result<(), String> {
-        let mut guest = self.start(Some(boot.guest_test), serial_log)?;
-        match boot.end {
-            BootEnd::Passed => {
-                guest.wait_for_line(&format!("[info] test passed: {}", boot.guest_test))?;
+        let guest_test = match boot {
+            EarlierBoot::Test { guest_test, .. } => Some(*guest_test),
+            EarlierBoot::Session(_) => None,
+        };
+        let mut guest = self.start(guest_test, serial_log)?;
+        match boot {
+            EarlierBoot::Session(exercise) => exercise(&mut guest)?,
+            EarlierBoot::Test { guest_test, end: BootEnd::Passed } => {
+                guest.wait_for_line(&format!("[info] test passed: {guest_test}"))?;
             }
-            BootEnd::PowerLoss { text, count, delay } => {
-                guest.wait_for_lines_with(text, count)?;
-                thread::sleep(delay);
+            EarlierBoot::Test { end: BootEnd::PowerLoss { text, count, delay }, .. } => {
+                guest.wait_for_lines_with(text, *count)?;
+                thread::sleep(*delay);
             }
         }
         drop(guest);
@@ -210,11 +217,13 @@ impl Run<'_> {
         if let Some(rig) = &self.rig {
             extra_arguments = rig.arguments()?;
         }
+        let serial_socket = SocketPath::new();
         let command = qemu::headless_command(&Setup {
             firmware: self.firmware,
             image: &self.files.disk,
             image_interface: self.case.image_interface,
             serial_log,
+            serial_socket: serial_socket.path(),
             machine: self.case.machine,
             cpu: self.case.cpu,
             memory: self.case.memory,
@@ -222,7 +231,7 @@ impl Run<'_> {
             extra_arguments: &extra_arguments,
         })?;
         let machine = Machine::start(command, create(&self.files.qemu_log)?)?;
-        Ok(Guest::new(machine, serial_log, self.time_limit))
+        Ok(Guest::new(machine, serial_log, serial_socket, self.time_limit))
     }
 
     /// Boots the machine, waits until the guest is done and captures the screen. QEMU has ended when
@@ -264,7 +273,9 @@ fn judge(case: &TestCase, evidence: &Evidence) -> Result<(), String> {
             None => check(evidence),
         },
         Expectation::Fault(expected) => fault::check(expected, evidence),
-        Expectation::Error { line } => check_error(line, &evidence.serial),
+        Expectation::Error { line, check } => {
+            check_error(line, &evidence.serial).and_then(|()| check(evidence))
+        }
     }
 }
 
@@ -300,7 +311,7 @@ fn progress(lines: &[String], expectation: &Expectation) -> Progress {
                 None => Progress::Running,
             },
         },
-        Expectation::Error { line } => match failure {
+        Expectation::Error { line, .. } => match failure {
             Some(failure) if failure != *line => Progress::Failed(failure.to_owned()),
             Some(_) => Progress::Done,
             None => Progress::Running,
@@ -423,7 +434,7 @@ mod tests {
     #[test]
     fn an_error_case_needs_that_error_first_and_last() {
         const EXPECTED: &str = "[error] no timer";
-        let expectation = Expectation::Error { line: EXPECTED };
+        let expectation = Expectation::Error { line: EXPECTED, check: |_| Ok(()) };
         let after = |log: &str| {
             let lines = serial::lines(log.as_bytes());
             (progress(&lines, &expectation), check_error(EXPECTED, &lines).is_ok())

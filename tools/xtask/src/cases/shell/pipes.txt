@@ -1,0 +1,17 @@
+/$ yes | head -n 3
+y
+y
+y
+/$ yes | cat | cat | head -n 1; echo $?
+y
+0
+/$ cat data | cat | cat | cat > copy
+/$ wc -c copy; cat copy | wc -c
+1000000 copy
+1000000
+/$ yes 0123456789 | head -n 20000 | sort | cat | wc
+20000 20000 220000
+/$ yes b | head -n 3000 > many; echo a >> many; sort many | head -n 2
+a
+b
+/$

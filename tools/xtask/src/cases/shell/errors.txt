@@ -1,0 +1,165 @@
+/$ nothing; echo $?
+sh: nothing: command not found
+127
+/$ /bin/nothing; echo $?
+sh: /bin/nothing: not found
+127
+/$ /bin; echo $?
+sh: /bin: is a directory
+126
+/$ echo text > file; ./file; echo $?
+sh: ./file: not a program
+126
+/$ ''; echo $?; .. ; echo $?
+sh: : command not found
+127
+sh: ..: command not found
+127
+/$ echo 'never; ls; ' |; echo never
+sh: syntax error: unexpected ';'
+/$ echo $?
+2
+/$ echo never; echo "a" ( b
+sh: syntax error: '(' needs quotes
+/$ ls *
+sh: syntax error: '*' needs quotes
+/$ echo `ls`
+sh: syntax error: '`' needs quotes
+/$ echo never; | cat
+sh: syntax error: unexpected '|'
+/$ echo never; cat <
+sh: syntax error: no file after '<'
+/$ echo never && && echo
+sh: syntax error: unexpected '&&'
+/$ echo never && sleep 1 &
+sh: syntax error: '&' can't follow '&&' or '||'
+/$ echo ${NAME
+sh: syntax error: '${' needs a name and '}'
+/$ echo a 2>&3
+sh: syntax error: only 1 can follow '2>&'
+/$ cat|cat|cat|cat|cat|cat|cat|cat|cat|cat|cat|cat|cat|cat|cat|cat|cat
+sh: syntax error: more than 16 commands in a pipeline
+/$ echo all|cat|cat|cat|cat|cat|cat|cat|cat|cat|cat|cat|cat|cat|cat|cat
+all
+/$ cat missing file missing; echo $?
+cat: missing: not found
+text
+cat: missing: not found
+1
+/$ cat file/x /bin ''
+cat: file/x: not a directory
+cat: /bin: is a directory
+cat: : not found
+/$ echo > /bin; echo $?
+sh: /bin: is a directory
+1
+/$ echo > /nothing/file; cat < nothing; echo $?
+sh: /nothing/file: not found
+sh: nothing: not found
+1
+/$ cat < nothing | echo goes on; echo $?
+sh: nothing: not found
+goes on
+0
+/$ echo lost | nothing | wc
+sh: nothing: command not found
+0 0 0
+/$ echo a > $NOTHING
+sh: : not found
+/$ ls -x; echo $?
+ls: -x: unknown option
+2
+/$ cp file; echo $?; pwd x; head -n x file; head -n
+cp: too few arguments
+2
+pwd: too many arguments
+head: -n: x: not a number
+head: -n: the value is missing
+/$ cp file file; cp file ./../file; cp /bin x; cp -r /bin /bin/x; echo $?
+cp: file: is the same as the target
+cp: file: is the same as the target
+cp: /bin: is a directory
+cp: /bin: can't go into itself
+1
+/$ cp missing x; cp file missing x; mv missing x; mv /bin /bin/x; mv file file
+cp: missing: not found
+cp: x: not a directory
+mv: missing: not found
+mv: /bin: can't go into itself
+mv: file: is the same as the target
+/$ rm; rm /; rm -r / /bin/..; rm /bin; rm missing; echo $?
+rm: too few arguments
+rm: /: can't remove the root directory
+rm: /: can't remove the root directory
+rm: /bin/..: can't remove the root directory
+rm: /bin: is a directory
+rm: missing: not found
+1
+/$ mkdir file/x file missing/x
+mkdir: file/x: not a directory
+mkdir: file: already exists
+mkdir: missing/x: not found
+/$ mkdir -p file/x; mkdir -p / /bin; echo $?
+mkdir: file/x: already exists
+0
+/$ ls missing file; echo $?
+ls: missing: not found
+file
+1
+/$ grep x missing; echo $?; grep; echo $?
+grep: missing: not found
+2
+grep: too few arguments
+2
+/$ kill 1 2 99999 x; echo $?
+kill: 1: not permitted
+kill: 2: not permitted
+kill: 99999: no such process
+kill: x: not a process id
+1
+/$ sleep x; sleep; sleep -1
+sleep: x: not a number of seconds
+sleep: too few arguments
+sleep: -1: unknown option
+/$ cd missing; cd file; cd a b; echo $?
+sh: cd: missing: not found
+sh: cd: file: not a directory
+sh: cd: too many arguments
+2
+/$ exit x; echo $?; exit 1 2; exit 256
+sh: exit: x: not a number from 0 to 255
+2
+sh: exit: too many arguments
+sh: exit: 256: not a number from 0 to 255
+/$ cd / | cat; echo $?; true &
+sh: cd: can't run in a pipeline
+2
+sh: true: can't run in the background
+/$ sh missing; echo $?; sh /bin; echo $?; sh -x; echo $?; sh -c; echo $?
+sh: missing: not found
+127
+sh: /bin: is a directory
+126
+sh: -x: unknown option
+2
+sh: -c: the text is missing
+2
+/$ echo 'echo one
+> echo |' > script; sh script; echo $?
+one
+sh: script: line 2: syntax error: unexpected end
+2
+/$ echo 'echo "' | sh; echo $?; sh /bin/ls; echo $?
+sh: standard input: line 1: syntax error: the quotes aren't closed
+2
+sh: /bin/ls: line 1: the line isn't UTF-8 text
+2
+/$ sh -c 'A=aaaaaaaaaaaaaaaa; A=$A$A$A$A$A$A$A$A; A=$A$A$A$A$A$A$A$A; A=$A$A$A$A$A$A$A$A; echo x > a; echo $A >> a; A=$A$A$A$A$A; echo $?; wc a'
+sh: the words or variables take too much room
+1
+2 2 8195 a
+/$ sh -c 'A=aaaaaaaaaaaaaaaa; A=$A$A$A$A$A$A$A$A; A=$A$A$A$A$A$A$A$A; A=$A$A$A$A$A$A$A$A; echo $A $A $A $A | wc'
+sh: the words or variables take too much room
+/$ rm file script a; ls
+bin
+/$
