@@ -14,9 +14,14 @@
 #![cfg_attr(not(test), no_std)]
 
 mod files;
+mod network;
 mod processes;
 
 pub use files::{FileKind, OpenFlags, Origin, RawDirectoryEntry, RawFileStatus};
+pub use network::{
+    Address, DatagramKind, LeaseState, NAME_SERVERS, NetworkMode, RawNetworkConfiguration,
+    RawNetworkStatus, RawSocketAddresses, SocketAddress,
+};
 pub use processes::{
     ExitStatus, InvalidExitStatus, ProcessState, RawExitStatus, RawPipe, RawProcessEntry,
     RawStartRequest, StartFlags,
@@ -78,6 +83,20 @@ pub mod limits {
     pub const PIPE_BYTES: usize = 16 * 1024;
     /// Characters in a line that is typed at a terminal, without its end.
     pub const LINE_BYTES: usize = 1024;
+    /// TCP connections in total, counting those that no program has any more.
+    pub const CONNECTIONS: usize = 64;
+    /// Sockets in total that wait for connections.
+    pub const LISTENERS: usize = 16;
+    /// Connections that one of them keeps until a program accepts them.
+    pub const BACKLOG: usize = 16;
+    /// Sockets for UDP and ICMP echo in total.
+    pub const DATAGRAM_SOCKETS: usize = 32;
+    /// Bytes in one datagram. More would need several packets.
+    pub const DATAGRAM_BYTES: usize = 1472;
+    /// Bytes in the name of a machine.
+    pub const HOST_NAME_BYTES: usize = 253;
+    /// Addresses that a name is resolved to. A name with more loses the rest.
+    pub const RESOLVED_ADDRESSES: usize = 8;
 }
 
 /// Paths are absolute, UTF-8 and at most [`limits::PATH_BYTES`] long. Repeated slashes and one at the
@@ -277,10 +296,25 @@ pub enum Error {
     NotTerminal = -29,
     /// A pipe or terminal has no position.
     NotSeekable = -30,
+    /// There is no network card, or it has no address yet.
+    NoNetwork = -31,
+    /// No route leads to the address, or a machine on the way or at its end says that the packet
+    /// can't arrive. A connection also ends with this if the address of its own end is taken away.
+    Unreachable = -32,
+    /// The other machine has nothing at this port.
+    ConnectionRefused = -33,
+    /// The other end has given up the connection. What was sent last may be lost.
+    ConnectionReset = -34,
+    /// Nothing happened within the time limit, or the other end has stopped answering.
+    TimedOut = -35,
+    /// Another socket has this port, or the address isn't one of this machine.
+    AddressInUse = -36,
+    /// The name servers say that the name doesn't exist or has no address.
+    NoSuchName = -37,
 }
 
 impl Error {
-    pub const ALL: [Self; 30] = [
+    pub const ALL: [Self; 37] = [
         Self::UnknownCall,
         Self::BadAddress,
         Self::InvalidArgument,
@@ -311,6 +345,13 @@ impl Error {
         Self::Interrupted,
         Self::NotTerminal,
         Self::NotSeekable,
+        Self::NoNetwork,
+        Self::Unreachable,
+        Self::ConnectionRefused,
+        Self::ConnectionReset,
+        Self::TimedOut,
+        Self::AddressInUse,
+        Self::NoSuchName,
     ];
 }
 
@@ -364,6 +405,6 @@ mod tests {
         }
         assert_eq!(encode_result(Err(Error::BadAddress)), 0xffff_ffff_ffff_fffe);
         assert_eq!(decode_result(1 << 63), None);
-        assert_eq!(decode_result(-31_i64 as u64), None);
+        assert_eq!(decode_result(-38_i64 as u64), None);
     }
 }

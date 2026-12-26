@@ -11,7 +11,7 @@ pub fn describe(error: Error) -> &'static str {
         Error::TooLong => "too long",
         Error::NoSuchProgram => "no such program",
         Error::NoSuchChild => "no such child process",
-        Error::LimitReached => "too many processes, pipes or open files",
+        Error::LimitReached => "too many processes, open files, pipes or sockets",
         Error::OutOfMemory => "out of memory",
         Error::BadExecutable => "not a program",
         Error::BadDescriptor => "not open for this",
@@ -35,6 +35,13 @@ pub fn describe(error: Error) -> &'static str {
         Error::Interrupted => "interrupted",
         Error::NotTerminal => "not a terminal",
         Error::NotSeekable => "has no position",
+        Error::NoNetwork => "no network",
+        Error::Unreachable => "can't be reached",
+        Error::ConnectionRefused => "connection refused",
+        Error::ConnectionReset => "connection reset",
+        Error::TimedOut => "timed out",
+        Error::AddressInUse => "address in use",
+        Error::NoSuchName => "unknown name",
     }
 }
 

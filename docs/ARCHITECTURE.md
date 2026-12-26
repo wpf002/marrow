@@ -116,7 +116,7 @@ An exception in user mode ends the process with a line such as `[info] process 3
 
 #### Descriptors
 
-A descriptor names a file or directory, a terminal, or one end of a pipe. By convention 0 is the standard input, 1 the standard output and 2 the standard error. `Start` names the three descriptors of the caller that the child gets in these places. A child gets no others, so no end of a pipe can stay open by accident. After `Spawn` and `SpawnFile` a program has none.
+A descriptor names a file or directory, a terminal, one end of a pipe, or a socket. By convention 0 is the standard input, 1 the standard output and 2 the standard error. `Start` names the three descriptors of the caller that the child gets in these places. A child gets no others, so no end of a pipe can stay open by accident. After `Spawn` and `SpawnFile` a program has none.
 
 Open files are in one table of the kernel. A descriptor points to an entry there, so a child shares the position with its parent, and commands of a script that write to one file follow each other. An entry is free again when the last descriptor is closed.
 
@@ -186,11 +186,24 @@ User code enters through `SYSCALL`. The number is in `rax`, arguments in `rdi`, 
 | `Pipe` | Address for two descriptors | 0 |
 | `ReadLine` | Descriptor, buffer, length | Bytes read, as `Read` |
 | `NextProcess` | Id, address for an entry | 1, or 0 after the last process |
+| `Connect` | Socket address, nanoseconds | Descriptor of an open connection |
+| `Listen` | Socket address, backlog | Descriptor. With port 0 the kernel chooses one |
+| `Accept` | Descriptor, address for the peer | Descriptor of a connection |
+| `OpenDatagram` | Kind, socket address | Descriptor for UDP or ICMP echo |
+| `SendTo` | Descriptor, buffer, length, socket address | Length |
+| `ReceiveFrom` | Descriptor, buffer, length, address for the sender | Bytes copied. The rest of a longer datagram is lost |
+| `ShutDown` | Descriptor | 0. Ends the data to the peer, and reading goes on |
+| `SetTimeout` | Descriptor, nanoseconds | 0 |
+| `SocketAddresses` | Descriptor, address for both ends | 0 |
+| `Resolve` | Name, length, address for 8 addresses, nanoseconds | Number of addresses |
+| `NetworkStatus` | Address for the status | 0 |
+| `ConfigureNetwork` | Address of a configuration | 0 |
 
 - Paths are absolute. `.` and `..` are refused, so programs resolve them themselves. Repeated slashes and one at the end are ignored.
 - A process has at most 32 descriptors. The lowest free number is used first.
 - The kernel knows no current directory. It is the first string of the argument block, and the runtime puts it before relative paths and resolves `.` and `..`. MarrowFS has no links, so this gives the same result as in the kernel, and the kernel's checks of paths stay short.
 - A `Sync` that fails says why: `WritesLost`, `DiskFailed`, `ReadOnly` or `Corrupted`. Any later one that succeeds covers the same changes too.
+- A socket address is one register: the IPv4 address in the lowest 32 bits and the port above it. A time limit of 0 never waits, and `u64::MAX` waits without a limit.
 - `SYSCALL` leaves the user's stack pointer in place. With one CPU, the entry code finds the kernel stack through a static, so the kernel needs no `swapgs`. Interrupts are masked until the stack is switched.
 - The way back is always `iretq`. `SYSRET` can fault in ring 0 on a return address that isn't canonical, and runs in ring 0 on the user's stack. The last page of the lower half is never mapped, so the address after a `SYSCALL` is always canonical.
 - Every user pointer and length is checked for overflow, for lying in the user range, and for mapped pages with the needed permission. Data is copied through one pair of functions, `copy_from_user` and `copy_to_user`. No other code uses a user address. A page fault in the copy instruction makes the call fail, and a fault anywhere else in the kernel is fatal.
@@ -232,6 +245,95 @@ Each card has one thread, which moves arrived frames from the card's ring into a
 
 - virtio-net: the modern PCI interface with one queue in each direction and no offloads.
 - Intel 82574L (`e1000e` in QEMU): legacy descriptors, one queue in each direction, and one MSI-X vector.
+
+### Networking
+
+`crates/netstack` holds all protocols. It is `no_std`, does no input or output, starts no threads and reads no clock: every call gets the time, frames go in and come out as bytes, and random numbers come from a seed. On the host it runs in unit tests over a simulated link, and in `tools/xtask` as the other machine of the QEMU cases. `kernel/src/net` connects it to a card, to threads and to the system calls.
+
+A frame from the network can hold anything. Every length is checked before it is used, every table and queue has a fixed size, and the work for one frame is bounded. All memory is allocated when the kernel starts the stack, about 4 MiB, so no traffic can use up the kernel's heap.
+
+```
+programs    Read, Write, SendTo, …
+               │
+sockets     connections, listeners, datagram sockets        DNS resolver    DHCP client
+               │                                                 │               │
+transport   TCP                    UDP ──────────────────────────┴───────────────┘
+               │                    │        ICMP
+network     IPv4: checks, routing, own addresses ── loopback queue
+               │
+link        ARP, Ethernet
+               │
+driver      NetworkDevice
+```
+
+#### In the kernel
+
+- The stack lies behind one `SpinLock`. It is held for one frame or one copy of at most 16 KiB, never for a loop over many.
+- Two threads serve the card. `network receiver` waits for a frame of the card and hands it to the stack. `network sender` runs the timers, takes one frame after another out of the stack and gives them to the card. It sleeps until the stack's next deadline or until somebody has given the stack something to do. It looks once a second whether the link is up. Without a card only the sender runs, for the loopback.
+- Each socket has a wait queue. After each step the stack says which sockets have changed, and the kernel wakes those.
+- The first network card that was found is used. Others are reported and left alone. The boot doesn't wait for the network.
+
+#### Random numbers
+
+A generator built on ChaCha20 gives initial sequence numbers, ports, and the ids of DNS and DHCP. Its key comes from `RDSEED`, or `RDRAND` if the CPU lacks the first, mixed with 1024 readings of the time stamp counter taken around reads of the ACPI timer. On a CPU with neither instruction, only those readings and the card's address are left. The kernel then logs a warning, because somebody who knows the machine well might guess the key. In both cases the arrival times of the first frames, and later of some, are mixed in as well.
+
+#### Link and IPv4
+
+- Ethernet II with IPv4 and ARP. Frames for other machines, with VLAN tags or with other types are dropped, so there is no IPv6.
+- The ARP cache has 32 entries. An entry is made or changed only by a reply to a request that the stack has sent within the last seconds, from exactly the address that it asked for. Requests by others are answered, but nothing is learned from them, and announcements are ignored. An entry lasts 5 minutes, and is asked for again after 4 if it is in use. A request is repeated twice, a second apart. After that, packets to the address fail as unreachable for 5 seconds.
+- While an address is being resolved, up to 3 packets wait for it. TCP waits without a packet.
+- Packets are checked for version, lengths and the header checksum. Those from group addresses, from the loopback network or from an address of this machine are dropped if they came from the card. Options are skipped.
+- **Fragments are dropped** and counted. The stack never sends any: TCP limits its segments to the size of a frame, and a datagram has at most 1472 bytes. Packets go out without the "don't fragment" flag, so a router on the way can split them, and there is no search for the path's largest packet.
+- The route is the network of the card's address, then the gateway. There is no forwarding. `127.0.0.0/8` and the card's own address lead to the loopback queue, which works without a card.
+- ICMP: echo requests are answered, except those to a broadcast address. Echo sockets receive replies. A UDP packet to a port that nobody has gives "port unreachable". Errors are never sent for broadcasts, for fragments or about ICMP errors, and at most 50 a second. An error that arrives counts only if the packet quoted in it is one that a socket may have sent. There are no redirects.
+
+#### UDP and echo sockets
+
+A socket keeps up to 16 KiB of arrived datagrams and drops what comes after. A datagram that is longer than the reader's buffer loses the rest. Broadcasts can be received, and sent to `255.255.255.255`.
+
+#### TCP
+
+All states of RFC 9293. A connection has 16 KiB for sending and 32 KiB for receiving, from a pool for 64 connections.
+
+| Subject | Rule |
+|---|---|
+| Initial sequence number | RFC 6528: a clock of 4 µs plus ChaCha20 of both addresses and ports under a secret key of its own |
+| Ephemeral ports | Random among 49152 to 65535 that aren't in use |
+| Retransmission | RFC 6298, from 300 ms to 60 s, doubled each time. Segments that were sent twice aren't measured. The connection fails with `TimedOut` after 120 s without progress, or 180 s while it opens |
+| Congestion | RFC 5681 slow start, congestion avoidance and fast retransmit, with RFC 6582 fast recovery |
+| Flow control | Window without scaling. The receiver announces room only in steps of a segment or half its buffer. A closed window is probed, for as long as the other end answers |
+| Small segments | Nagle's rule for the sender. An acknowledgement waits for up to 40 ms or a second full segment |
+| Out of order | Kept in place in the receive buffer, with up to 8 gaps |
+| Options | The largest segment size. Others are skipped. Without one it is 536 |
+| Spoofed segments | RFC 5961: a reset counts only with exactly the next sequence number. One elsewhere in the window, and a `SYN` in an open connection, are answered with an acknowledgement, at most 10 a second for each connection. An acknowledgement of something never sent changes nothing |
+| `TIME-WAIT` | 60 s. A reset doesn't end it. A new `SYN` with a higher sequence number does |
+| Half-open connections | They count towards the listener's backlog of at most 16. If it is full, the oldest half-open one is dropped for a new one. If only complete ones fill it, the new one is ignored |
+| Full table | The oldest connection in `TIME-WAIT` makes room for a new one that a program opens or a peer begins, then the oldest one that no program has any more |
+
+When the last descriptor of a connection is closed, what was written is still sent, followed by `FIN`. If bytes were there that nobody has read, or if more arrive, the peer gets a reset. The remains of such a connection go away after 60 s without progress. Urgent data is treated as ordinary data. Window scaling, timestamps, selective acknowledgements, keep-alive and `SYN` cookies are left out.
+
+#### DHCP
+
+The client runs whenever the card has a link and the mode is `Dhcp`, which is what the system starts with. It uses port 68 itself, and programs can't have that port.
+
+- Discover, request, renew at half of the lease time and rebind at seven eighths, unless the server says otherwise. Waits grow from 4 to 64 seconds, plus or minus a second.
+- Before it uses a new address it asks twice with ARP whether another machine has it, declines it if so, and starts again after 10 seconds.
+- When the lease ends or the server refuses it, the address goes away, and the connections and sockets that use it fail with `Unreachable`.
+- When the link comes back, the client asks for the same address again. If nobody answers within 10 seconds, it goes on with the lease until that ends.
+- An answer counts only with the right transaction, hardware address and, after the offer, server. An offer without a usable address, with a netmask that isn't one, or with a lease under a minute is ignored. A gateway outside of the network is left out.
+
+#### DNS
+
+A query goes to up to 3 servers in turn, 2 seconds each and two rounds. Each attempt has a random id and port. An answer counts only if it comes from the server's address and port to that port, with that id and exactly the question. The resolver follows up to 8 aliases, within an answer and by asking again. Compressed names may only point backwards, so every name ends.
+
+The cache has 64 names. An entry lasts as long as the shortest lifetime in the answer, at most a day. Names that don't exist aren't cached. Answers that were cut off are used if they hold an address, and there is no DNS over TCP. Up to 8 queries run at once. `localhost` and addresses in dotted form need no server.
+
+#### Sockets
+
+- A connection, a listener or a datagram socket is a descriptor. A child gets it like any other, and it closes with the last reference. `Read`, `Write` and `Close` work on connections as on pipes. The end of the peer's data reads as 0.
+- `Connect`, `Accept`, `Resolve`, `ReceiveFrom`, `Read` and `Write` wait asleep. `SetTimeout` limits the waits on a socket, for everybody who shares it. A process that is ended stops waiting at once.
+- `Connect` returns a descriptor only when the connection is open. If it fails or is interrupted, nothing is left.
+- Every program can use all ports except 68 and can change the configuration, because there are no users yet.
 
 ### Storage
 
@@ -335,6 +437,7 @@ All give 0 if everything worked, 1 if something failed, and 2 for wrong options,
 | Command | Does |
 |---|---|
 | `cat [FILE…]` | Copies files to the output. Like `grep`, `head` and `hexdump`, refuses a file that is its output |
+| `connect [-r] [-w SECONDS] HOST PORT` | Opens a TCP connection, sends its input and prints what arrives, until both have ended. `-r`: sends nothing. `-w`: time limit for opening, 30 seconds without it |
 | `cp [-r] SOURCE… TARGET` | Copies files, and with `-r` directories. Into `TARGET` if that is a directory. Refuses a source that would replace what an earlier one has written |
 | `echo [-n] [WORD…]` | Prints words. `-n`: no line end |
 | `grep [-c] [-i] [-n] [-v] TEXT [FILE…]` | Prints lines that contain the text. Status 1 if there are none, 2 after an error |
@@ -342,12 +445,17 @@ All give 0 if everything worked, 1 if something failed, and 2 for wrong options,
 | `help [NAME]` | Lists the commands, or shows one |
 | `hexdump [FILE…]` | Prints bytes as hexadecimal numbers and text |
 | `kill ID…` | Ends processes |
+| `lookup NAME…` | Prints the addresses of names |
 | `ls [-l] [PATH…]` | Lists names in the order of their bytes. `-l`: kind and size too |
 | `mkdir [-p] PATH…` | Makes directories. `-p`: also those above, and none is an error |
 | `mv SOURCE… TARGET` | Moves or renames, with the same rule for several sources |
+| `network [off \| dhcp \| static ADDRESS/LENGTH [GATEWAY [SERVER…]]]` | Shows or sets the network configuration |
+| `ping [-c COUNT] [-i SECONDS] [-w SECONDS] HOST` | Sends echo requests, 4 without `-c`. Status 1 if nothing came back |
 | `ps` | Lists processes |
 | `pwd` | Prints the current directory |
 | `rm [-f] [-r] PATH…` | Removes files, and with `-r` directories. `-f`: a missing one is no error |
+| `serve [-a ADDRESS] PORT` | Accepts one TCP connection and goes on like `connect` |
+| `serve [-a ADDRESS] [-n COUNT] PORT COMMAND [ARGUMENT…]` | Starts the command for each connection, up to 8 at once, with the connection as its input and output. `-n`: ends after so many |
 | `sleep SECONDS` | Waits. Takes fractions |
 | `sort [-n] [-r] [-u] [FILE…]` | Sorts lines by their bytes, or with `-n` by the number at their start |
 | `sync` | Makes all changes safe from a loss of power |
