@@ -2,12 +2,15 @@
 #![cfg_attr(target_os = "none", no_std, no_main)]
 
 #[cfg(target_os = "none")]
+mod desktop;
+#[cfg(target_os = "none")]
 mod errors;
 #[cfg(target_os = "none")]
 mod network;
 
 #[cfg(target_os = "none")]
 mod program {
+    use crate::desktop::{self, Desk, would_wait_for_terminal};
     use crate::errors::is_possible;
     use crate::network::LONGEST_NETWORK_WAIT;
     use abi::layout::{
@@ -22,7 +25,7 @@ mod program {
     use user::random::Random;
     use user::system;
     use user::testing::Pattern;
-    use usertests::fuzz::{CALLS_PER_PROCESS, EXIT_CODE};
+    use usertests::fuzz::EXIT_CODE;
 
     user::entry_point!(main);
 
@@ -32,6 +35,8 @@ mod program {
     static ARGUMENT_BLOCK: [u8; limits::ARGUMENT_BYTES] = [b'a'; limits::ARGUMENT_BYTES];
 
     const CALL_COUNT: usize = Call::ALL.len();
+    /// Each call must succeed and fail often enough, however many there are.
+    const CALLS_PER_PROCESS: usize = 1000 * CALL_COUNT;
     /// So that most calls name something that exists.
     const KNOWN_CHILDREN: usize = 4;
     /// The programs that run at the same time share these files.
@@ -114,15 +119,20 @@ mod program {
     }
 
     pub struct Fuzzer {
+        pub desk: Desk,
         pub random: Random,
         children: [u64; KNOWN_CHILDREN],
         last_mapping: u64,
         /// The descriptor of the last open directory, unless something else has it by now.
         directory: u64,
+        /// The same for the last open file.
+        file: u64,
         /// The descriptor of the last listener at the meeting place, unless something else has it by now.
         pub listener: u64,
         /// The same for the last datagram socket there.
         pub datagram: u64,
+        /// The same for the last connection.
+        pub connection: u64,
         successes: [u32; CALL_COUNT],
         failures: [u32; CALL_COUNT],
         unknown: u32,
@@ -141,12 +151,15 @@ mod program {
             Err(error) => panic!("{error:?}"),
         };
         let mut fuzzer = Fuzzer {
+            desk: Desk::new(),
             random: Random::new(seed),
             children: [0; KNOWN_CHILDREN],
             last_mapping: 0,
             directory: 0,
+            file: 0,
             listener: 0,
             datagram: 0,
+            connection: 0,
             successes: [0; CALL_COUNT],
             failures: [0; CALL_COUNT],
             unknown: 0,
@@ -158,8 +171,11 @@ mod program {
         let mut call_count = 0;
         while call_count < CALLS_PER_PROCESS {
             let (number, arguments) = fuzzer.choose();
-            let would_wait = Call::from_number(number)
-                .is_some_and(|call| fuzzer.pipes.would_wait(call, &arguments));
+            let would_wait = Call::from_number(number).is_some_and(|call| {
+                fuzzer.pipes.would_wait(call, &arguments)
+                    || would_wait_for_terminal(call, &arguments)
+                    || call == Call::Close && fuzzer.desk.needs(arguments[0])
+            });
             if would_wait || would_harm_this_program(number, &arguments, &protected) {
                 continue;
             }
@@ -180,6 +196,8 @@ mod program {
         protected: &core::ops::Range<u64>,
     ) -> bool {
         const LONGEST_SLEEP: u64 = 1000;
+        /// The programs of a test have ids close to each other, and the system can end them all.
+        const STARTED_TOGETHER: u64 = 8;
         let [first, second, third, fourth, ..] = arguments;
         let Some(call) = Call::from_number(number) else { return false };
         let written = written_memory(call, arguments);
@@ -190,7 +208,7 @@ mod program {
         }
         match call {
             Call::Exit => true,
-            Call::Terminate => *first == system::process_id(),
+            Call::Terminate => first.abs_diff(system::process_id()) < STARTED_TOGETHER,
             Call::Sleep => *first > LONGEST_SLEEP,
             Call::Connect | Call::SetTimeout => *second > LONGEST_NETWORK_WAIT,
             Call::Resolve => *fourth > LONGEST_NETWORK_WAIT,
@@ -198,11 +216,12 @@ mod program {
                 let length = (*third).min(limits::TRANSFER_BYTES as u64);
                 would_damage_this_program(*second, length, protected)
             }
+            Call::Receive => would_damage_this_program(*third, size_of::<u32>() as u64, protected),
             Call::Unmap => {
                 let end = first.saturating_add(*second);
                 *first < protected.end && end > protected.start
             }
-            _ => false,
+            _ => desktop::would_harm(call, arguments),
         }
     }
 
@@ -223,7 +242,7 @@ mod program {
             Call::SocketAddresses => Some((second, size_of::<RawSocketAddresses>() as u64)),
             Call::Resolve => Some((third, size_of::<[u32; limits::RESOLVED_ADDRESSES]>() as u64)),
             Call::NetworkStatus => Some((first, size_of::<RawNetworkStatus>() as u64)),
-            _ => None,
+            _ => desktop::written_memory(call, arguments),
         }
     }
 
@@ -253,7 +272,9 @@ mod program {
             if let Some(child) = self.victim.take() {
                 return (Call::Terminate as u64, [child, 0, 0, 0, 0, 0]);
             }
+            // Many calls open something, and only this one closes it.
             let number = match self.random.below(16) {
+                3 | 4 => Call::Close as u64,
                 0 => self.random.next(),
                 1 => self.random.below(CALL_COUNT as u64) | 1 << (32 + self.random.below(32)),
                 2 => self.random.below(64),
@@ -347,13 +368,15 @@ mod program {
                     [*first, *second] = self.path();
                     [*third, *fourth] = self.path();
                 }
-                Some(Call::Close) => *first = descriptor,
+                Some(Call::Close) => *first = self.closable(),
                 Some(Call::Read | Call::Write) => {
-                    [*first, *second] = [descriptor, scratch];
+                    let call = if number == Call::Read as u64 { Call::Read } else { Call::Write };
+                    [*first, *second] = [self.stream(call, descriptor), scratch];
                     *third = self.pick([0, 1, 100, PAGE_SIZE]);
                 }
                 Some(Call::Seek) => {
-                    [*first, *third] = [descriptor, self.random.below(3)];
+                    *first = self.pick([descriptor, self.file, self.file]);
+                    *third = self.random.below(3);
                     *second = self.pick([0, 0, 1, 5000, 1 << 24, 1_u64.wrapping_neg()]);
                 }
                 Some(Call::StatusOfOpen) => [*first, *second] = [descriptor, scratch],
@@ -373,11 +396,15 @@ mod program {
                 Some(Call::Terminate) => *first = self.pick(self.children),
                 Some(Call::Pipe) => *first = scratch,
                 Some(Call::ReadLine) => {
-                    [*first, *second, *third] = [descriptor, scratch, self.random.below(100)];
+                    [*first, *second] = [self.stream(Call::ReadLine, descriptor), scratch];
+                    *third = self.random.below(100);
                 }
                 Some(Call::NextProcess) => {
                     let above = system::process_id() + 1000;
                     [*first, *second] = [self.pick([0, 0, self.children[0], above]), scratch];
+                }
+                Some(call) if call as u64 >= Call::Poll as u64 => {
+                    self.make_desktop_call_plausible(call, scratch, arguments);
                 }
                 Some(call) => self.make_network_call_plausible(call, scratch, arguments),
                 None => {}
@@ -426,7 +453,7 @@ mod program {
             place as u64
         }
 
-        fn path(&mut self) -> [u64; 2] {
+        pub fn path(&mut self) -> [u64; 2] {
             text_range(PATHS[self.random.below(PATHS.len() as u64) as usize])
         }
 
@@ -485,6 +512,8 @@ mod program {
                     // Longer paths may name files.
                     if second <= DIRECTORY.len() as u64 {
                         self.directory = value;
+                    } else {
+                        self.file = value;
                     }
                 }
                 Call::Read | Call::Write => {
@@ -517,18 +546,20 @@ mod program {
                     assert!(entry.id > first);
                 }
                 Call::NextProcess => assert_eq!(value, 0),
-                // It needs the terminal, which a program that calls at random would wait for.
-                Call::ReadLine => panic!("a pipe or a file passed for a terminal"),
+                Call::ReadLine | Call::ReadSecret => {
+                    panic!("this program has read a line that wasn't for it")
+                }
                 Call::Yield | Call::Sleep | Call::Clock | Call::Exit => {}
-                _ => self.check_network_call(call, value, arguments),
+                _ => self.check_desktop_call(call, value, arguments),
             }
         }
 
         /// Without this the test could pass although hardly any call did something.
         fn check_variety(&self) {
             for call in Call::ALL.into_iter().filter(|call| *call != Call::Exit) {
-                let can_succeed =
-                    call != Call::ReadLine && (self.has_filesystem || !needs_filesystem(call));
+                // Only the group that a terminal has been given to can read lines from it.
+                let can_succeed = !matches!(call, Call::ReadLine | Call::ReadSecret)
+                    && (self.has_filesystem || !needs_filesystem(call));
                 let (successes, failures) =
                     (self.successes[call as usize], self.failures[call as usize]);
                 if can_succeed {
@@ -553,6 +584,7 @@ mod program {
         matches!(
             call,
             Call::Open
+                | Call::SetAccess
                 | Call::Seek
                 | Call::Status
                 | Call::ReadDirectory

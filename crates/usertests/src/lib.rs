@@ -185,6 +185,5 @@ pub const PLANTED_NAME: &str = "hello";
 
 /// `fuzz` takes the seed as its argument.
 pub mod fuzz {
-    pub const CALLS_PER_PROCESS: u32 = 30_000;
     pub const EXIT_CODE: i32 = 55;
 }

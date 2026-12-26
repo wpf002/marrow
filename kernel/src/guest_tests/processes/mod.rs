@@ -13,7 +13,7 @@ use crate::memory::stack::KernelStack;
 use crate::process::table::{Parent, Relations};
 use crate::process::{self, Argument, ProcessId, Setup, SpawnError};
 use crate::terminal::{self, TerminalId};
-use crate::{error, fs, info, log, programs, random_numbers, task, time};
+use crate::{error, fs, info, log, programs, task, time};
 use abi::limits::TRANSFER_BYTES;
 use abi::{Error, ExitStatus, FIRST_USER, Mode, OpenFlags, SYSTEM_USER};
 use alloc::vec::Vec;
@@ -227,7 +227,6 @@ pub fn calls() -> bool {
 }
 
 pub fn desktop_calls() -> bool {
-    random_numbers::start();
     with_program(|| play(scenario::DESKTOP_CALLS))
 }
 

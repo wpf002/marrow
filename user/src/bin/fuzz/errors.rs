@@ -64,10 +64,18 @@ pub const fn is_possible(call: Call, error: Error) -> bool {
         Call::Pipe => {
             matches!(error, Error::BadAddress | Error::LimitReached | Error::OutOfMemory)
         }
-        Call::ReadLine => matches!(error, Error::BadDescriptor | Error::NotTerminal),
+        Call::ReadLine | Call::ReadSecret => {
+            matches!(error, Error::BadDescriptor | Error::NotTerminal | Error::BadAddress)
+        }
         Call::NextProcess => matches!(error, Error::BadAddress),
-        Call::Exit | Call::Yield | Call::Sleep | Call::ProcessId | Call::Clock => false,
-        _ => is_possible_for_file_call(call, error) || is_possible_for_network_call(call, error),
+        Call::Exit | Call::Yield | Call::Sleep | Call::ProcessId | Call::Clock | Call::UserId => {
+            false
+        }
+        _ => {
+            is_possible_for_file_call(call, error)
+                || is_possible_for_network_call(call, error)
+                || is_possible_for_desktop_call(call, error)
+        }
     }
 }
 
@@ -168,6 +176,57 @@ const fn is_possible_for_network_call(call: Call, error: Error) -> bool {
         ),
         Call::ConfigureNetwork => matches!(error, Error::BadAddress | Error::InvalidArgument),
         Call::NetworkStatus => matches!(error, Error::BadAddress),
+        _ => false,
+    }
+}
+
+const fn is_possible_for_desktop_call(call: Call, error: Error) -> bool {
+    match call {
+        Call::Poll | Call::Present => matches!(
+            error,
+            Error::BadAddress | Error::BadDescriptor | Error::InvalidArgument | Error::TooLong
+        ),
+        Call::CreateChannel => {
+            matches!(error, Error::BadAddress | Error::LimitReached | Error::OutOfMemory)
+        }
+        Call::Send => matches!(
+            error,
+            Error::BadAddress
+                | Error::BadDescriptor
+                | Error::InvalidArgument
+                | Error::TooLong
+                | Error::WouldBlock
+                | Error::BrokenPipe
+        ),
+        Call::Receive => matches!(
+            error,
+            Error::BadAddress
+                | Error::BadDescriptor
+                | Error::LimitReached
+                | Error::WouldBlock
+                | Error::BrokenPipe
+        ),
+        Call::CreateSharedMemory => {
+            matches!(error, Error::InvalidArgument | Error::LimitReached | Error::OutOfMemory)
+        }
+        Call::MapSharedMemory => matches!(
+            error,
+            Error::BadDescriptor
+                | Error::InvalidArgument
+                | Error::LimitReached
+                | Error::OutOfMemory
+        ),
+        Call::UnmapSharedMemory => matches!(error, Error::InvalidArgument),
+        Call::OpenDisplay => {
+            matches!(error, Error::BadAddress | Error::Busy | Error::LimitReached)
+        }
+        Call::ReadInput => matches!(error, Error::BadAddress | Error::BadDescriptor),
+        Call::CreateTerminal => {
+            matches!(error, Error::BadAddress | Error::InvalidArgument | Error::LimitReached)
+        }
+        Call::ResizeTerminal => matches!(error, Error::BadDescriptor | Error::InvalidArgument),
+        Call::SetAccess => is_possible_for_path(error) || matches!(error, Error::InvalidArgument),
+        Call::Random => matches!(error, Error::BadAddress | Error::TooLong),
         _ => false,
     }
 }
