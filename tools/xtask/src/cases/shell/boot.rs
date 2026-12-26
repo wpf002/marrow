@@ -16,6 +16,8 @@ const EXIT_WITH_SEVEN: [u8; 9] = [0xbf, 7, 0, 0, 0, 0x31, 0xc0, 0x0f, 0x05];
 
 pub const NO_ROOT_ERROR: &str =
     "[error] can't start /bin/init, so there is no shell: there is no root filesystem";
+const CRASH_LINE: &str = "[info] process 1 (init) killed: exception 6 (invalid opcode), \
+                          error code 0x0, rip 0x0000000000400000";
 const ERROR_PREFIX: &str = "[error] ";
 
 pub const ALL: &[TestCase] = &[
@@ -44,14 +46,14 @@ pub const ALL: &[TestCase] = &[
         }),
         ..boot_without_init(
             "boot-missing-init",
-            "[error] can't start /bin/init, so there is no shell: NotFound",
+            "[error] can't start /bin/init, so there is no shell: the file doesn't exist",
         )
     },
     TestCase {
         rig: Some(|directory| DamagedDisk::damaged_by(directory, break_program, |_| Ok(()))),
         ..boot_without_init(
             "boot-damaged-init",
-            "[error] can't start /bin/init, so there is no shell: Corrupted",
+            "[error] can't start /bin/init, so there is no shell: can't read the file: Corrupted",
         )
     },
     TestCase {
@@ -61,7 +63,7 @@ pub const ALL: &[TestCase] = &[
         }),
         ..boot_without_init(
             "boot-text-init",
-            "[error] can't start /bin/init, so there is no shell: NotExecutable",
+            "[error] can't start /bin/init, so there is no shell: wrong magic [74, 65, 78, 74]",
         )
     },
     TestCase {
@@ -71,7 +73,8 @@ pub const ALL: &[TestCase] = &[
         }),
         ..boot_with_ending_init(
             "boot-ending-init",
-            "[error] /bin/init ended, so nothing starts a new shell: Exited(7)",
+            |evidence| check_ending_init(evidence, &[]),
+            "[error] /bin/init ended, so nothing starts a new shell: exit code 7",
         )
     },
     TestCase {
@@ -81,7 +84,8 @@ pub const ALL: &[TestCase] = &[
         }),
         ..boot_with_ending_init(
             "boot-crashing-init",
-            "[error] /bin/init ended, so nothing starts a new shell: Killed { vector: 6 }",
+            |evidence| check_ending_init(evidence, &[CRASH_LINE]),
+            "[error] /bin/init ended, so nothing starts a new shell: exception 6 (invalid opcode)",
         )
     },
 ];
@@ -92,8 +96,12 @@ pub const fn boot_without_init(name: &'static str, line: &'static str) -> TestCa
     TestCase { rig: None, expectation, ..boot_case(name, check_boot) }
 }
 
-const fn boot_with_ending_init(name: &'static str, line: &'static str) -> TestCase {
-    let expectation = Expectation::Error { line, check: check_boot_with_ending_init };
+const fn boot_with_ending_init(
+    name: &'static str,
+    check: fn(&Evidence) -> Result<(), String>,
+    line: &'static str,
+) -> TestCase {
+    let expectation = Expectation::Error { line, check };
     TestCase { rig: None, expectation, ..boot_case(name, check_boot) }
 }
 
@@ -102,8 +110,9 @@ fn check_boot_without_init(evidence: &Evidence) -> Result<(), String> {
     check_error_on_screen(evidence)
 }
 
-fn check_boot_with_ending_init(evidence: &Evidence) -> Result<(), String> {
-    check_boot_lines(evidence, &[INIT_LINE, error_line(evidence)?])?;
+/// `between` is what the kernel logs between the start of `init` and the error.
+fn check_ending_init(evidence: &Evidence, between: &[&str]) -> Result<(), String> {
+    check_boot_lines(evidence, &[&[INIT_LINE], between, &[error_line(evidence)?]].concat())?;
     check_error_on_screen(evidence)
 }
 

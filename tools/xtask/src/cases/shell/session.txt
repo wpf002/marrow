@@ -47,7 +47,6 @@ directory    w
 directory    x
 /home/a$ ls file /home/a/file
 file
-
 /home/a/file
 /home/a$ hexdump file
 00000000  6f 6e 65 0a 74 77 6f 0a  74 68 72 65 65 20 20 77  |one.two.three  w|
@@ -143,13 +142,13 @@ ab  cd  a value e  f
 > three
 one
 two three
-/home/a$ echo 'echo $0 $# $1 "$2"
+/home/a$ echo 'echo $0 $# $1 "$2."
 > cat nothing
 > nothing
 > cd /home/w && pwd; exit 7
 > echo never' > script
 /home/a$ sh script "first word" second; echo $?
-script 2 first word second
+script 2 first word second.
 cat: nothing: not found
 sh: script: line 3: nothing: command not found
 /home/w
@@ -160,7 +159,7 @@ name one two
 /home/a$ echo 'echo read; pwd' | sh; sh < script; echo $?
 read
 /home/a
-sh 0
+sh 0 .
 cat: nothing: not found
 sh: standard input: line 3: nothing: command not found
 /home/w
@@ -172,7 +171,8 @@ slept
 /home/a$ cat & echo next
 <id>
 next
-/home/a$ sleep 0.3; ps | grep -c sleep
+/home/a$ sleep 0.3
+/home/a$ ps | grep -c sleep
 0
 /home/a$ ps | grep init; ps | head -n 1
      1       0       1  <id> KiB  running  init

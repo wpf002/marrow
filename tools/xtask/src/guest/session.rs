@@ -16,6 +16,8 @@ pub const INIT_LINE: &str = "[info] process 1 runs /bin/init from the root files
 pub const FIRST_PROMPT: &str = "/$ ";
 const PROMPT_END: &str = "$ ";
 const CONTINUATION_PROMPT: &str = "> ";
+/// A longer line scrolls while it is typed, so more than its characters is shown.
+const ROW_COLUMNS: usize = 80;
 /// Stands for a process id in a transcript. In a line that is typed it is the last one shown.
 const ID: &str = "<id>";
 /// How much of the output a message shows if only its end matters.
@@ -218,6 +220,9 @@ fn steps(transcript: &str) -> Result<Vec<Step>, String> {
             (None, None) => return Err(format!("the transcript starts with {line:?}")),
             (None, Some(step)) => step.expected += &format!("{line}\n"),
             (Some(length), step) => {
+                if line.len() >= ROW_COLUMNS {
+                    return Err(format!("the row of the terminal would scroll with {line:?}"));
+                }
                 let (prompt, typed) = line.split_at(length);
                 if let Some(step) = step {
                     step.expected += prompt;
@@ -252,6 +257,8 @@ mod tests {
         );
         assert!(steps("a\n/$").is_err());
         assert!(steps("/$ a\nb").is_err());
+        assert!(steps(&format!("/$ {}\n/$", "a".repeat(76))).is_ok());
+        assert!(steps(&format!("/$ {}\n/$", "a".repeat(77))).is_err());
     }
 
     #[test]

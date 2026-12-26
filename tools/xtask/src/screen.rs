@@ -13,16 +13,24 @@ const PRINTABLE: std::ops::RangeInclusive<char> = ' '..='~';
 const UNREADABLE: char = '\u{fffd}';
 
 /// Splits the image into character cells from the top left corner and returns one string per row,
-/// without trailing spaces. The most common colour is the background.
+/// without trailing spaces. The most common colour is the background. The cursor exchanges the colours
+/// of its cell, so one character may be drawn like that.
 pub fn decode(image: &Image, glyph: GlyphSource) -> Vec<String> {
     let background = most_common_color(&image.pixels);
     let columns = image.width / GLYPH_WIDTH;
     let rows = image.height / GLYPH_HEIGHT;
+    let mut has_cursor = false;
+    let mut read = |cell: [u8; GLYPH_HEIGHT]| {
+        find_character(&cell, glyph).unwrap_or_else(|| {
+            let under_cursor = find_character(&cell.map(|line| !line), glyph);
+            let is_first = !std::mem::replace(&mut has_cursor, true);
+            under_cursor.filter(|_| is_first).unwrap_or(UNREADABLE)
+        })
+    };
     (0..rows)
         .map(|row| {
-            let line: String = (0..columns)
-                .map(|column| read_character(&cell(image, background, column, row), glyph))
-                .collect();
+            let line: String =
+                (0..columns).map(|column| read(cell(image, background, column, row))).collect();
             line.trim_end().to_owned()
         })
         .collect()
@@ -45,8 +53,8 @@ fn cell(image: &Image, background: Color, column: usize, row: usize) -> [u8; GLY
     })
 }
 
-fn read_character(cell: &[u8; GLYPH_HEIGHT], glyph: GlyphSource) -> char {
-    PRINTABLE.into_iter().find(|&character| glyph(character) == cell).unwrap_or(UNREADABLE)
+fn find_character(cell: &[u8; GLYPH_HEIGHT], glyph: GlyphSource) -> Option<char> {
+    PRINTABLE.into_iter().find(|&character| glyph(character) == cell)
 }
 
 #[cfg(test)]
@@ -98,6 +106,21 @@ mod tests {
         let mut image = render(&["LL"], 80, 32, synthetic_glyph);
         image.pixels[GLYPH_WIDTH + 3] = FOREGROUND;
         assert_eq!(decode(&image, synthetic_glyph), ["L\u{fffd}", ""]);
+    }
+
+    #[test]
+    fn one_character_can_be_under_the_cursor() {
+        let mut image = render(&["LI", "L"], 32, 32, synthetic_glyph);
+        let mut exchange = |column: usize, row: usize| {
+            for y in row * GLYPH_HEIGHT..(row + 1) * GLYPH_HEIGHT {
+                for pixel in &mut image.pixels[y * 32 + column * GLYPH_WIDTH..][..GLYPH_WIDTH] {
+                    *pixel = if *pixel == BACKGROUND { FOREGROUND } else { BACKGROUND };
+                }
+            }
+            decode(&image, synthetic_glyph)
+        };
+        assert_eq!(exchange(1, 0), ["LI", "L"]);
+        assert_eq!(exchange(0, 1), ["LI", "\u{fffd}"]);
     }
 
     #[test]

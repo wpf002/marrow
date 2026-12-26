@@ -33,6 +33,14 @@ const NOTHING_LEFT: &str = "\
 4 list
 /$";
 
+const FULL_TABLE: &str = "\
+/$ sh -c ls; echo $?
+sh: ls: too many processes, pipes or open files
+126
+/$ ls /bin | head -n 1
+cat
+/$";
+
 pub fn exercise(guest: &mut Guest) -> Result<(), String> {
     let mut session = Session::start(guest)?;
     session.play(guest, "/$ echo 'echo go; sleep 100; echo never' > script\n/$")?;
@@ -63,14 +71,14 @@ fn interrupt(guest: &mut Guest, session: &mut Session) -> Result<(), String> {
     session.play(guest, NOTHING_LEFT)
 }
 
-/// Ctrl+\ also ends what runs in the background.
+/// Ctrl+\ also ends what runs in the background. As for Ctrl+C, the shell needs no message for that.
 fn end_session(guest: &mut Guest, session: &mut Session) -> Result<(), String> {
     session.play(guest, "/$ sleep 100 &\n<id>\n/$")?;
     session.send(b"echo go; sleep 100\r")?;
     session.expect(guest, "echo go; sleep 100\ngo\n")?;
     thread::sleep(START_TIME);
     session.send(CONTROL_BACKSLASH)?;
-    session.expect(guest, "^\\\nTerminated\nsh: process <id> terminated\n/$ ")?;
+    session.expect(guest, "^\\\n/$ ")?;
     session.play(guest, "/$ ps > list; wc -l list\n4 list\n/$")
 }
 
@@ -84,12 +92,12 @@ fn restart_shell(guest: &mut Guest, session: &mut Session) -> Result<(), String>
     session.play(guest, "/$ echo $?; ps > list; wc -l list\n0\n4 list\n/$")
 }
 
-/// With a full process table the shell says so, and can free it with Ctrl+\.
+/// The kernel keeps places in the process table for the shell, so it can still run commands.
 pub fn exercise_full_table(guest: &mut Guest) -> Result<(), String> {
     let mut session = Session::start(guest)?;
     session.play(guest, "/$ sh fill 2> log &\n<id>\n/$")?;
     thread::sleep(FILL_TIME);
-    session.play(guest, "/$ ls; echo $?\nsh: ls: too many processes\n126\n/$ cd bin; cd /\n/$")?;
+    session.play(guest, FULL_TABLE)?;
     session.send(CONTROL_BACKSLASH)?;
     session.expect_end(guest, "/$ ")?;
     session.play(guest, "/$ ls\nbin\nfill\nlog\n/$ ps > list; wc -l list\n4 list\n/$")
