@@ -27,10 +27,7 @@ pub unsafe fn syscall(number: u64, arguments: [u64; 6]) -> u64 {
 ///
 /// # Safety
 /// As for [`syscall`].
-pub(crate) unsafe fn call<const COUNT: usize>(
-    call: Call,
-    arguments: [u64; COUNT],
-) -> Result<u64, Error> {
+pub unsafe fn call<const COUNT: usize>(call: Call, arguments: [u64; COUNT]) -> Result<u64, Error> {
     const { assert!(COUNT <= 4) };
     let mut registers = [0; 6];
     registers[..COUNT].copy_from_slice(&arguments);

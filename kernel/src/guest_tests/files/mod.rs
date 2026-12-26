@@ -49,7 +49,7 @@ fn volume_is_consistent() -> bool {
 }
 
 /// Runs `test` between a mount and two checks of the volume.
-fn on_root(test: impl FnOnce() -> bool) -> bool {
+pub fn on_root(test: impl FnOnce() -> bool) -> bool {
     mount(&block_devices()) && volume_is_consistent() && test() && volume_is_consistent()
 }
 

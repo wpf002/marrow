@@ -7,7 +7,7 @@ mod violation;
 pub use violation::{Access, Fault, Kind, Violation};
 
 /// The programs in the kernel with the guest tests. The released one has none.
-pub const TEST_PROGRAMS: [&str; 17] = [
+pub const TEST_PROGRAMS: [&str; 18] = [
     "entry",
     "exiter",
     "family",
@@ -20,6 +20,7 @@ pub const TEST_PROGRAMS: [&str; 17] = [
     "holder",
     "limits",
     "pointers",
+    "processes",
     "registers",
     "rounds",
     "spinner",
@@ -93,6 +94,44 @@ pub mod limits {
 pub mod registers {
     /// Added to the seed if the other processes leave most of the CPU to this one.
     pub const ALONE: u64 = 1 << 32;
+}
+
+/// For `processes`, which plays scenarios with several processes.
+pub mod processes {
+    /// Where the kernel puts a copy, because only a file can be started with arguments.
+    pub const FILE: &str = "/bin/processes";
+    /// Mirrors how many the kernel has.
+    pub const PIPES: usize = 64;
+
+    /// Arguments of the first process.
+    pub mod scenario {
+        pub const START: u64 = 0;
+        pub const PIPES: u64 = 1;
+        pub const PIPES_WITHOUT_MEMORY: u64 = 2;
+        pub const TERMINATE: u64 = 3;
+        /// `TERMINATE_STRANGER | id`: tries to end a process of another session.
+        pub const TERMINATE_STRANGER: u64 = 1 << 32;
+        pub const BOMB: u64 = 4;
+        pub const LEAKS: u64 = 5;
+        pub const INIT: u64 = 6;
+        pub const CALLS: u64 = 7;
+        /// The kernel presses the keys for the ones with the terminal.
+        pub const TERMINAL_LINES: u64 = 8;
+        pub const TERMINAL_INTERRUPTED: u64 = 9;
+        pub const TERMINAL_CHILDREN: u64 = 10;
+        pub const TERMINAL_BACKGROUND: u64 = 11;
+        pub const SHARE_OF_TERMINAL: u64 = 12;
+        pub const SHARE_OF_LOG: u64 = 13;
+    }
+
+    /// The keys that `TERMINAL_LINES` needs, in an order that its reads follow.
+    pub const TYPED: &[u8] = b"helo\x1b[Dl\r\
+        first\rsecond\r\x1b[A\x1b[A\r\x04abcdefg\rkept\r\x1b[A\r";
+    /// What the terminal shows then.
+    pub const SHOWN: &[u8] = b"helo\x08lo\x08\nfirst\nsecond\n\
+        second\x08\x08\x08\x08\x08\x08first\x1b\nabcdefg\nkept\n\nend\n";
+    /// Ends `TERMINAL_CHILDREN`.
+    pub const LAST_LINE: &str = "over";
 }
 
 /// Arguments of `spinner`, which computes without calls.

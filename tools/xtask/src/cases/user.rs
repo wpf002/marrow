@@ -64,17 +64,17 @@ const ISOLATION_PASSED: &str = "[info] test passed: user-isolation";
 const ENTRY_PASSED: &str = "[info] test passed: user-entry";
 const FUZZ_PASSED: &str = "[info] test passed: user-fuzz";
 
-type Check = fn(&Evidence) -> Result<(), String>;
+pub type Check = fn(&Evidence) -> Result<(), String>;
 
 /// A case that runs the guest test of the same name.
-const fn user_case(name: &'static str, passed: &'static str, check: Check) -> TestCase {
+pub const fn user_case(name: &'static str, passed: &'static str, check: Check) -> TestCase {
     TestCase {
         expectation: Expectation::Completion { line: passed, check },
         ..check_case(name, name, passed, DEFAULT_MEMORY)
     }
 }
 
-const fn old_cpu_case(
+pub const fn old_cpu_case(
     name: &'static str,
     guest_test: &'static str,
     passed: &'static str,
@@ -91,7 +91,7 @@ const fn old_cpu_case(
 /// `process id program` and the text after the separator.
 type Ends<'a> = BTreeMap<(&'a str, &'a str), &'a str>;
 
-fn check_no_kills(evidence: &Evidence) -> Result<(), String> {
+pub fn check_no_kills(evidence: &Evidence) -> Result<(), String> {
     check_ends(evidence, 0)
 }
 

@@ -127,16 +127,25 @@ pub fn start() {
     serial_input::start();
 }
 
+/// Takes what is to be shown next, and returns its length.
+pub(crate) fn take_output(part: &mut [u8]) -> usize {
+    let count = TERMINAL.state.lock().output.take(part);
+    if count > 0 {
+        TERMINAL.writers.wake_all();
+        // The editor needs room as well.
+        TERMINAL.readers.wake_all();
+    }
+    count
+}
+
 fn show_output() {
     let mut part = [0; SHOWN_BYTES];
     loop {
         let mut count = 0;
         TERMINAL.display.wait_until(|| {
-            count = TERMINAL.state.lock().output.take(&mut part);
+            count = take_output(&mut part);
             count > 0
         });
-        TERMINAL.writers.wake_all();
-        TERMINAL.readers.wake_all();
         log::write_terminal(&part[..count]);
         task::yield_now();
     }

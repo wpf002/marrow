@@ -1,8 +1,8 @@
 //! Selects and runs one test.
 
 use super::{
-    checks, drivers, faults, files, fw_cfg, input, interrupts, network, process, storage, threads,
-    threads_load, threads_waiting, time, user, user_access, user_images,
+    checks, drivers, faults, files, fw_cfg, input, interrupts, network, process, processes,
+    storage, threads, threads_load, threads_waiting, time, user, user_access, user_images,
 };
 use crate::log::{self, Level};
 use crate::{arch, error, info};
@@ -69,6 +69,14 @@ const TESTS: &[GuestTest] = &[
     GuestTest { name: "overlapping-faults", body: Body::Check(process::overlapping_faults) },
     GuestTest { name: "shared-kernel-half", body: Body::Check(process::shared_kernel_half) },
     GuestTest { name: "kernel-entry", body: Body::Check(process::kernel_entry) },
+    GuestTest { name: "process-start", body: Body::Check(processes::start) },
+    GuestTest { name: "process-pipes", body: Body::Check(processes::pipes) },
+    GuestTest { name: "process-terminate", body: Body::Check(processes::terminate) },
+    GuestTest { name: "process-leaks", body: Body::Check(processes::leaks) },
+    GuestTest { name: "process-init", body: Body::Check(processes::init) },
+    GuestTest { name: "process-calls", body: Body::Check(processes::calls) },
+    GuestTest { name: "process-terminal", body: Body::Check(processes::terminal) },
+    GuestTest { name: "process-share", body: Body::Check(processes::share) },
     GuestTest { name: "files-write", body: Body::Check(files::write) },
     GuestTest { name: "files-check", body: Body::Check(files::check) },
     GuestTest { name: "files-rounds", body: Body::Check(files::write_rounds) },

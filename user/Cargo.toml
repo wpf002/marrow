@@ -64,6 +64,10 @@ name = "pointers"
 required-features = ["test-programs"]
 
 [[bin]]
+name = "processes"
+required-features = ["test-programs"]
+
+[[bin]]
 name = "registers"
 required-features = ["test-programs"]
 

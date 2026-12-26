@@ -4,6 +4,7 @@ mod devices;
 mod files;
 mod input;
 mod network;
+mod processes;
 mod shell;
 mod storage;
 mod user;
@@ -59,6 +60,7 @@ pub fn all() -> impl Iterator<Item = &'static TestCase> {
     KERNEL_CASES
         .iter()
         .chain(user::ALL)
+        .chain(processes::ALL)
         .chain(devices::ALL)
         .chain(storage::ALL)
         .chain(files::ALL)
