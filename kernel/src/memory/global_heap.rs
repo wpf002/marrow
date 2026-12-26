@@ -1,11 +1,11 @@
 //! The global allocator: a [`Heap`] that maps more pages when it runs out.
 
-use super::heap::Heap;
 use super::with_address_space;
 use crate::sync::SpinLock;
 use bootinfo::layout::{KERNEL_HEAP_BASE, KERNEL_STACKS_BASE, PAGE_SIZE};
 use core::alloc::{GlobalAlloc, Layout};
 use core::ptr::{NonNull, null_mut, with_exposed_provenance_mut};
+use heap::Heap;
 
 /// The heap grows by at least this much, so that small allocations rarely map pages.
 pub(super) const GROWTH_STEP: u64 = 1 << 20;

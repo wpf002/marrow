@@ -1,7 +1,6 @@
 //! Tests that start very many threads, or use everything at the same time.
 
 use super::threads::run_all;
-use crate::memory::random::Random;
 use crate::memory::stack::{self, KernelStack};
 use crate::memory::{self, global_heap};
 use crate::task::{self, JoinHandle, WaitQueue};
@@ -13,6 +12,7 @@ use bootinfo::layout::PAGE_SIZE;
 use core::ptr::with_exposed_provenance_mut;
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use core::time::Duration;
+use random::Random;
 
 #[derive(Debug, PartialEq, Eq)]
 struct Resources {

@@ -133,8 +133,8 @@ impl<'a> FrameAllocator<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::memory::random::Random;
     use bootinfo::{MemoryRegion, RegionKind};
+    use random::Random;
 
     const MIB: u64 = 1 << 20;
 

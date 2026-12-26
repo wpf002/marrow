@@ -325,6 +325,12 @@ mod program {
                 | Call::Remove
                 | Call::Rename
                 | Call::Sync => assert_eq!(value, 0),
+                Call::Start
+                | Call::WaitAny
+                | Call::Terminate
+                | Call::Pipe
+                | Call::ReadLine
+                | Call::NextProcess => panic!("{call:?} succeeded"),
                 Call::Yield | Call::Sleep | Call::Clock | Call::Exit => {}
             }
         }
@@ -435,6 +441,12 @@ mod program {
                             | Error::OutOfMemory
                     )
             }
+            Call::Start
+            | Call::WaitAny
+            | Call::Terminate
+            | Call::Pipe
+            | Call::ReadLine
+            | Call::NextProcess => matches!(error, Error::UnknownCall),
             Call::Exit | Call::Yield | Call::Sleep | Call::ProcessId | Call::Clock => false,
         }
     }

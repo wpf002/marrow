@@ -10,7 +10,6 @@ use super::user;
 use crate::drivers::block::{BlockDevice, BlockError, SectorSize};
 use crate::drivers::disk::queue::TEST_TIME_LIMIT_MILLISECONDS;
 use crate::drivers::registry::block_devices;
-use crate::memory::random::Random;
 use crate::task;
 use crate::{error, info};
 use abi::ExitStatus;
@@ -20,6 +19,7 @@ use alloc::vec::Vec;
 use core::ops::Range;
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use core::time::Duration;
+use random::Random;
 use usertests::{spinner, storm};
 
 type Disk = Arc<dyn BlockDevice>;

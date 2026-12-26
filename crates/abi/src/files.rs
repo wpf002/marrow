@@ -80,6 +80,10 @@ impl Origin {
 pub enum FileKind {
     File = 1,
     Directory = 2,
+    /// Only [`Call::StatusOfOpen`](crate::Call::StatusOfOpen) gives this and the next one. Their size
+    /// and node are zero.
+    Terminal = 3,
+    Pipe = 4,
 }
 
 impl FileKind {
@@ -87,6 +91,8 @@ impl FileKind {
         match number {
             1 => Some(Self::File),
             2 => Some(Self::Directory),
+            3 => Some(Self::Terminal),
+            4 => Some(Self::Pipe),
             _ => None,
         }
     }
@@ -192,13 +198,13 @@ mod tests {
         for origin in [Origin::Start, Origin::Current, Origin::End] {
             assert_eq!(Origin::from_number(origin as u64), Some(origin));
         }
-        for kind in [FileKind::File, FileKind::Directory] {
+        for kind in [FileKind::File, FileKind::Directory, FileKind::Terminal, FileKind::Pipe] {
             assert_eq!(FileKind::from_number(kind as u32), Some(kind));
         }
         assert_eq!(Origin::from_number(3), None);
         assert_eq!(Origin::from_number(1 << 32), None);
         assert_eq!(FileKind::from_number(0), None);
-        assert_eq!(FileKind::from_number(3), None);
+        assert_eq!(FileKind::from_number(5), None);
     }
 
     #[test]

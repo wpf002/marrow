@@ -100,17 +100,55 @@ A process is one thread with an address space of its own. `crates/abi` holds the
 |---|---|---|
 | `0x40_0000` to `0x4000_0000` | Segments of the program, at most 1024 pages | R, RX or RW. Never W+X |
 | `0x10_0000_0000`, 64 MiB | Pages from the `Map` call, at most 1024 at a time | RW, NX |
+| `0x20_0000_0000`, at most 32 KiB | The argument block of `Start` | RW, NX |
 | `0x7fff_ffef_0000` to `0x7fff_fff0_0000` | Stack, with an unmapped page below | RW, NX |
 
 - There are at most 64 processes, and 16 children for each. The kernel keeps nothing on its heap for a process, and gives processes no memory from the last 1024 free frames. Only the kernel stacks of their threads, 8 pages each and about 512 in total, may come from those. A program that comes from a file is on the heap while it is loaded.
-- Process ids are never reused. A parent waits for each child once. Children that have ended go with their parent. Running ones go on and free themselves.
+- Process ids are never reused. A parent waits for each child once. Children that have ended go with their parent. `init` adopts the running ones and has to wait for them. Without `init` they free themselves.
+- The last 8 entries of the process table can only be used by `init` and the programs that it started itself, so the user's shell can still start something when a program has filled the rest.
 - Everything a process had is free again when the wait for it returns: frames, page tables, kernel stack and table entry.
 - User frames are cleared before a program can see them.
 - Programs may use x87, MMX, SSE and SSE2. The state is saved with `FXSAVE` and restored with `FXRSTOR` at every switch, never lazily. AVX is off.
 - `crates/elf` checks executables for the loader and the kernel. It bounds every offset and address, and rejects segments that overlap, are writable and executable, or lie outside the allowed range, and entry points outside code.
-- `SpawnFile` starts a program from a file, which is read completely first. `Spawn` finds those embedded in the kernel image by name: the programs of the guest tests, and `hello` for a boot without a filesystem.
+- `Start` and `SpawnFile` start a program from a file, which is read completely first. `Spawn` finds programs by name that are embedded in the kernel image. Only the kernel with the guest tests has any.
 
 An exception in user mode ends the process with a line such as `[info] process 3 (hello) killed: exception 14 (page fault), error code 0x5, address 0x…, rip 0x…`, and its parent gets the vector as the status.
+
+#### Descriptors
+
+A descriptor names a file or directory, a terminal, or one end of a pipe. By convention 0 is the standard input, 1 the standard output and 2 the standard error. `Start` names the three descriptors of the caller that the child gets in these places. A child gets no others, so no end of a pipe can stay open by accident. After `Spawn` and `SpawnFile` a program has none.
+
+Open files are in one table of the kernel. A descriptor points to an entry there, so a child shares the position with its parent, and commands of a script that write to one file follow each other. An entry is free again when the last descriptor is closed.
+
+A pipe holds 16 KiB. Reading waits for data and writing waits for room, both asleep. Reading gives 0 once nobody has the other end, and writing gives `BrokenPipe`. There are at most 64 pipes, and a program can't take the kernel's memory reserve with them.
+
+#### Groups, sessions and ending processes
+
+- A group is what the user starts with one command: all processes of a pipeline, and what they start. A session is a process that `init` started, with everything below it. Both stay the same for an adopted process.
+- `Terminate` lets a process end itself and all processes of its session except the first one, which is the shell. `init` can end every other process. Nobody can end `init`. There are no users yet, so within a session nothing is protected.
+- A process that is to end runs no further instruction in user mode. It ends in the kernel on its way back to user mode. Sleeping, and waiting for a child, a pipe or a terminal, are cut short. Waiting for the disk isn't, because that always ends. What a process had is freed the same way, however it ends.
+- A process that is to end can't start another one, so ending a session or group reaches all of it.
+
+#### First process
+
+After the kernel has logged `boot complete`, it starts `/bin/init` from the root filesystem, with the terminal as descriptors 0 to 2. If there is no root filesystem, or the file is missing or no executable, or `init` ends, the kernel says so on the screen and in the log. It then goes on without `init`, since restarting a program that has just failed on its own would only repeat that.
+
+`init` starts `/bin/sh`, waits for every child it has, and starts the shell again when it ends. If the shell ran for less than a second, `init` waits a second first.
+
+### Terminal
+
+The terminal is a device of the kernel that takes keys and shows text. The shell knows it only as a descriptor. M9 can make further terminals, whose keys come from a window and whose text goes there, with the same line editor.
+
+- Keys come from every keyboard and from the serial port. Text goes to the screen and to the serial port. Characters that aren't printable ASCII, a line feed or a tab are shown as `?`, so programs can't send control sequences.
+- `Read` gives at most one line, once Enter is pressed. A line has up to 1024 characters. Ctrl+D on an empty line gives 0 bytes, which means the end of the input.
+- The line is edited while a program reads. What is typed before that is kept and shown then, so it never mixes with the output of the program before. The keys are Left, Right, Home, End, Backspace, Delete, Ctrl+A, Ctrl+E, Ctrl+U and Ctrl+K. The line takes up one row. A longer one scrolls sideways within 80 columns.
+- `ReadLine` also offers Up and Down for earlier lines. Only the shell uses it, so the input of other programs isn't in its history.
+- `crates/terminal` holds the line editor, the history and the decoder for the escape sequences of a serial terminal. It has no access to hardware and is tested on the host.
+- One group has the terminal in the foreground. Others can write, but a read gives `NotPermitted`. `Start` can put the child's group there, and it goes back to the caller's group once no process of the child's group runs.
+- Ctrl+C ends all processes of that group with the status `Interrupted`. If it is the group of the first process of the session, the shell, nothing ends. The line that it reads is dropped and the read gives `Interrupted`.
+- Ctrl+\\ ends all processes of the session except the first one. That gets rid of programs that start new groups to escape Ctrl+C.
+- Output goes through a buffer that a thread of the kernel empties a small part at a time. A writer sleeps while the buffer is full, so writing takes no more than its share of the CPU.
+- Kernel messages start on a line of their own. After the boot, those of the level `info` and the lines of `Log` go only to the serial port.
 
 ### System calls
 
@@ -141,9 +179,16 @@ User code enters through `SYSCALL`. The number is in `rax`, arguments in `rdi`, 
 | `Rename` | Old path, length, new path, length | 0. Replaces a file by a file |
 | `Sync` | | 0 once all changes so far are safe |
 | `SpawnFile` | Path, length, argument | Id of the child |
+| `Start` | Address of a request: path, argument block, three descriptors, flags, group | Id of the child |
+| `WaitAny` | Address for the status, nanoseconds | Id of the child, or 0 if none ended in that time |
+| `Terminate` | Id | 0 |
+| `Pipe` | Address for two descriptors | 0 |
+| `ReadLine` | Descriptor, buffer, length | Bytes read, as `Read` |
+| `NextProcess` | Id, address for an entry | 1, or 0 after the last process |
 
 - Paths are absolute. `.` and `..` are refused, so programs resolve them themselves. Repeated slashes and one at the end are ignored.
-- A process has at most 32 open files. The lowest free number becomes the descriptor. Children inherit none.
+- A process has at most 32 descriptors. The lowest free number is used first.
+- The kernel knows no current directory. It is the first string of the argument block, and the runtime puts it before relative paths and resolves `.` and `..`. MarrowFS has no links, so this gives the same result as in the kernel, and the kernel's checks of paths stay short.
 - A `Sync` that fails says why: `WritesLost`, `DiskFailed`, `ReadOnly` or `Corrupted`. Any later one that succeeds covers the same changes too.
 - `SYSCALL` leaves the user's stack pointer in place. With one CPU, the entry code finds the kernel stack through a static, so the kernel needs no `swapgs`. Interrupts are masked until the stack is switched.
 - The way back is always `iretq`. `SYSRET` can fault in ring 0 on a return address that isn't canonical, and runs in ring 0 on the user's stack. The last page of the lower half is never mapped, so the address after a `SYSCALL` is always canonical.
@@ -252,7 +297,63 @@ The table of open files of a process is part of its entry in the process table, 
 
 ## Userland
 
-Programs are static ELF files linked against a small runtime in `user/`. From M7 on, the first process is `init`, which starts the login screen, or a shell on the serial console in tests.
+Programs are static ELF files linked against a small runtime in `user/`. It provides arguments, a heap, buffered input and output, files, directories, processes, the current directory, and a message for every error. The heap uses `crates/heap`, as the kernel does, on pages from `Map`. The programs are in `programs/`: `init`, `shell` and `utilities`.
+
+There is no environment. The shell looks for a command without a slash in `/bin`.
+
+### Shell
+
+```
+list     = [ and-or { ( ";" | "&" | newline ) and-or } [ ";" | "&" ] ]
+and-or   = pipeline { ( "&&" | "||" ) pipeline }
+pipeline = command { "|" command }
+command  = { NAME "=" word } { word | redirect }
+redirect = ( "<" | ">" | ">>" | "2>" | "2>>" ) word | "2>&1"
+```
+
+- `'…'` keeps everything. `"…"` keeps everything except `$`, and `\` before `$`, `"`, `\` and a newline. `\` outside quotes keeps the next character, and joins two lines at the end of a line. `#` at the start of a word begins a comment.
+- `$NAME`, `${NAME}`, `$?`, `$#` and `$0` to `$9` are replaced, also within `"…"`. The value is never split into words. A word that consists only of unquoted empty values disappears.
+- Unquoted parentheses, backquotes and `*` are syntax errors, because they would mean something that the shell can't do. Every other character stands for itself.
+- A pipeline has the status of its last command. Without redirection, `&` gives a pipeline an empty input. The shell prints the process ids and goes on.
+- A line that ends within quotes, or after `|`, `&&` or `||`, goes on in the next one, with the prompt `> `.
+- Builtins: `cd`, `exit`, `true`, `false`. They can't be part of a longer pipeline.
+- `sh FILE [ARGUMENT…]` runs a script, `sh -c TEXT [NAME ARGUMENT…]` a text, and `sh` alone reads its standard input. It shows the prompt, the current directory and `$ `, only if that is a terminal. After Ctrl+C ends a command, the rest of the line isn't run, and a script ends.
+
+| Status | Meaning |
+|---|---|
+| Code of the program, lowest 8 bits | It ended by itself |
+| 2 | Syntax error, or wrong use of a builtin or utility |
+| 126, 127 | The command can't be started, or doesn't exist |
+| 130, 143 | Ended by Ctrl+C, or by `Terminate` |
+| 128 + vector | Ended by a CPU exception |
+
+### Utilities
+
+All give 0 if everything worked, 1 if something failed, and 2 for wrong options, unless the table says otherwise. Errors go to the standard error as `name: subject: reason`, and the rest of the arguments is still handled. Options come before the other arguments, single letters can be joined, and `--` ends them. Where a file is optional, none or `-` means the standard input.
+
+| Command | Does |
+|---|---|
+| `cat [FILE…]` | Copies files to the output |
+| `cp [-r] SOURCE… TARGET` | Copies files, and with `-r` directories. Into `TARGET` if that is a directory |
+| `echo [-n] [WORD…]` | Prints words. `-n`: no line end |
+| `grep [-c] [-i] [-n] [-v] TEXT [FILE…]` | Prints lines that contain the text. Status 1 if there are none, 2 after an error |
+| `head [-n COUNT] [FILE…]`, `tail` | Prints the first or last lines, 10 without `-n` |
+| `help [NAME]` | Lists the commands, or shows one |
+| `hexdump [FILE…]` | Prints bytes as hexadecimal numbers and text |
+| `kill ID…` | Ends processes |
+| `ls [-l] [PATH…]` | Lists names in the order of their bytes. `-l`: kind and size too |
+| `mkdir [-p] PATH…` | Makes directories. `-p`: also those above, and none is an error |
+| `mv SOURCE… TARGET` | Moves or renames |
+| `ps` | Lists processes |
+| `pwd` | Prints the current directory |
+| `rm [-f] [-r] PATH…` | Removes files, and with `-r` directories. `-f`: a missing one is no error |
+| `sleep SECONDS` | Waits. Takes fractions |
+| `sort [-n] [-r] [-u] [FILE…]` | Sorts lines by their bytes, or with `-n` by the number at their start |
+| `sync` | Makes all changes safe from a loss of power |
+| `wc [-c] [-l] [-w] [FILE…]` | Counts lines, words and bytes |
+| `yes [TEXT]` | Prints a line until it is ended |
+
+### Graphics
 
 The compositor is a user process that owns the framebuffer. Clients draw into shared-memory surfaces and exchange events with it over IPC channels.
 

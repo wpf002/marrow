@@ -7,14 +7,10 @@ pub mod device_window;
 pub mod direct_map;
 pub mod error;
 pub mod frames;
-pub mod heap;
 pub mod map_window;
 pub mod memory_map;
 pub mod stack_slots;
 pub mod user_buffer;
-
-#[cfg(any(test, feature = "guest-tests"))]
-pub mod random;
 
 #[cfg(target_os = "none")]
 mod address_space;

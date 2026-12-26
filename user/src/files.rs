@@ -150,7 +150,7 @@ impl Directory {
         let directory = File::open(path, OpenFlags::READ)?;
         match directory.status()?.kind {
             FileKind::Directory => Ok(Self(directory)),
-            FileKind::File => Err(Error::NotDirectory),
+            FileKind::File | FileKind::Terminal | FileKind::Pipe => Err(Error::NotDirectory),
         }
     }
 

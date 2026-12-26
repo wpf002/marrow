@@ -1,6 +1,6 @@
 //! The kernel calls.
 
-use abi::{Call, Error, ExitStatus, RawExitStatus};
+use abi::{Call, Error, ExitStatus, RawExitStatus, RawPipe, RawProcessEntry, RawStartRequest};
 use core::arch::asm;
 use core::time::Duration;
 
@@ -125,4 +125,70 @@ pub fn wait(child: u64) -> Result<ExitStatus, Error> {
     // SAFETY: the kernel writes only to `raw`, which is borrowed for this alone.
     unsafe { call(Call::Wait, [child, &raw mut raw as u64, 0]) }?;
     Ok(raw.try_into().expect("the kernel writes only valid statuses"))
+}
+
+/// Starts a program as a child of this one and returns its process id.
+///
+/// # Safety
+/// The path and the arguments that the request names must be readable memory.
+pub unsafe fn start(request: &RawStartRequest) -> Result<u64, Error> {
+    // SAFETY: the kernel only reads the request and what it names.
+    unsafe { call(Call::Start, [&raw const *request as u64]) }
+}
+
+/// How long a wait for any child can take.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WaitLimit {
+    Forever,
+    /// Zero only looks whether one has ended.
+    AtMost(Duration),
+}
+
+/// Waits until any child has ended, and returns its process id and how it ended. `None` if none did
+/// in that time.
+pub fn wait_any(limit: WaitLimit) -> Result<Option<(u64, ExitStatus)>, Error> {
+    let nanoseconds = match limit {
+        WaitLimit::Forever => u64::MAX,
+        // `u64::MAX` would mean no limit.
+        WaitLimit::AtMost(limit) => u64::try_from(limit.as_nanos())
+            .map_or(u64::MAX - 1, |nanoseconds| nanoseconds.min(u64::MAX - 1)),
+    };
+    let mut raw = RawExitStatus::default();
+    // SAFETY: the kernel writes only to `raw`, which is borrowed for this alone.
+    let child = unsafe { call(Call::WaitAny, [&raw mut raw as u64, nanoseconds]) }?;
+    if child == 0 {
+        return Ok(None);
+    }
+    Ok(Some((child, raw.try_into().expect("the kernel writes only valid statuses"))))
+}
+
+/// Ends another process, or this one.
+pub fn terminate(process: u64) -> Result<(), Error> {
+    // SAFETY: the call uses no memory.
+    unsafe { call(Call::Terminate, [process]) }.map(drop)
+}
+
+/// Makes a pipe and returns the descriptors of its ends.
+pub fn pipe() -> Result<RawPipe, Error> {
+    let mut ends = RawPipe::default();
+    // SAFETY: the kernel writes only to `ends`, which is borrowed for this alone.
+    unsafe { call(Call::Pipe, [&raw mut ends as u64]) }?;
+    Ok(ends)
+}
+
+/// Reads from a terminal, where the user can bring back earlier lines that were read this way.
+/// Returns the number of bytes, which is zero at the end of the input.
+pub fn read_line(descriptor: u32, buffer: &mut [u8]) -> Result<usize, Error> {
+    let (address, length) = (buffer.as_mut_ptr() as u64, buffer.len() as u64);
+    // SAFETY: the kernel writes only to the buffer, which is borrowed for this alone.
+    let count = unsafe { call(Call::ReadLine, [descriptor.into(), address, length]) }?;
+    Ok(count as usize)
+}
+
+/// The process with the lowest id above `process`.
+pub fn next_process(process: u64) -> Result<Option<RawProcessEntry>, Error> {
+    let mut entry = RawProcessEntry::EMPTY;
+    // SAFETY: the kernel writes only to `entry`, which is borrowed for this alone.
+    let count = unsafe { call(Call::NextProcess, [process, &raw mut entry as u64]) }?;
+    Ok((count != 0).then_some(entry))
 }

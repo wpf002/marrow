@@ -1,4 +1,5 @@
 //! Repeatable pseudo-random numbers for tests on the host and in the guest.
+#![no_std]
 
 /// Marsaglia's xorshift generator with 64 bits of state.
 pub struct Random {

@@ -7,13 +7,20 @@
 //! register, the flags and the FPU state. The segment registers `ds`, `es`, `fs` and `gs` can become
 //! zero at any time.
 //!
-//! A program starts at its ELF entry point with the argument of [`Call::Spawn`] in `rdi`, the stack
-//! pointer at [`layout::STACK_TOP`], and every other general register zero.
+//! A program starts at its ELF entry point with the stack pointer at [`layout::STACK_TOP`]. After
+//! [`Call::Start`], `rdi` is [`layout::ARGUMENTS_START`] and `rsi` is the length of the argument block
+//! there. After [`Call::Spawn`] and [`Call::SpawnFile`], `rdi` is their argument. Every other general
+//! register is zero.
 #![cfg_attr(not(test), no_std)]
 
 mod files;
+mod processes;
 
 pub use files::{FileKind, OpenFlags, Origin, RawDirectoryEntry, RawFileStatus};
+pub use processes::{
+    ExitStatus, InvalidExitStatus, ProcessState, RawExitStatus, RawPipe, RawProcessEntry,
+    RawStartRequest, StartFlags,
+};
 
 /// Where the parts of a process lie. Everything else in the lower half stays unmapped.
 pub mod layout {
@@ -32,6 +39,10 @@ pub mod layout {
     pub const MAP_START: u64 = 0x0000_0010_0000_0000;
     pub const MAP_END: u64 = MAP_START + 64 * 1024 * 1024;
 
+    /// The argument block of [`Call::Start`](super::Call::Start) lies here, in pages that can be read
+    /// and written but not executed. What follows it in its last page is zero.
+    pub const ARGUMENTS_START: u64 = 0x0000_0020_0000_0000;
+
     /// The page below `STACK_BOTTOM` is never mapped, so an overflow faults.
     pub const STACK_TOP: u64 = 0x0000_7fff_fff0_0000;
     pub const STACK_SIZE: u64 = 64 * 1024;
@@ -44,7 +55,7 @@ pub mod limits {
     pub const IMAGE_PAGES: u64 = 1024;
     /// Pages that a process has from [`Call::Map`](super::Call::Map) at one time.
     pub const MAPPED_PAGES: u64 = 1024;
-    /// Children that run or that nobody has waited for.
+    /// Children that run or that nobody has waited for. Those that `init` took over don't count.
     pub const CHILDREN: usize = 16;
     /// Bytes in one [`Call::Log`](super::Call::Log).
     pub const LOG_BYTES: usize = 200;
@@ -59,6 +70,12 @@ pub mod limits {
     /// Bytes that one [`Call::Read`](super::Call::Read) or [`Call::Write`](super::Call::Write)
     /// moves.
     pub const TRANSFER_BYTES: usize = 64 * 1024;
+    /// Bytes in the argument block of a program.
+    pub const ARGUMENT_BYTES: usize = 32 * 1024;
+    /// Bytes that a pipe holds before its writer has to wait.
+    pub const PIPE_BYTES: usize = 16 * 1024;
+    /// Characters in a line that is typed at a terminal, without its end.
+    pub const LINE_BYTES: usize = 1024;
 }
 
 /// Paths are absolute, UTF-8 and at most [`limits::PATH_BYTES`] long. Repeated slashes and one at the
@@ -94,7 +111,7 @@ pub enum Call {
     /// Each child can be waited for once.
     Wait = 9,
     /// `(path, path_length, flags)`: opens a file or directory with [`OpenFlags`] and returns the
-    /// lowest free descriptor. Descriptors belong to the process alone and are closed at its end.
+    /// lowest free descriptor. Descriptors are closed when their process ends.
     Open = 10,
     /// `(descriptor)`: makes the descriptor free again.
     Close = 11,
@@ -130,10 +147,34 @@ pub enum Call {
     Sync = 21,
     /// `(path, path_length, argument)`: as [`Call::Spawn`], with the executable in that file.
     SpawnFile = 22,
+    /// `(request)`: starts the program that a [`RawStartRequest`] describes as a child and returns its
+    /// process id.
+    Start = 23,
+    /// `(status, nanoseconds)`: waits until any child has ended, writes its [`RawExitStatus`] and
+    /// returns its process id, or returns 0 if none ends in that time. With 0 nanoseconds it never
+    /// waits, and with `u64::MAX` it has no limit. Gives [`Error::NoSuchChild`] if there is no child.
+    WaitAny = 24,
+    /// `(process_id)`: ends a process, which gets [`ExitStatus::Terminated`]. It is over once its
+    /// parent's wait returns, and runs no instruction of its program after this call. A process can end
+    /// those of its own session, except for the first one of it. `init` can end all others. Nobody can
+    /// end `init`.
+    Terminate = 25,
+    /// `(ends)`: makes a pipe and writes the descriptors of its ends as a [`RawPipe`].
+    ///
+    /// A read waits until there is something, and returns 0 once the pipe is empty and nobody has the
+    /// other end. A write waits for room until everything is in the pipe. If nobody can read any more,
+    /// it returns how much went in before, or [`Error::BrokenPipe`] if that is nothing.
+    Pipe = 26,
+    /// `(descriptor, buffer, length)`: reads from a terminal like [`Call::Read`], and lets the user
+    /// bring back earlier lines that were read with this call.
+    ReadLine = 27,
+    /// `(process_id, entry)`: writes the [`RawProcessEntry`] of the process with the lowest id above
+    /// that one and returns 1, or returns 0 if there is none.
+    NextProcess = 28,
 }
 
 impl Call {
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 29] = [
         Self::Exit,
         Self::Log,
         Self::Yield,
@@ -157,6 +198,12 @@ impl Call {
         Self::Rename,
         Self::Sync,
         Self::SpawnFile,
+        Self::Start,
+        Self::WaitAny,
+        Self::Terminate,
+        Self::Pipe,
+        Self::ReadLine,
+        Self::NextProcess,
     ];
 
     pub fn from_number(number: u64) -> Option<Self> {
@@ -216,10 +263,22 @@ pub enum Error {
     Corrupted = -23,
     /// There is no root filesystem.
     NoFilesystem = -24,
+    /// The caller may not do this to that process, group or terminal.
+    NotPermitted = -25,
+    /// No process with this id runs.
+    NoSuchProcess = -26,
+    /// Nobody can read what is written to this pipe.
+    BrokenPipe = -27,
+    /// Ctrl+C was pressed during this read. The line so far is gone.
+    Interrupted = -28,
+    /// The descriptor isn't one of a terminal.
+    NotTerminal = -29,
+    /// A pipe or terminal has no position.
+    NotSeekable = -30,
 }
 
 impl Error {
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 30] = [
         Self::UnknownCall,
         Self::BadAddress,
         Self::InvalidArgument,
@@ -244,6 +303,12 @@ impl Error {
         Self::WritesLost,
         Self::Corrupted,
         Self::NoFilesystem,
+        Self::NotPermitted,
+        Self::NoSuchProcess,
+        Self::BrokenPipe,
+        Self::Interrupted,
+        Self::NotTerminal,
+        Self::NotSeekable,
     ];
 }
 
@@ -266,64 +331,13 @@ pub fn decode_result(value: u64) -> Option<Result<u64, Error>> {
     Error::ALL.into_iter().find(|error| *error as i64 as u64 == value).map(Err)
 }
 
-/// How a process ended.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ExitStatus {
-    /// It called [`Call::Exit`] with this code.
-    Exited(i32),
-    /// The kernel ended it because of this CPU exception.
-    Killed { vector: u8 },
-}
-
-/// An [`ExitStatus`] as [`Call::Wait`] writes it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[repr(C)]
-pub struct RawExitStatus {
-    pub reason: u32,
-    /// The exit code or the exception vector.
-    pub value: u32,
-}
-
-impl RawExitStatus {
-    const EXITED: u32 = 0;
-    const KILLED: u32 = 1;
-
-    pub fn to_bytes(self) -> [u8; size_of::<Self>()] {
-        (u64::from(self.value) << u32::BITS | u64::from(self.reason)).to_le_bytes()
-    }
-}
-
-impl From<ExitStatus> for RawExitStatus {
-    fn from(status: ExitStatus) -> Self {
-        match status {
-            ExitStatus::Exited(code) => Self { reason: Self::EXITED, value: code as u32 },
-            ExitStatus::Killed { vector } => Self { reason: Self::KILLED, value: vector.into() },
-        }
-    }
-}
-
-/// The value isn't one that the kernel writes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct InvalidExitStatus;
-
-impl TryFrom<RawExitStatus> for ExitStatus {
-    type Error = InvalidExitStatus;
-
-    fn try_from(raw: RawExitStatus) -> Result<Self, InvalidExitStatus> {
-        match raw.reason {
-            RawExitStatus::EXITED => Ok(Self::Exited(raw.value as i32)),
-            RawExitStatus::KILLED => u8::try_from(raw.value)
-                .map(|vector| Self::Killed { vector })
-                .map_err(|_| InvalidExitStatus),
-            _ => Err(InvalidExitStatus),
-        }
-    }
-}
-
 const _: () = {
     use layout::*;
     assert!(USER_START <= IMAGE_START && IMAGE_END <= MAP_START);
-    assert!(MAP_END < STACK_BOTTOM && STACK_TOP <= USER_END);
+    assert!(MAP_END <= ARGUMENTS_START);
+    assert!(
+        ARGUMENTS_START + (limits::ARGUMENT_BYTES as u64) < STACK_BOTTOM && STACK_TOP <= USER_END
+    );
     assert!(limits::MAPPED_PAGES * PAGE_SIZE <= MAP_END - MAP_START);
 };
 
@@ -336,7 +350,7 @@ mod tests {
         for (number, call) in (0..).zip(Call::ALL) {
             assert_eq!(Call::from_number(number), Some(call));
         }
-        assert_eq!(Call::from_number(23), None);
+        assert_eq!(Call::from_number(29), None);
         assert_eq!(Call::from_number(1 << 32), None);
         assert_eq!(Call::from_number(u64::MAX), None);
     }
@@ -348,27 +362,6 @@ mod tests {
         }
         assert_eq!(encode_result(Err(Error::BadAddress)), 0xffff_ffff_ffff_fffe);
         assert_eq!(decode_result(1 << 63), None);
-        assert_eq!(decode_result(-25_i64 as u64), None);
-    }
-
-    #[test]
-    fn exit_statuses_survive_the_copy() {
-        let statuses = [
-            ExitStatus::Exited(0),
-            ExitStatus::Exited(-1),
-            ExitStatus::Exited(i32::MIN),
-            ExitStatus::Killed { vector: 14 },
-        ];
-        for status in statuses {
-            assert_eq!(ExitStatus::try_from(RawExitStatus::from(status)), Ok(status));
-        }
-        let raw = RawExitStatus { reason: 1, value: 14 };
-        assert_eq!(raw.to_bytes(), [1, 0, 0, 0, 14, 0, 0, 0]);
-        for (reason, value) in [(1, 256), (2, 0), (u32::MAX, 0)] {
-            assert_eq!(
-                ExitStatus::try_from(RawExitStatus { reason, value }),
-                Err(InvalidExitStatus)
-            );
-        }
+        assert_eq!(decode_result(-31_i64 as u64), None);
     }
 }

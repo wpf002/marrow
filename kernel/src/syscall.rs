@@ -45,7 +45,15 @@ pub fn dispatch(number: u64, arguments: [u64; 6]) -> u64 {
         Some(Call::Rename) => files::rename(first, second, third, fourth),
         Some(Call::Sync) => files::sync(),
         Some(Call::SpawnFile) => files::spawn_file(first, second, third),
-        None => Err(Error::UnknownCall),
+        Some(
+            Call::Start
+            | Call::WaitAny
+            | Call::Terminate
+            | Call::Pipe
+            | Call::ReadLine
+            | Call::NextProcess,
+        )
+        | None => Err(Error::UnknownCall),
     };
     abi::encode_result(result)
 }

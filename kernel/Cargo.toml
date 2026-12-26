@@ -14,9 +14,14 @@ bootinfo = { path = "../crates/bootinfo" }
 diskimage = { path = "../crates/diskimage" }
 elf = { path = "../crates/elf" }
 font = { path = "../crates/font" }
+heap = { path = "../crates/heap" }
 marrowfs = { path = "../crates/marrowfs" }
 paging = { path = "../crates/paging" }
+random = { path = "../crates/random", optional = true }
 usertests = { path = "../crates/usertests", optional = true }
+
+[dev-dependencies]
+random = { path = "../crates/random" }
 
 [build-dependencies]
 bootinfo = { path = "../crates/bootinfo" }
@@ -25,4 +30,4 @@ usertests = { path = "../crates/usertests" }
 [features]
 # Runs the self test named by QEMU's fw_cfg instead of finishing the boot. Never set for a release
 # image; see docs/ARCHITECTURE.md.
-guest-tests = ["dep:usertests"]
+guest-tests = ["dep:random", "dep:usertests"]

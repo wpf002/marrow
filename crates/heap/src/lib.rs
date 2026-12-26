@@ -3,6 +3,7 @@
 //!
 //! Every block starts and ends on a multiple of [`UNIT`]. Used blocks carry no header, because
 //! the caller of [`Heap::deallocate`] states the size again.
+#![cfg_attr(not(test), no_std)]
 
 use core::alloc::Layout;
 use core::ops::Range;
@@ -164,8 +165,8 @@ fn write_block(address: usize, block: FreeBlock) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::memory::random::Random;
     use paging::Table;
+    use random::Random;
 
     struct Arena {
         heap: Heap,

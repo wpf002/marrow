@@ -1,0 +1,12 @@
+[package]
+name = "heap"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+paging = { path = "../paging" }
+random = { path = "../random" }

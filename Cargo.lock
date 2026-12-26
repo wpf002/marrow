@@ -67,6 +67,14 @@ name = "font"
 version = "0.1.0"
 
 [[package]]
+name = "heap"
+version = "0.1.0"
+dependencies = [
+ "paging",
+ "random",
+]
+
+[[package]]
 name = "kernel"
 version = "0.1.0"
 dependencies = [
@@ -76,8 +84,10 @@ dependencies = [
  "diskimage",
  "elf",
  "font",
+ "heap",
  "marrowfs",
  "paging",
+ "random",
  "usertests",
 ]
 
@@ -138,6 +148,10 @@ checksum = "1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001"
 dependencies = [
  "proc-macro2",
 ]
+
+[[package]]
+name = "random"
+version = "0.1.0"
 
 [[package]]
 name = "syn"

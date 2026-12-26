@@ -1,6 +1,5 @@
 //! Exercises frames, heap and stacks on the running kernel.
 
-use super::random::Random;
 use super::stack::KernelStack;
 use super::{
     MemoryError, allocate_contiguous, allocate_frame, direct_map_address, free_frame,
@@ -16,6 +15,7 @@ use core::alloc::Layout;
 use core::fmt;
 use core::hint::black_box;
 use core::ptr::with_exposed_provenance_mut;
+use random::Random;
 
 const SEED: u64 = 0x6d61_7272_6f77;
 const WORDS_PER_FRAME: usize = PAGE_SIZE as usize / size_of::<u64>();
