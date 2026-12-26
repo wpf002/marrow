@@ -103,8 +103,10 @@ fn transfer(link: &mut Link, ends: &mut [End; 2], mut random: Option<Random>) {
     }
     while !ends.iter().all(End::is_done) {
         let now = link.now();
+        let mut did_move = false;
         for (index, end) in ends.iter_mut().enumerate() {
             let stack = &mut link.stacks[end.stack];
+            let before = (end.written, end.read, end.has_ended);
             let mut limits = [usize::MAX; 2];
             for (kind, limit) in limits.iter_mut().enumerate() {
                 if let Some(random) = &mut random {
@@ -121,6 +123,12 @@ fn transfer(link: &mut Link, ends: &mut [End; 2], mut random: Option<Random>) {
             if limits[1] > 0 {
                 end.read(stack, now, limits[1]);
             }
+            did_move |= before != (end.written, end.read, end.has_ended);
+        }
+        // A program that got something done goes on at once, so the clock measures the stacks alone.
+        if did_move {
+            link.settle();
+            continue;
         }
         let pause = pauses.iter().copied().filter(|pause| *pause > now).min();
         assert!(link.step(pause.unwrap_or(end).min(now + seconds(1))), "time stands still");
@@ -222,7 +230,7 @@ fn a_connection_survives_a_link_that_is_gone_for_less_than_two_minutes() {
         }
         transfer(&mut link, &mut ends, None);
         let time = link.now() - now;
-        assert!(time < seconds(10), "{time:?} after {gone} seconds");
+        assert!(time < seconds(1), "{time:?} after {gone} seconds");
         close(&mut link, &ends);
     }
 }
