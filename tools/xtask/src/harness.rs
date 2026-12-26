@@ -65,6 +65,8 @@ pub struct TestCase {
     pub time_limit: Duration,
     /// The case measures time, so nothing else may run beside it.
     pub is_timed: bool,
+    /// Without one there is no picture of the end.
+    pub has_screen: bool,
     /// The guest's clock follows the instructions that it runs, so pauses of the host don't show.
     pub counts_instructions: bool,
     /// The host sends the guest an NMI after this.
@@ -290,12 +292,15 @@ impl Run<'_> {
             guest.qmp()?.inject_nmi()?;
             thread::sleep(NMI_GRACE);
         }
-        guest.qmp()?.screendump(&self.files.screen)?;
+        let mut screen = Vec::new();
+        if case.has_screen {
+            guest.qmp()?.screendump(&self.files.screen)?;
+            let image = ppm::parse(&read(&self.files.screen)?)?;
+            screen = screen::decode(&image, font::glyph);
+        }
         drop(guest);
-
         let serial = serial::lines(&read(&self.files.serial)?);
-        let image = ppm::parse(&read(&self.files.screen)?)?;
-        Ok(Evidence { serial, screen: screen::decode(&image, font::glyph) })
+        Ok(Evidence { serial, screen })
     }
 }
 
@@ -518,6 +523,7 @@ mod tests {
                 startup: Startup::Shell,
                 time_limit: Duration::ZERO,
                 is_timed: false,
+                has_screen: true,
                 counts_instructions: false,
                 nmi_after: None,
                 required_line: None,

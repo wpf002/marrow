@@ -12,6 +12,7 @@ use alloc::vec::Vec;
 use core::time::Duration;
 use graphics::{Canvas, Rectangle};
 use user::error_line;
+use user::message::describe;
 use user::poll::{entry, poll};
 use user::process::wait_any;
 use user::system::{WaitLimit, clock};
@@ -161,8 +162,11 @@ impl Desktop {
             if let Some(window) = connection.window {
                 self.stack.close(window);
             }
-            if let Err(error) = connection.end() {
-                error_line!("desktop: process {process}: {}", user::message::describe(error));
+            // It may have ended by itself.
+            if let Err(error) = connection.end()
+                && error != Error::NoSuchProcess
+            {
+                error_line!("desktop: process {process}: {}", describe(error));
             }
             self.ending.push(process);
         }
@@ -255,7 +259,7 @@ impl Desktop {
             }
             Err(error) => {
                 self.ask_for_login(false);
-                self.tell("Can't Log In", error);
+                self.tell("Can't Log In", describe(error));
             }
         }
     }
@@ -285,14 +289,12 @@ impl Desktop {
         let Some(session) = self.session.as_ref().filter(|session| !session.is_ending()) else {
             return;
         };
-        let result = if self.connections.len() < Stack::MOST_WINDOWS {
-            session.open(program)
-        } else {
-            Err(Error::LimitReached)
-        };
-        match result {
+        if self.connections.len() >= Stack::MOST_WINDOWS {
+            return self.tell("Can't Open", "Close another window first");
+        }
+        match session.open(program) {
             Ok((process, channel)) => self.connections.push(Connection::new(process, channel)),
-            Err(error) => self.tell("Can't Open", error),
+            Err(error) => self.tell("Can't Open", describe(error)),
         }
     }
 }

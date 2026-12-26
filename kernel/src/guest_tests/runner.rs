@@ -14,9 +14,11 @@ const TEST_NAME_ITEM: &str = "opt/org.marrowos/test";
 const LONGEST_TEST_NAME: usize = 64;
 /// Ends during boot, so it isn't among the tests below.
 const TEST_WITHOUT_ACPI: &str = "no-acpi";
-/// Runs the released system on a screen with unused pixels at the end of each row, which no display
-/// of QEMU has. The host judges it, so it isn't among the tests below.
+/// On a screen with unused pixels at the end of each row, which no display of QEMU has.
 const TEST_WITH_NARROW_SCREEN: &str = "desktop-stride";
+/// These run what the released system runs, and the host judges it, so they aren't among the tests
+/// below. The disk of this image also has the test programs.
+const TESTS_OF_SYSTEM: [&str; 2] = [TEST_WITH_NARROW_SCREEN, "desktop-hostile"];
 /// Mirrored in `tools/xtask/src/cases/desktop.rs`.
 const UNUSED_PIXELS: u32 = 88;
 
@@ -133,6 +135,10 @@ pub fn has_narrow_screen() -> bool {
 pub fn narrow(mut screen: FramebufferInfo) -> FramebufferInfo {
     screen.width = screen.width.saturating_sub(UNUSED_PIXELS);
     screen
+}
+
+pub fn runs_system() -> bool {
+    TESTS_OF_SYSTEM.into_iter().any(is_selected)
 }
 
 fn is_selected(test: &str) -> bool {

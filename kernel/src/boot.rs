@@ -145,7 +145,7 @@ fn guard_exception_stacks() -> Result<(), MemoryError> {
 
 #[cfg(feature = "guest-tests")]
 fn finish() -> ! {
-    if crate::guest_tests::has_narrow_screen() {
+    if crate::guest_tests::runs_system() {
         run_system();
     }
     random_numbers::start();

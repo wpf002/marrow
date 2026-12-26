@@ -44,4 +44,4 @@ mod user_access;
 mod user_images;
 
 #[cfg(target_os = "none")]
-pub use runner::{has_narrow_screen, hides_acpi, narrow, prepare_memory, run};
+pub use runner::{has_narrow_screen, hides_acpi, narrow, prepare_memory, run, runs_system};

@@ -1,5 +1,7 @@
 //! The desktop of the released system, used as a person uses it.
 
+mod hostile;
+
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -7,6 +9,7 @@ use std::time::{Duration, Instant};
 use super::{BOOT_COMPLETE, TIME_LIMIT};
 use crate::desktop::Desktop;
 use crate::guest::Guest;
+use crate::guest::session::Session;
 use crate::harness::{Expectation, Startup, TestCase};
 use crate::qemu::{DEFAULT_CPU, DEFAULT_IMAGE_INTERFACE, DEFAULT_MACHINE};
 use crate::rig::{BuildRig, Rig};
@@ -26,6 +29,8 @@ struct Person {
     directory: PathBuf,
     arguments: &'static [&'static str],
     exercise: Exercise,
+    /// Looks at what the case has left in its directory.
+    verify: fn(&Path) -> Result<(), String>,
 }
 
 impl Rig for Person {
@@ -38,7 +43,7 @@ impl Rig for Person {
     }
 
     fn verify(&mut self) -> Result<(), String> {
-        Ok(())
+        (self.verify)(&self.directory)
     }
 }
 
@@ -47,7 +52,12 @@ fn person(
     arguments: &'static [&'static str],
     exercise: Exercise,
 ) -> Result<Box<dyn Rig>, String> {
-    Ok(Box::new(Person { directory: directory.to_owned(), arguments, exercise }))
+    Ok(Box::new(Person {
+        directory: directory.to_owned(),
+        arguments,
+        exercise,
+        verify: |_| Ok(()),
+    }))
 }
 
 const fn case(name: &'static str, rig: BuildRig) -> TestCase {
@@ -63,6 +73,7 @@ const fn case(name: &'static str, rig: BuildRig) -> TestCase {
         earlier_boots: &[],
         time_limit: TIME_LIMIT,
         is_timed: false,
+        has_screen: true,
         counts_instructions: false,
         nmi_after: None,
         required_line: None,
@@ -87,6 +98,21 @@ pub const ALL: &[TestCase] = &[
     case("desktop-files", |directory| person(directory, &[], files)),
     case("desktop-login", |directory| person(directory, &[], logins)),
     case("desktop-no-mouse", |directory| person(directory, &[], keyboard_only)),
+    case("desktop-many", |directory| person(directory, &[], hostile::open_many)),
+    TestCase {
+        guest_test: Some("desktop-hostile"),
+        time_limit: Duration::from_secs(300),
+        ..case("desktop-hostile", |directory| {
+            hostile::install(directory)?;
+            let (exercise, verify) = (hostile::endure, hostile::check_counts);
+            Ok(Box::new(Person { directory: directory.into(), arguments: &[], exercise, verify }))
+        })
+    },
+    TestCase {
+        has_screen: false,
+        warnings: &["no screen, going on with the serial port"],
+        ..case("desktop-no-screen", |directory| person(directory, &["-vga", "none"], serial_only))
+    },
     TestCase { is_timed: true, ..case("desktop-rest", |directory| person(directory, &[], rest)) },
 ];
 
@@ -119,6 +145,10 @@ fn open(desktop: &mut Desktop, program: &str) -> Result<(), String> {
 
 fn check_password_is_nowhere(desktop: &mut Desktop) -> Result<(), String> {
     desktop.expect_hidden(PASSWORD)?;
+    check_password_is_nowhere_on_serial(desktop)
+}
+
+fn check_password_is_nowhere_on_serial(desktop: &mut Desktop) -> Result<(), String> {
     match desktop.serial()?.iter().find(|line| line.contains(PASSWORD)) {
         Some(line) => Err(format!("the password is on serial: {line:?}")),
         None => Ok(()),
@@ -203,6 +233,28 @@ fn keyboard_only(desktop: &mut Desktop) -> Result<(), String> {
     desktop.wait_for("Password")?;
     log_in(desktop, NAME, PASSWORD)?;
     desktop.wait_for("Log Out").map(drop)
+}
+
+/// On a machine without a screen the login at the serial port does everything.
+fn serial_only(desktop: &mut Desktop) -> Result<(), String> {
+    let guest = &mut *desktop.guest;
+    let mut session = Session::start_at_init(guest)?;
+    for (question, answer) in [
+        ("Create Account\nName: ", NAME),
+        ("New Password: ", PASSWORD),
+        ("Repeat Password: ", PASSWORD),
+        ("/home/ada$ ", "echo kept > note; cat note; exit"),
+        ("Name: ", NAME),
+        ("Password: ", "a wrong password"),
+        ("login: wrong name or password\n\nName: ", NAME),
+        ("Password: ", PASSWORD),
+        ("/home/ada$ ", "wc -c note"),
+    ] {
+        session.expect_end(guest, question)?;
+        session.type_line(answer)?;
+    }
+    session.expect_end(guest, "\n5 note\n/home/ada$ ")?;
+    check_password_is_nowhere_on_serial(desktop)
 }
 
 fn use_size(

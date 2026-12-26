@@ -51,7 +51,8 @@ guest-test-iso: build guest-test-programs ## Write the disk image that contains 
 		cargo build --release --package kernel --target x86_64-unknown-none \
 		--features guest-tests --target-dir "$(GUEST_TEST_TARGET)"
 	cargo xtask image --loader "$(LOADER)" --kernel "$(GUEST_TEST_KERNEL)" $(BIN_ARGUMENTS) \
-		--program "$(PROGRAMS)/hello" --out "$(GUEST_TEST_IMAGE)"
+		--program "$(PROGRAMS)/hello" --program "$(GUEST_TEST_PROGRAMS)/hostile-window" \
+		--out "$(GUEST_TEST_IMAGE)"
 
 # Finding the marker in the other kernel shows that the search works.
 check-released-kernel: iso guest-test-iso

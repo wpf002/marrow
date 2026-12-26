@@ -276,6 +276,7 @@ const fn boot_case(name: &'static str, check: fn(&Evidence) -> Result<(), String
         startup: Startup::Shell,
         time_limit: TIME_LIMIT,
         is_timed: false,
+        has_screen: true,
         counts_instructions: false,
         nmi_after: None,
         required_line: None,

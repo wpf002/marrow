@@ -140,9 +140,8 @@ impl Desktop {
         self.ask(Purpose::EndProgram(window), dialog);
     }
 
-    pub fn tell(&mut self, heading: &str, error: Error) {
-        let dialog =
-            Dialog::new(heading).message(message::describe(error)).button("OK", ButtonKind::Main);
+    pub fn tell(&mut self, heading: &str, text: &str) {
+        let dialog = Dialog::new(heading).message(text).button("OK", ButtonKind::Main);
         self.ask(Purpose::Notice, dialog);
     }
 

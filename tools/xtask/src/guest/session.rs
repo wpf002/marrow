@@ -50,8 +50,15 @@ struct Step {
 }
 
 impl Session {
-    /// Waits for the first prompt.
+    /// Waits for the first prompt of a shell that `init` has started.
     pub fn start(guest: &mut Guest) -> Result<Self, String> {
+        let mut session = Self::start_at_init(guest)?;
+        session.expect(guest, &format!("\n{FIRST_PROMPT}"))?;
+        Ok(session)
+    }
+
+    /// Begins with whatever programs show first.
+    pub fn start_at_init(guest: &mut Guest) -> Result<Self, String> {
         guest.wait_for_line(INIT_LINE)?;
         let mut position = 0;
         guest.wait_for_output(|raw| {
@@ -60,9 +67,7 @@ impl Session {
             Progress::Done
         })?;
         let input = guest.connect_serial()?;
-        let mut session = Self { input, position, last_id: String::new() };
-        session.expect(guest, &format!("\n{FIRST_PROMPT}"))?;
-        Ok(session)
+        Ok(Self { input, position, last_id: String::new() })
     }
 
     /// Waits for the first prompt and for a line of the kernel, which can come before or after it.

@@ -131,6 +131,17 @@ pub fn add_file(image: &Path, path: &str, contents: &[u8]) -> Result<(), String>
     root.sync().map_err(|error| format!("cannot write {path}: {error}"))
 }
 
+/// Makes the file `path` the same as the file `source`, with the owner and mode that it has.
+pub fn replace_file(image: &Path, path: &str, source: &str) -> Result<(), String> {
+    let mut root = open_root(image, false)?;
+    let contents = read_file(&mut root, source)?;
+    let file = find(&mut root, path)?.ok_or_else(|| format!("there is no {path}"))?.node;
+    root.truncate(file)
+        .and_then(|()| root.write_at(file, 0, &contents))
+        .and_then(|_| root.sync())
+        .map_err(|error| format!("cannot replace {path}: {error}"))
+}
+
 /// Adds an intact file, a directory with a damaged block, which only its reader notices, and a file
 /// with a damaged inode, which the mount finds.
 pub fn break_volume(image: &Path) -> Result<(), String> {

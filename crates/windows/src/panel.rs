@@ -121,9 +121,16 @@ impl Panel {
                     LAUNCHERS.iter().find(|(one, _)| *one == launcher).map_or("", |(_, text)| text)
                 }
             };
-            let is_focused = matches!(item, PanelItem::Window(id)
-                if stack.focused().is_some_and(|window| window.id() == id));
-            draw_item(canvas, area, text, scale, is_focused);
+            match item {
+                PanelItem::Window(id) => {
+                    let is_focused = stack.focused().is_some_and(|window| window.id() == id);
+                    draw_window_button(canvas, area, text, scale, is_focused);
+                }
+                PanelItem::Terminal | PanelItem::Files | PanelItem::LogOut => {
+                    canvas.border(area, scale.of(1), DARK_BORDER);
+                    canvas.text_centered(area, text, TextStyle::plain(scale), BONE);
+                }
+            }
             if self.selected == Some(item) {
                 canvas.border(area, scale.of(2), BONE);
             }
@@ -131,7 +138,13 @@ impl Panel {
     }
 }
 
-fn draw_item(canvas: &Canvas, area: Rectangle, text: &str, scale: Scale, is_focused: bool) {
+fn draw_window_button(
+    canvas: &Canvas,
+    area: Rectangle,
+    text: &str,
+    scale: Scale,
+    is_focused: bool,
+) {
     canvas.fill(area, if is_focused { MARROW } else { HIDE });
     let mut text_area = area.split_left(scale.of(PADDING)).1;
     let mut style = TextStyle::plain(scale);
