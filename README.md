@@ -40,7 +40,7 @@ cd marrow
 
 `make test` leaves the serial log and the screenshot of each QEMU test in `build/test/<case>/`, and the images of the disks that the test used.
 
-`make run` starts a machine with a PS/2 keyboard and the image on a SATA disk. It has no network card.
+`make run` starts a machine with a PS/2 keyboard, a network card and the image on a SATA disk. The card is on a network that QEMU makes, from which the machine can reach the host and the internet.
 
 ## Using the Shell
 
@@ -63,6 +63,40 @@ cd marrow
 | Ctrl+\\ | End everything that was started from this shell |
 
 `sh file` runs a script. [The architecture document](docs/ARCHITECTURE.md) describes the grammar, the programs with their options and the exit statuses.
+
+### The Network
+
+The system gets an address by DHCP while the shell is already there. In `make run` that takes a few seconds.
+
+| Command | Effect |
+|---|---|
+| `network` | Show the address, the lease and the counts of frames and sockets |
+| `network static 10.0.2.20/24 10.0.2.2 10.0.2.3` | Set the address, the gateway and a name server by hand |
+| `network dhcp`, `network off` | Ask for an address again, or give it up |
+| `ping 10.0.2.2` | Ask a machine for answers |
+| `lookup example.com` | Print the addresses of a name |
+| `connect HOST PORT` | Send the input over a TCP connection and print what comes back. `-r` sends nothing |
+| `serve PORT COMMAND` | Run a command for each connection, with the connection as its input and output |
+
+In `make run` the host is `10.0.2.2`. To copy a file into the system, run this on the host:
+
+```bash
+nc -l 127.0.0.1 7000 < README.md
+```
+
+and this in the shell:
+
+```text
+/$ connect -r 10.0.2.2 7000 > readme
+```
+
+To reach a server in the system from the host, start it with a port of the host that leads there. The port is open to the host itself only.
+
+```bash
+make run FORWARD="8080:80"
+```
+
+After `serve 80 cat readme` in the shell, `nc 127.0.0.1 8080` on the host prints the file. `FORWARD` takes several pairs with spaces in between.
 
 The QEMU commands use the UEFI firmware from Homebrew's QEMU. Set `MARROW_FIRMWARE` to the path of another x86_64 firmware image to use that instead.
 

@@ -476,6 +476,8 @@ MarrowFS is tested on the host first. A simulated disk keeps a log of writes and
 
 For disks the host compares the whole image with what the guest should have written. For network cards it is the peer at the other end of the cable, over a socket. Keys are injected over QMP. The cases whose names end in `-6g` take away all memory below 4 GiB before the drivers start, so every address that a device gets needs more than 32 bits.
 
+The cases whose names start with `net-` run the released system. In `net-user-*` its other end is QEMU's own network, which is somebody else's TCP. In the others it is a virtual host in `xtask` at the end of the cable, which serves DHCP and DNS, loses frames, forges them and floods the guest. It has its own code for the frames that it forges, and `crates/netstack` for its connections. The guest tests `net-calls`, `net-leaks` and `net-idle` need no card, because programs reach each other through 127.0.0.1. All of `crates/netstack` is also tested on the host, over a link in memory that drops, repeats, delays and damages packets, with a clock that the test moves.
+
 Tests that run inside the kernel are compiled only with the `guest-tests` feature, into a second kernel and disk image. The host names the test to run through QEMU's fw_cfg item `opt/org.marrowos/test`. The released image has none of this code. Tests of user mode start programs from `user/`, which are embedded only in that second kernel, and compare how each one ended with what it should have run into.
 
 The cases that attack the boundary to the kernel run a second time on an emulated CPU without SMEP, SMAP and UMIP.

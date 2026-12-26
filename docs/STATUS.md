@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-25
+Last updated: 2026-12-26
 
 ## Done
 
@@ -13,13 +13,17 @@ Last updated: 2026-12-25
 - M6: MarrowFS, file system calls with descriptors for each process, a root volume on NVMe and SATA disks that survives reboots and losses of power, `hello` started from its file
 - M7: `init`, a shell with pipelines, redirections, variables and scripts, 20 utilities, a runtime with heap, buffered streams, files and processes, and in the kernel pipes, inherited descriptors, a terminal with line editing and Ctrl+C, sessions, and a way to end processes
 
+## In progress
+
+- M8: ARP, IPv4, ICMP, UDP, TCP, DHCP and DNS, sockets as descriptors, `network`, `ping`, `lookup`, `connect` and `serve`. Built, under review
+
 ## Blocked
 
 - M11 needs an x86_64 UEFI laptop and a USB drive. Nothing before M11 depends on it.
 
 ## Not started
 
-- M8 to M10
+- M9 and M10
 
 ## Known issues
 
@@ -57,6 +61,14 @@ Last updated: 2026-12-25
 | Only the first partition with MarrowFS is tried. If its mount fails, there is no root | M10 |
 | An xHCI controller that fails for good isn't started again, so its keyboards stay dead until the next boot | M11, if it happens |
 | The count of a USB port that keeps losing its devices can start anew too early, if the driver was busy with another port for 300 ms or after a set-up was given up. The pauses then begin at 250 ms again | M9, with the USB mouse |
+| Only the first network card is used | Not planned before a machine needs two |
+| Any program can change the network configuration, use every port except 68 and send to every address, because there are no users | M9, with the login |
+| A connection whose other end vanishes without a word stays open while neither side sends, because there is no keep-alive. `SetTimeout` lets a program give up | Not planned |
+| There are 64 connections for the whole system, and one program can use them all | M9, with the login |
+| TCP has no window scaling, no selective acknowledgements and no timestamps, so a connection moves at most 32 KiB in each round trip | Not planned before a real link needs more |
+| No IPv6, no fragments, no DNS over TCP, no multicast | Not planned |
+| There is no TLS, so nothing that programs send is secret or signed | Not planned |
+| After an outage of the link, a transfer of 200 kB took about 5 s of virtual time in a host test. Why it isn't faster hasn't been traced | M9 |
 | No keyboard LEDs and no key repeat. The keypad always gives digits | M9 |
 | All SATA drives spin up at the same time | Not planned |
 | PCI devices whose BARs the firmware left without an address are skipped | M11 |
@@ -72,6 +84,8 @@ Unverified:
 - What QEMU can't show about USB: controllers with scratchpad pages, USB 3 links that fail, transactions that stall, a command that has to be aborted, a port that loses its devices without sending an event each time, and the port routing of Intel's 7 and 8 series.
 - The 82574L negotiating a link, and frames with a wrong checksum. QEMU's card has neither.
 - In QEMU, that the pauses of a USB port grow even if the driver wakes up late. The `usb-flapping` case also passes with the code that got this wrong, because QEMU sends an event for every plug change. Only a unit test in `back_off.rs` covers it.
+- The network outside of QEMU and the test harness: real switches, routers, DHCP and DNS servers.
+- Whether `RDSEED`, `RDRAND` and the jitter of the clock are good sources on real CPUs. QEMU emulates them.
 - PS/2 controllers in laptops that answer the self test in an unusual way.
 - Disks without message interrupts. The polling itself is covered by the network case `virtio-net-without-interrupts`.
 - The time stamp counter keeping a constant rate on real CPUs. The kernel doesn't check for that feature, which emulated CPUs lack.
@@ -165,3 +179,17 @@ Unverified:
 | 2026-12-25 | If `init` fails or ends, the kernel reports it and doesn't start it again | It would most likely fail the same way |
 | 2026-12-25 | `cp` and `mv` refuse a second source with the same target | The first one would be lost without a message |
 | 2026-12-25 | Tests of CPU share run with QEMU's `-icount` | The guest's clock then follows its instructions. Pauses of the host had made one test fail and hidden a defect from another |
+| 2026-12-26 | The protocols are a crate that gets time, frames and random numbers from outside | All of it runs in host tests, with a clock that the test moves and a link that fails as it says |
+| 2026-12-26 | All memory of the network is allocated at boot | No packet can make the kernel run out of memory |
+| 2026-12-26 | Sockets have calls of their own and share `Read`, `Write` and `Close` with pipes | Every program that reads its input works over a connection, and `serve` can run any of them |
+| 2026-12-26 | Fragments are dropped | TCP and the datagrams here never need them, and putting packets together is a common source of flaws |
+| 2026-12-26 | Resets, acknowledgements and `SYN` are checked as in RFC 5961, and ARP learns only from answers to its own requests | Somebody who can't see the traffic can't end or change a connection |
+| 2026-12-26 | Half-open connections are counted apart from the backlog, up to 32 for each listener | With one count for both, a burst of 18 connections to `serve` lost some that their owners believed to be open |
+| 2026-12-26 | A new connection of a program may take the place of a half-open one if the table is full | A flood of `SYN` can't keep the user from opening connections |
+| 2026-12-26 | A socket for all addresses survives the loss of the card's address | It still works for 127.0.0.1 and for the next address |
+| 2026-12-26 | `SetTimeout` limits the whole call, and all that share a socket have one limit | The limit belongs to the socket, as its position belongs to a file |
+| 2026-12-26 | The sender thread looks for work itself before it sleeps, and its own changes don't wake it | Otherwise it never slept while a timer was near |
+| 2026-12-26 | A lease under a minute is refused | The client renews at most once a minute |
+| 2026-12-26 | If the CPU has no random numbers, the key comes from the jitter of two clocks, with a warning | The network works in every virtual machine, and the log says what is weaker |
+| 2026-12-26 | The harness has a virtual host that uses the same crate for TCP, and QEMU's network as a second one | The first can fail and attack as the test says. The second shows that the TCP also works with a foreign one |
+| 2026-12-26 | `make run` gives the machine a network card, and forwards ports only from 127.0.0.1 | The network can be tried, and nobody else on the host's network can reach the guest |
