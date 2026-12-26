@@ -34,4 +34,6 @@ pub mod net;
 #[cfg(target_os = "none")]
 pub mod programs;
 #[cfg(target_os = "none")]
+pub mod random_numbers;
+#[cfg(target_os = "none")]
 pub mod syscall;

@@ -1,6 +1,9 @@
 //! The kernel calls.
 
-use abi::{Call, Error, ExitStatus, RawExitStatus, RawPipe, RawProcessEntry, RawStartRequest};
+use abi::limits::RANDOM_BYTES;
+use abi::{
+    Call, Error, ExitStatus, RawExitStatus, RawPair, RawPipe, RawProcessEntry, RawStartRequest,
+};
 use core::arch::asm;
 use core::time::Duration;
 
@@ -194,4 +197,26 @@ pub fn next_process(process: u64) -> Result<Option<RawProcessEntry>, Error> {
     // SAFETY: the kernel writes only to `entry`, which is borrowed for this alone.
     let count = unsafe { call(Call::NextProcess, [process, &raw mut entry as u64]) }?;
     Ok((count != 0).then_some(entry))
+}
+
+/// The user that this program runs as, and the one who started it.
+pub fn user_id() -> (u32, u32) {
+    // SAFETY: the call touches no memory.
+    let users = unsafe { call(Call::UserId, []) }.expect("every process has a user");
+    (users as u32, (users >> u32::BITS) as u32)
+}
+
+/// Fills any number of bytes with numbers that nobody can guess.
+pub fn random(bytes: &mut [u8]) -> Result<(), Error> {
+    bytes.chunks_mut(RANDOM_BYTES).try_for_each(|part| {
+        // SAFETY: the kernel writes only to `part`, which is borrowed for this alone.
+        unsafe { call(Call::Random, [part.as_mut_ptr() as u64, part.len() as u64]) }.map(drop)
+    })
+}
+
+/// Makes a call that writes a [`RawPair`] to the address after the other arguments.
+pub(crate) fn make_pair(make: impl FnOnce(u64) -> Result<u64, Error>) -> Result<RawPair, Error> {
+    let mut bytes = [0; size_of::<RawPair>()];
+    make(bytes.as_mut_ptr() as u64)?;
+    Ok(RawPair::from_bytes(bytes))
 }

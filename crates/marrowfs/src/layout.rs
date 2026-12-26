@@ -2,10 +2,13 @@
 
 use crate::error::Damage;
 use crate::name::{Entry, Name};
-use crate::{BLOCK_SIZE, Kind, NodeId, VolumeId};
+use crate::volume::Status;
+use crate::{Attributes, BLOCK_SIZE, Kind, NodeId, VolumeId};
 
 const MAGIC: [u8; 8] = *b"MarrowFS";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
+/// Its inodes have zeros in place of the owner and mode. The first commit makes it the current one.
+const VERSION_WITHOUT_OWNERS: u32 = 1;
 /// One for even and one for odd generations.
 pub(crate) const SUPERBLOCKS: [u64; 2] = [0, 256];
 /// 4 MiB.
@@ -35,7 +38,11 @@ const HEIGHT_OFFSET: usize = 1;
 const SIZE_OFFSET: usize = 8;
 pub(crate) const ROOT_POINTER_OFFSET: usize = 16;
 const PARENT_OFFSET: usize = 32;
-const PARENT_END: usize = 40;
+const OWNER_OFFSET: usize = 40;
+const MODE_OFFSET: usize = 44;
+/// Tells an inode without any rights from one of the first version.
+const HAS_OWNER_OFFSET: usize = 46;
+const HAS_OWNER_END: usize = 47;
 /// 16 TiB, what a tree of the greatest height holds.
 pub(crate) const MAXIMUM_FILE_BYTES: u64 = capacity(MAXIMUM_HEIGHT) * BLOCK_SIZE as u64;
 
@@ -178,7 +185,7 @@ impl Superblock {
             return Ok(Candidate::Torn);
         }
         let version = read_u32(bytes, VERSION_OFFSET);
-        if version != VERSION {
+        if version != VERSION && version != VERSION_WITHOUT_OWNERS {
             return Ok(Candidate::OtherVersion(version));
         }
         if read_u32(bytes, BLOCK_SIZE_OFFSET) as usize != BLOCK_SIZE {
@@ -233,15 +240,20 @@ pub(crate) struct Inode {
     pub(crate) tree: Tree,
     /// Zero for files.
     pub(crate) parent: u64,
+    pub(crate) attributes: Attributes,
 }
 
 impl Inode {
-    pub(crate) const fn empty(kind: Kind, directory: u64) -> Self {
+    pub(crate) const fn empty(kind: Kind, directory: u64, attributes: Attributes) -> Self {
         let parent = match kind {
             Kind::File => 0,
             Kind::Directory => directory,
         };
-        Self { kind, size: 0, tree: Tree::EMPTY, parent }
+        Self { kind, size: 0, tree: Tree::EMPTY, parent, attributes }
+    }
+
+    pub(crate) fn status(&self, node: NodeId) -> Status {
+        Status { node, kind: self.kind, size: self.size, attributes: self.attributes }
     }
 
     /// Data blocks up to the size, with holes.
@@ -257,7 +269,7 @@ impl Inode {
             KIND_DIRECTORY => Kind::Directory,
             _ => return Err(Damage("an inode has an unknown kind")),
         };
-        if !is_zero(&bytes[HEIGHT_OFFSET + 1..SIZE_OFFSET]) || !is_zero(&bytes[PARENT_END..]) {
+        if !is_zero(&bytes[HEIGHT_OFFSET + 1..SIZE_OFFSET]) || !is_zero(&bytes[HAS_OWNER_END..]) {
             return Err(Damage("an inode has unknown bits"));
         }
         let inode = Self {
@@ -268,6 +280,7 @@ impl Inode {
                 height: bytes[HEIGHT_OFFSET],
             },
             parent: read_u64(bytes, PARENT_OFFSET),
+            attributes: decode_attributes(bytes)?,
         };
         let has_valid_size = match kind {
             Kind::File => inode.size <= MAXIMUM_FILE_BYTES,
@@ -297,6 +310,19 @@ impl Inode {
         self.tree.root.encode(&mut bytes[ROOT_POINTER_OFFSET..PARENT_OFFSET]);
         set_inode_size(bytes, self.size);
         set_inode_parent(bytes, self.parent);
+        set_inode_attributes(bytes, self.attributes);
+    }
+}
+
+fn decode_attributes(bytes: &[u8]) -> Result<Attributes, Damage> {
+    let attributes = Attributes {
+        owner: read_u32(bytes, OWNER_OFFSET),
+        mode: u16::from_le_bytes([bytes[MODE_OFFSET], bytes[MODE_OFFSET + 1]]),
+    };
+    match bytes[HAS_OWNER_OFFSET] {
+        1 if attributes.mode & !Attributes::MODE_BITS == 0 => Ok(attributes),
+        0 if is_zero(&bytes[OWNER_OFFSET..HAS_OWNER_OFFSET]) => Ok(Attributes::DEFAULT),
+        _ => Err(Damage("an inode has an impossible owner or mode")),
     }
 }
 
@@ -308,6 +334,12 @@ pub(crate) fn set_inode_size(bytes: &mut [u8], size: u64) {
 
 pub(crate) fn set_inode_parent(bytes: &mut [u8], parent: u64) {
     put(bytes, PARENT_OFFSET, &parent.to_le_bytes());
+}
+
+pub(crate) fn set_inode_attributes(bytes: &mut [u8], attributes: Attributes) {
+    put(bytes, OWNER_OFFSET, &attributes.owner.to_le_bytes());
+    put(bytes, MODE_OFFSET, &attributes.mode.to_le_bytes());
+    bytes[HAS_OWNER_OFFSET] = 1;
 }
 
 const fn kind_number(kind: Kind) -> u8 {
@@ -377,7 +409,7 @@ mod tests {
         };
         let mut bytes = [0xa5; BLOCK_SIZE];
         superblock.encode(&mut bytes);
-        assert_eq!(&bytes[..16], b"MarrowFS\x01\0\0\0\0\x10\0\0");
+        assert_eq!(&bytes[..16], b"MarrowFS\x02\0\0\0\0\x10\0\0");
         assert_eq!((read_u64(&bytes, 16), read_u64(&bytes, 24)), (5000, 7));
         assert_eq!(&bytes[32..48], &[9; 16]);
         assert_eq!((read_u64(&bytes, 48), read_u32(&bytes, 56)), (11, 0x0102_0304));
@@ -394,13 +426,22 @@ mod tests {
             size: 8192,
             tree: Tree { root: Pointer { block: 300, checksum: 5 }, height: 1 },
             parent: 44,
+            attributes: Attributes { owner: 1000, mode: 0o604 },
         };
         let mut bytes = [0xa5; INODE_SIZE];
         inode.encode(&mut bytes);
         assert_eq!((bytes[0], bytes[1]), (2, 1));
         assert_eq!((read_u64(&bytes, 8), read_u64(&bytes, 16)), (8192, 300));
         assert_eq!((read_u32(&bytes, 24), read_u64(&bytes, 32)), (5, 44));
+        assert_eq!((read_u32(&bytes, 40), read_u32(&bytes, 44)), (1000, 1 << 16 | 0o604));
         assert_eq!(Inode::decode(&bytes), Ok(Some(inode)));
+        bytes[45] = 0x80;
+        assert!(Inode::decode(&bytes).is_err(), "the mode has an unknown bit");
+        bytes[40..48].fill(0);
+        let old = Inode { attributes: Attributes::DEFAULT, ..inode };
+        assert_eq!(Inode::decode(&bytes), Ok(Some(old)));
+        bytes[40] = 1;
+        assert!(Inode::decode(&bytes).is_err(), "an old inode has an owner");
 
         let entry = Entry::new(Name::new("naïve").unwrap(), NodeId(77), Kind::File);
         let mut bytes = [0xa5; ENTRY_SIZE];

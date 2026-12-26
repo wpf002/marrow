@@ -3,9 +3,18 @@
 use crate::files::File;
 use crate::filesystem::{current_directory, resolve};
 use crate::{arguments, system};
-use abi::{Error, ProcessState, RawProcessEntry, RawStartRequest, StartFlags};
+use abi::{Error, ProcessState, RawProcessEntry, RawStartRequest, SAME_USER, StartFlags};
 
 pub use crate::system::{WaitLimit, terminate, wait, wait_any};
+
+/// Which session a program starts in. Only the system can choose another one than its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Session {
+    Same,
+    New,
+    /// That of a running process which was the first of its session, by its id.
+    Of(u64),
+}
 
 /// Which group a program starts in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,6 +34,9 @@ pub struct Command<'a> {
     descriptors: [u32; 3],
     group: Group,
     is_foreground: bool,
+    session: Session,
+    user: u32,
+    has_own_terminal: bool,
 }
 
 impl<'a> Command<'a> {
@@ -37,6 +49,9 @@ impl<'a> Command<'a> {
             descriptors: [0, 1, 2],
             group: Group::Same,
             is_foreground: false,
+            session: Session::Same,
+            user: SAME_USER,
+            has_own_terminal: false,
         }
     }
 
@@ -62,12 +77,35 @@ impl<'a> Command<'a> {
         self
     }
 
+    pub fn session(mut self, session: Session) -> Self {
+        self.session = session;
+        self
+    }
+
+    /// Runs the program as another user, which only the system can do.
+    pub fn user(mut self, user: u32) -> Self {
+        self.user = user;
+        self
+    }
+
+    /// Makes the terminal at the input of the program its own. It must start in [`Group::New`].
+    pub fn own_terminal(mut self, has_own_terminal: bool) -> Self {
+        self.has_own_terminal = has_own_terminal;
+        self
+    }
+
     /// Returns the process id. The program starts in the current directory of this one.
     pub fn start(&self) -> Result<u64, Error> {
         let path = resolve(self.path)?;
         let block =
             arguments::encode(&current_directory(), self.name, self.arguments.iter().copied())?;
-        let flags = if self.is_foreground { StartFlags::FOREGROUND } else { StartFlags::NONE };
+        let flags = [
+            (self.is_foreground, StartFlags::FOREGROUND),
+            (self.has_own_terminal, StartFlags::OWN_TERMINAL),
+        ]
+        .into_iter()
+        .filter(|(is_set, _)| *is_set)
+        .fold(StartFlags::NONE, |all, (_, flag)| all.with(flag));
         let request = RawStartRequest {
             path: path.as_ptr() as u64,
             path_length: path.len() as u64,
@@ -80,6 +118,13 @@ impl<'a> Command<'a> {
                 Group::New => RawStartRequest::NEW_GROUP,
                 Group::Of(process) => process,
             },
+            session: match self.session {
+                Session::Same => RawStartRequest::SAME_SESSION,
+                Session::New => RawStartRequest::NEW_SESSION,
+                Session::Of(process) => process,
+            },
+            user: self.user,
+            reserved: 0,
         };
         // SAFETY: `path` and `block` live until the call has returned.
         unsafe { system::start(&request) }

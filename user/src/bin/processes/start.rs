@@ -2,7 +2,7 @@
 
 use crate::program::{NONE, SUCCESS, command, expect_end, failed_with, start};
 use abi::limits::{ARGUMENT_BYTES, CHILDREN};
-use abi::{Error, ExitStatus, OpenFlags, RawStartRequest};
+use abi::{Error, ExitStatus, OpenFlags, RawStartRequest, SAME_USER};
 use alloc::string::String;
 use alloc::vec;
 use core::time::Duration;
@@ -46,6 +46,9 @@ fn start_with_block(byte_length: usize) -> Result<u64, Error> {
         descriptors: [NONE; 3],
         flags: 0,
         group: RawStartRequest::SAME_GROUP,
+        session: RawStartRequest::SAME_SESSION,
+        user: SAME_USER,
+        reserved: 0,
     };
     // SAFETY: the path and the block are readable until the call returns.
     unsafe { system::start(&request) }

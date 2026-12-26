@@ -81,6 +81,9 @@ impl Registers for Com1 {
 struct Outputs {
     serial: Option<Uart<Com1>>,
     screen: Option<Console<'static>>,
+    /// Whether a program has the screen. The console then keeps its text, and later text goes only to
+    /// the serial port.
+    is_screen_lent: bool,
     /// Whether the terminal has begun a row that isn't complete.
     has_open_row: bool,
     /// Where lines of the levels `Info` and `User` go.
@@ -88,8 +91,18 @@ struct Outputs {
 }
 
 impl Outputs {
-    const NONE: Self =
-        Self { serial: None, screen: None, has_open_row: false, shows_everything: true };
+    const NONE: Self = Self {
+        serial: None,
+        screen: None,
+        is_screen_lent: false,
+        has_open_row: false,
+        shows_everything: true,
+    };
+
+    /// The screen, unless a program has it.
+    fn own_screen(&mut self) -> Option<&mut Console<'static>> {
+        self.screen.as_mut().filter(|_| !self.is_screen_lent)
+    }
 
     /// Lets the next line of the kernel start in a row of its own.
     fn end_open_row(&mut self) {
@@ -104,7 +117,7 @@ impl Write for Outputs {
         if let Some(serial) = &mut self.serial {
             serial.write_str(text)?;
         }
-        if let Some(screen) = &mut self.screen {
+        if let Some(screen) = self.own_screen() {
             screen.write_str(text)?;
         }
         Ok(())
@@ -188,7 +201,7 @@ pub fn write_terminal(bytes: &[u8]) {
     if let Some(serial) = &mut outputs.serial {
         serial.write_terminal(bytes);
     }
-    if let Some(screen) = &mut outputs.screen {
+    if let Some(screen) = outputs.own_screen() {
         screen.write_terminal(bytes);
     }
     outputs.has_open_row = last != NEW_LINE;
@@ -196,9 +209,36 @@ pub fn write_terminal(bytes: &[u8]) {
 
 /// Writes a line without a level to the screen only.
 pub fn write_to_screen(message: fmt::Arguments) {
-    if let Some(screen) = &mut OUTPUTS.lock().screen {
+    if let Some(screen) = OUTPUTS.lock().own_screen() {
         write_line(screen, "", message);
     }
+}
+
+/// Lets a program have the screen until [`take_screen_back`], and returns its width and height. `None`
+/// if there is none. Nobody may have it already.
+pub fn lend_screen() -> Option<(usize, usize)> {
+    let mut outputs = OUTPUTS.lock();
+    let framebuffer = outputs.screen.as_mut()?.framebuffer();
+    let size = (framebuffer.width(), framebuffer.height());
+    outputs.is_screen_lent = true;
+    Some(size)
+}
+
+pub fn take_screen_back() {
+    let mut outputs = OUTPUTS.lock();
+    outputs.is_screen_lent = false;
+    if let Some(screen) = &mut outputs.screen {
+        screen.redraw();
+    }
+}
+
+/// `None` if no program has the screen. Other threads can't run meanwhile.
+pub fn with_lent_screen<Value>(action: impl FnOnce(&mut Framebuffer) -> Value) -> Option<Value> {
+    let mut outputs = OUTPUTS.lock();
+    if !outputs.is_screen_lent {
+        return None;
+    }
+    outputs.screen.as_mut().map(|screen| action(screen.framebuffer()))
 }
 
 pub fn write_to_serial(level: Level, message: fmt::Arguments) {

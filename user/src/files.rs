@@ -1,7 +1,10 @@
 //! Files and directories as the kernel offers them. Paths are absolute.
 
 use crate::system::call;
-use abi::{Call, Error, FileKind, OpenFlags, Origin, RawDirectoryEntry, RawFileStatus};
+use abi::{
+    Call, Error, FileKind, Mode, OpenFlags, Origin, RawDirectoryEntry, RawFileStatus, SAME_MODE,
+    SAME_USER,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Status {
@@ -10,13 +13,17 @@ pub struct Status {
     pub size: u64,
     /// Two paths with the same number lead to the same file.
     pub node: u64,
+    /// Zero, as `mode`, for what lies in no directory.
+    pub owner: u32,
+    pub mode: Mode,
 }
 
 impl From<RawFileStatus> for Status {
     fn from(raw: RawFileStatus) -> Self {
         let kind = u32::try_from(raw.kind).ok().and_then(FileKind::from_number);
         let kind = kind.expect("the kernel writes only known kinds");
-        Self { kind, size: raw.size, node: raw.node }
+        let mode = Mode::from_bits(raw.mode).expect("the kernel writes only known modes");
+        Self { kind, size: raw.size, node: raw.node, owner: raw.owner, mode }
     }
 }
 
@@ -43,7 +50,7 @@ impl File {
     }
 
     /// Takes over an open descriptor.
-    pub(crate) fn from_descriptor(descriptor: u32) -> Self {
+    pub fn from_descriptor(descriptor: u32) -> Self {
         Self { descriptor: descriptor.into() }
     }
 
@@ -155,9 +162,7 @@ impl Directory {
         let directory = File::open(path, OpenFlags::READ)?;
         match directory.status()?.kind {
             FileKind::Directory => Ok(Self(directory)),
-            FileKind::File | FileKind::Terminal | FileKind::Pipe | FileKind::Socket => {
-                Err(Error::NotDirectory)
-            }
+            _ => Err(Error::NotDirectory),
         }
     }
 
@@ -174,6 +179,15 @@ impl Directory {
     pub fn rewind(&self) -> Result<(), Error> {
         self.0.seek(Position::Start(0)).map(drop)
     }
+}
+
+/// Changes the owner, the mode or both.
+pub fn set_access(path: &str, owner: Option<u32>, mode: Option<Mode>) -> Result<(), Error> {
+    let owner = owner.unwrap_or(SAME_USER);
+    let mode = mode.map_or(SAME_MODE, Mode::bits);
+    let arguments = [path.as_ptr() as u64, path.len() as u64, owner.into(), mode.into()];
+    // SAFETY: the kernel only reads the path.
+    unsafe { call(Call::SetAccess, arguments) }.map(drop)
 }
 
 pub fn status(path: &str) -> Result<Status, Error> {

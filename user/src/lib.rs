@@ -16,8 +16,12 @@ pub mod text;
 #[cfg(target_os = "none")]
 mod allocator;
 
+#[cfg(target_os = "none")]
+pub mod channel;
 #[cfg(all(target_os = "none", feature = "test-programs"))]
 pub mod cpu_state;
+#[cfg(target_os = "none")]
+pub mod display;
 #[cfg(target_os = "none")]
 pub mod files;
 #[cfg(target_os = "none")]
@@ -27,15 +31,21 @@ pub mod input;
 #[cfg(target_os = "none")]
 pub mod output;
 #[cfg(target_os = "none")]
+pub mod poll;
+#[cfg(target_os = "none")]
 pub mod process;
 #[cfg(target_os = "none")]
 mod runtime;
+#[cfg(target_os = "none")]
+pub mod shared_memory;
 #[cfg(target_os = "none")]
 mod single;
 #[cfg(target_os = "none")]
 pub mod streams;
 #[cfg(target_os = "none")]
 pub mod system;
+#[cfg(target_os = "none")]
+pub mod terminal;
 #[cfg(all(target_os = "none", feature = "test-programs"))]
 pub mod testing;
 

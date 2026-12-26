@@ -5,7 +5,7 @@ use std::os::unix::fs::FileExt;
 use std::path::Path;
 
 use abi::layout::{IMAGE_END, IMAGE_START};
-use marrowfs::{BLOCK_SIZE, Kind, Name, Status, Volume, WRITE_BYTES};
+use marrowfs::{Attributes, BLOCK_SIZE, Kind, Name, Status, Volume, WRITE_BYTES};
 use usertests::files::{
     ABSENT, BROKEN_DIRECTORY, BROKEN_FILE, BROKEN_FILE_BYTES, CROWDED, CROWDED_FILES, CROWDED_SEED,
     DIRECTORIES, FAILING_SYNC_BYTES, INTACT_BYTES, INTACT_FILE, INTACT_SEED,
@@ -116,7 +116,7 @@ pub fn check_failing_files(root: &mut Root, errors: &[abi::Error]) -> Result<(),
 fn write_file(root: &mut Root, path: &str, contents: &[u8]) -> Result<(), String> {
     let describe = |error| format!("cannot write {path}: {error}");
     let file = root
-        .create(Root::ROOT, name(path.trim_start_matches('/'))?, Kind::File)
+        .create(Root::ROOT, name(path.trim_start_matches('/'))?, Kind::File, Attributes::DEFAULT)
         .map_err(describe)?;
     for (index, part) in contents.chunks(WRITE_BYTES).enumerate() {
         root.write_at(file, (index * WRITE_BYTES) as u64, part).map_err(describe)?;
@@ -140,9 +140,15 @@ pub fn break_volume(image: &Path) -> Result<(), String> {
     let describe = |error| format!("cannot prepare the root filesystem: {error}");
     write_file(&mut root, INTACT_FILE, &pattern(INTACT_SEED, INTACT_BYTES))?;
     let directory = root
-        .create(Root::ROOT, name(BROKEN_DIRECTORY.trim_start_matches('/'))?, Kind::Directory)
+        .create(
+            Root::ROOT,
+            name(BROKEN_DIRECTORY.trim_start_matches('/'))?,
+            Kind::Directory,
+            Attributes::DEFAULT,
+        )
         .map_err(describe)?;
-    root.create(directory, name(NAME_IN_BROKEN_DIRECTORY)?, Kind::File).map_err(describe)?;
+    root.create(directory, name(NAME_IN_BROKEN_DIRECTORY)?, Kind::File, Attributes::DEFAULT)
+        .map_err(describe)?;
     for number in 0..FILES_BETWEEN {
         write_file(&mut root, &format!("/between-{number}"), &[])?;
     }

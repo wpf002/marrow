@@ -59,6 +59,26 @@ impl<'a> Console<'a> {
         Ok(Self { framebuffer, cells, columns, rows, column: 0, row: 0, cursor: None })
     }
 
+    /// For a program that has the screen. [`Self::redraw`] must follow.
+    pub fn framebuffer(&mut self) -> &mut Framebuffer {
+        &mut self.framebuffer
+    }
+
+    /// Shows the text again after somebody else has used the screen.
+    pub fn redraw(&mut self) {
+        self.framebuffer.fill(BACKGROUND);
+        for row in 0..self.rows {
+            for column in 0..self.columns {
+                if self.cells[row * self.columns + column] != BLANK {
+                    self.draw_cell(column, row, FOREGROUND, BACKGROUND);
+                }
+            }
+        }
+        if let Some((column, row)) = self.cursor {
+            self.draw_cell(column, row, BACKGROUND, FOREGROUND);
+        }
+    }
+
     /// Shows output of the terminal: printable ASCII, tabs, and the bytes in [`terminal::output`].
     /// Afterwards the cursor is visible.
     pub fn write_terminal(&mut self, bytes: &[u8]) {

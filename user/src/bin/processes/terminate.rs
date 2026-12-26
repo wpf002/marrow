@@ -1,7 +1,7 @@
 //! `Terminate` ends a process in every state, and only processes that the caller may end.
 
 use crate::leaks::end_orphans;
-use crate::program::{NONE, SUCCESS, expect_end, failed_with, start};
+use crate::program::{NONE, SUCCESS, command, expect_end, failed_with, start};
 use abi::{Error, ExitStatus};
 use alloc::format;
 use alloc::vec::Vec;
@@ -28,7 +28,7 @@ pub fn run() {
     the_disk_works_afterwards();
     an_early_end_is_seen();
     the_first_end_counts();
-    only_the_own_session_can_be_ended();
+    only_programs_of_the_same_user_can_be_ended();
     ids_are_never_used_again();
     // What the ended ones were waiting for.
     end_orphans();
@@ -114,10 +114,20 @@ fn the_first_end_counts() {
     }
 }
 
-fn only_the_own_session_can_be_ended() {
-    // This program is the first of its session, which no other can end.
+fn only_programs_of_the_same_user_can_be_ended() {
+    const USER: u32 = 1000;
     let own = format!("{}", system::process_id());
-    expect_end(start(&["terminate", &own], [NONE; 3]), failed_with(Error::NotPermitted));
+    let as_user = |role: &[&str], user| {
+        let child = command(role, [NONE; 3]).user(user).start();
+        child.expect("the system can choose the user")
+    };
+    expect_end(as_user(&["terminate", &own], USER), failed_with(Error::NotPermitted));
+    let victim = as_user(&["sleep"], USER);
+    let victim_number = format!("{victim}");
+    let end_victim = ["terminate", &victim_number];
+    expect_end(as_user(&end_victim, USER + 1), failed_with(Error::NotPermitted));
+    expect_end(as_user(&end_victim, USER), SUCCESS);
+    expect_end(victim, ExitStatus::Terminated);
     for absent in ["0", "999999999", "18446744073709551615"] {
         let child = start(&["terminate", absent], [NONE; 3]);
         expect_end(child, failed_with(Error::NoSuchProcess));

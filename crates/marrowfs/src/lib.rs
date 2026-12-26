@@ -54,6 +54,22 @@ pub enum Kind {
     Directory,
 }
 
+/// Whom a file or directory belongs to, and what who may do with it. The volume only keeps this.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Attributes {
+    pub owner: u32,
+    /// Bits of [`Self::MODE_BITS`].
+    pub mode: u16,
+}
+
+impl Attributes {
+    /// Read, write and run for the owner and for others, and that a program runs as its owner.
+    pub const MODE_BITS: u16 = 0o4707;
+    /// Those of everything on a volume of the first version: user 0 can do all, and others can read
+    /// and run.
+    pub const DEFAULT: Self = Self { owner: 0, mode: 0o705 };
+}
+
 /// The number of an inode. That of a removed file or directory may be used again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct NodeId(pub(crate) u64);

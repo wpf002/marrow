@@ -130,5 +130,5 @@ pub fn exercise_full_table(guest: &mut Guest) -> Result<(), String> {
     session.play(guest, FULL_TABLE)?;
     session.send(CONTROL_BACKSLASH)?;
     session.expect_end(guest, "/$ ")?;
-    session.play(guest, "/$ ls\nbin\nfill\nlog\n/$ ps > list; wc -l list\n4 list\n/$")
+    session.play(guest, "/$ ls\nbin\nfill\nhome\nlog\nsystem\n/$ ps > list; wc -l list\n4 list\n/$")
 }

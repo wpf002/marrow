@@ -1,14 +1,17 @@
 //! What waits to be shown.
 
+use abi::limits::TERMINAL_COLUMNS;
+use terminal::TAB_WIDTH;
 use terminal::output::{BACK, NEW_LINE};
-use terminal::{COLUMNS, TAB_WIDTH};
 
 const CAPACITY: usize = 8 * 1024;
+/// Bytes that a program hands over at a time.
+pub const WRITTEN_BYTES: usize = 256;
 /// Room that only the line editor and the kernel use, so that a program can't keep the user from
 /// seeing what they type.
-const ECHO_RESERVE: usize = 1024;
-/// The most that one key makes the editor send: three times across the row, and a bit.
-const ECHO_BYTES: usize = 3 * COLUMNS + 16;
+const ECHO_RESERVE: usize = 3 * ECHO_BYTES;
+/// The most that one key makes the editor send: three times across the widest row, and a bit.
+const ECHO_BYTES: usize = 3 * *TERMINAL_COLUMNS.end() as usize + 16;
 
 /// A ring of printable ASCII, tabs and the bytes in [`terminal::output`].
 pub struct OutputBuffer {
@@ -43,6 +46,19 @@ impl OutputBuffer {
 
     pub fn column(&self) -> usize {
         self.column
+    }
+
+    pub fn len(&self) -> usize {
+        self.length
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.length == 0
+    }
+
+    /// Whether [`Self::push_text`] takes the longest text that a program hands over at a time.
+    pub fn has_room_for_text(&self) -> bool {
+        self.length + WRITTEN_BYTES <= CAPACITY - ECHO_RESERVE
     }
 
     /// Whether the editor can take another key.

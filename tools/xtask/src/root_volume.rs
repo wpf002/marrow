@@ -6,14 +6,24 @@ use std::io;
 use std::os::unix::fs::FileExt;
 use std::path::Path;
 
+use abi::{Mode, SYSTEM_USER};
 use diskimage::gpt::{self, Guid, ReadSectors};
-use marrowfs::{BlockDevice, Kind, Name, NodeId, Options, Volume, VolumeId, WRITE_BYTES};
+use marrowfs::{
+    Attributes, BlockDevice, Kind, Name, NodeId, Options, Volume, VolumeId, WRITE_BYTES,
+};
 
 const SECTOR_SIZE: usize = diskimage::BLOCK_SIZE;
 const SECTORS_PER_BLOCK: u64 = (marrowfs::BLOCK_SIZE / SECTOR_SIZE) as u64;
 /// Fixed, so the same programs always give the same image.
 const VOLUME_ID: VolumeId = VolumeId(*b"MarrowOS Root v1");
 const PROGRAM_DIRECTORY: &str = "bin";
+const SYSTEM_DIRECTORY: &str = "system";
+const HOME_DIRECTORY: &str = "home";
+/// In [`SYSTEM_DIRECTORY`]. Tells `init` what to start.
+const STARTUP_FILE: &str = "startup";
+const STARTUP_SHELL: &[u8] = b"shell\n";
+/// Programs that run as the system for whoever starts them.
+const PROGRAMS_THAT_RUN_AS_OWNER: [&str; 2] = ["admin", "user"];
 
 type RootVolume = Volume<PartitionFile>;
 
@@ -118,9 +128,7 @@ pub fn create(image: &Path, programs: &[(String, Vec<u8>)]) -> Result<(), String
     let mut partition = open_partition(image, false)?;
     marrowfs::format(&mut partition, VOLUME_ID).map_err(|error| error.to_string())?;
     let mut volume = open_root(image, false)?;
-    let bin = volume
-        .create(RootVolume::ROOT, name(PROGRAM_DIRECTORY)?, Kind::Directory)
-        .map_err(|error| error.to_string())?;
+    let bin = make_directories(&mut volume)?;
     add_programs(&mut volume, bin, programs)?;
     finish(volume)
 }
@@ -132,19 +140,43 @@ pub fn update_programs(image: &Path, disk: &Path) -> Result<(), String> {
     if let Some(damage) = volume.damage() {
         return Err(damage.to_string());
     }
-    let directory = name(PROGRAM_DIRECTORY)?;
-    let bin = match volume.lookup(RootVolume::ROOT, directory) {
-        Ok(status) => status.node,
-        Err(marrowfs::Error::NotFound) => volume
-            .create(RootVolume::ROOT, directory, Kind::Directory)
-            .map_err(|error| error.to_string())?,
-        Err(error) => return Err(error.to_string()),
-    };
+    let bin = make_directories(&mut volume)?;
     for file in files_in(&mut volume, bin)? {
         volume.remove(bin, name(&file)?).map_err(|error| format!("/bin/{file}: {error}"))?;
     }
     add_programs(&mut volume, bin, &programs)?;
     finish(volume)
+}
+
+/// Lets `init` start a shell as the system instead of what it starts for users.
+pub fn start_shell(disk: &Path) -> Result<(), String> {
+    let mut volume = open_root(disk, false)?;
+    let system = make_directory(&mut volume, SYSTEM_DIRECTORY)?;
+    volume
+        .create(system, name(STARTUP_FILE)?, Kind::File, Attributes::DEFAULT)
+        .and_then(|node| volume.write_at(node, 0, STARTUP_SHELL))
+        .map_err(|error| format!("/{SYSTEM_DIRECTORY}/{STARTUP_FILE}: {error}"))?;
+    finish(volume)
+}
+
+/// Makes the directories that every volume has, and returns `/bin`.
+fn make_directories(volume: &mut RootVolume) -> Result<NodeId, String> {
+    make_directory(volume, SYSTEM_DIRECTORY)?;
+    make_directory(volume, HOME_DIRECTORY)?;
+    make_directory(volume, PROGRAM_DIRECTORY)
+}
+
+/// Makes a directory that only the system can change, or takes back what others got if it is there.
+fn make_directory(volume: &mut RootVolume, directory: &str) -> Result<NodeId, String> {
+    let entry = name(directory)?;
+    let result = match volume.lookup(RootVolume::ROOT, entry) {
+        Ok(status) => volume.set_attributes(status.node, Attributes::DEFAULT).map(|()| status.node),
+        Err(marrowfs::Error::NotFound) => {
+            volume.create(RootVolume::ROOT, entry, Kind::Directory, Attributes::DEFAULT)
+        }
+        Err(error) => Err(error),
+    };
+    result.map_err(|error| format!("/{directory}: {error}"))
 }
 
 /// Commits and checks everything, so a volume that was made or changed here is known to be right.
@@ -197,7 +229,11 @@ fn add_programs(
     programs: &[(String, Vec<u8>)],
 ) -> Result<(), String> {
     for (file, contents) in programs {
-        let result = volume.create(bin, name(file)?, Kind::File).and_then(|node| {
+        let runs_as_owner = PROGRAMS_THAT_RUN_AS_OWNER.contains(&file.as_str());
+        let mode =
+            if runs_as_owner { Mode::PROGRAM.with(Mode::RUNS_AS_OWNER) } else { Mode::PROGRAM };
+        let attributes = Attributes { owner: SYSTEM_USER, mode: mode.bits() as u16 };
+        let result = volume.create(bin, name(file)?, Kind::File, attributes).and_then(|node| {
             for (index, piece) in contents.chunks(WRITE_BYTES).enumerate() {
                 volume.write_at(node, (index * WRITE_BYTES) as u64, piece)?;
             }

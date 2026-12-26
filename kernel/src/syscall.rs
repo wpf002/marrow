@@ -1,6 +1,7 @@
 //! System calls: one function for each, which checks its arguments first. [`abi::Call`] says what
 //! they do.
 
+mod desktop;
 mod files;
 mod network;
 mod processes;
@@ -10,10 +11,14 @@ use crate::memory::user_buffer::copy_from_user;
 use crate::process;
 use crate::process::log_lines::ProgramText;
 use crate::task::Interrupted;
+use crate::terminal::state::ReadKind;
 use crate::{task, time};
 use abi::limits::LOG_BYTES;
 use abi::{Call, Error, ExitStatus};
 use core::time::Duration;
+
+/// A time limit that stands for none.
+const NO_LIMIT: u64 = u64::MAX;
 
 type CallResult = Result<u64, Error>;
 
@@ -51,7 +56,7 @@ pub fn dispatch(number: u64, arguments: [u64; 6]) -> u64 {
         Some(Call::WaitAny) => processes::wait_any(first, second),
         Some(Call::Terminate) => processes::terminate(first),
         Some(Call::Pipe) => files::pipe(first),
-        Some(Call::ReadLine) => files::read_line(first, second, third),
+        Some(Call::ReadLine) => files::read_line(first, second, third, ReadKind::WithHistory),
         Some(Call::NextProcess) => processes::next_process(first, second),
         Some(Call::Connect) => network::connect(first, second),
         Some(Call::Listen) => network::listen(first, second),
@@ -65,6 +70,22 @@ pub fn dispatch(number: u64, arguments: [u64; 6]) -> u64 {
         Some(Call::Resolve) => network::resolve(first, second, third, fourth),
         Some(Call::NetworkStatus) => network::status(first),
         Some(Call::ConfigureNetwork) => network::configure(first),
+        Some(Call::Poll) => desktop::poll(first, second, third),
+        Some(Call::CreateChannel) => desktop::create_channel(first),
+        Some(Call::Send) => desktop::send(first, second, third, fourth),
+        Some(Call::Receive) => desktop::receive(first, second, third),
+        Some(Call::CreateSharedMemory) => desktop::create_shared_memory(first),
+        Some(Call::MapSharedMemory) => desktop::map_shared_memory(first, second),
+        Some(Call::UnmapSharedMemory) => desktop::unmap_shared_memory(first),
+        Some(Call::OpenDisplay) => desktop::open_display(first),
+        Some(Call::Present) => desktop::present(first, second, third, fourth),
+        Some(Call::ReadInput) => desktop::read_input(first, second, third),
+        Some(Call::CreateTerminal) => desktop::create_terminal(first, second, third),
+        Some(Call::ResizeTerminal) => desktop::resize_terminal(first, second, third),
+        Some(Call::ReadSecret) => files::read_line(first, second, third, ReadKind::Secret),
+        Some(Call::SetAccess) => files::set_access(first, second, third, fourth),
+        Some(Call::UserId) => processes::user_id(),
+        Some(Call::Random) => desktop::random(first, second),
         None => Err(Error::UnknownCall),
     };
     abi::encode_result(result)

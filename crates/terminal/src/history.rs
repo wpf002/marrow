@@ -21,6 +21,11 @@ impl History {
         Self { bytes: [0; BYTES], length: 0 }
     }
 
+    /// Forgets everything.
+    pub fn clear(&mut self) {
+        self.length = 0;
+    }
+
     /// Adds a line unless it is blank or the same as the one before. Drops the oldest ones if there
     /// is no room.
     pub fn add(&mut self, line: &[u8]) {

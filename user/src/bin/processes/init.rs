@@ -2,7 +2,7 @@
 
 use crate::program::{NONE, SUCCESS, command, expect_end, failed_with, start};
 use abi::limits::{CHILDREN, PROCESSES};
-use abi::{Error, ExitStatus, RawProcessEntry};
+use abi::{Error, ExitStatus, FIRST_USER, RawProcessEntry};
 use alloc::format;
 use alloc::vec::Vec;
 use core::time::Duration;
@@ -71,10 +71,11 @@ fn nobody_ends_init() {
     assert_eq!(terminate(own), Err(Error::NotPermitted));
     let child = start(&["terminate", &format!("{own}")], [NONE; 3]);
     expect_end(child, failed_with(Error::NotPermitted));
-    // Nor a shell, which each child of `init` is.
+    // Nor does a user end a shell of the system, which each child of `init` is.
     let shell = start(&["sleep"], [NONE; 3]);
-    let other = start(&["terminate", &format!("{shell}")], [NONE; 3]);
-    expect_end(other, failed_with(Error::NotPermitted));
+    let victim = format!("{shell}");
+    let other = command(&["terminate", &victim], [NONE; 3]).user(FIRST_USER).start();
+    expect_end(other.expect("init can choose the user"), failed_with(Error::NotPermitted));
     terminate(shell).expect("init may end everything");
     expect_end(shell, ExitStatus::Terminated);
 }

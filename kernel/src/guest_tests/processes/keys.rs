@@ -4,7 +4,7 @@
 use super::{SUCCESS, start_at_terminal, with_program};
 use crate::guest_tests::user::ends_with;
 use crate::process;
-use crate::terminal::{press, take_output};
+use crate::terminal::{TerminalId, press, take_output};
 use crate::{error, task};
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -27,7 +27,9 @@ pub fn terminal() -> bool {
 
 fn type_text(text: &[u8]) {
     let mut decoder = Decoder::new();
-    text.iter().filter_map(|&byte| decoder.decode(byte)).for_each(press);
+    text.iter()
+        .filter_map(|&byte| decoder.decode(byte))
+        .for_each(|key| press(TerminalId::MACHINE, key));
 }
 
 /// Everything that waits to be shown.
@@ -35,7 +37,7 @@ fn shown() -> Vec<u8> {
     let mut text = Vec::new();
     let mut part = [0; 100];
     loop {
-        match take_output(&mut part) {
+        match take_output(TerminalId::MACHINE, &mut part) {
             0 => return text,
             count => text.extend_from_slice(&part[..count]),
         }
@@ -59,7 +61,7 @@ fn lines_are_edited() -> bool {
 /// Presses the key until `is_done`.
 fn press_until(key: Key, is_done: impl Fn() -> bool) {
     while !is_done() {
-        press(key);
+        press(TerminalId::MACHINE, key);
         task::sleep(PRESS_INTERVAL);
         shown();
     }
@@ -80,16 +82,16 @@ fn children_are_interrupted() -> bool {
     };
     while process::is_running(program) {
         if process::count() > 1 {
-            press(Key::Interrupt);
+            press(TerminalId::MACHINE, Key::Interrupt);
         } else {
             type_text(LAST_LINE.as_bytes());
-            press(Key::Enter);
+            press(TerminalId::MACHINE, Key::Enter);
         }
         task::sleep(PRESS_INTERVAL);
         shown();
     }
     // Drops the lines that the program didn't read.
-    press(Key::Interrupt);
+    press(TerminalId::MACHINE, Key::Interrupt);
     shown();
     ends_with(program, SUCCESS)
 }
@@ -100,7 +102,7 @@ fn background() -> bool {
         return false;
     };
     press_until(Key::Left, || !process::is_running(program));
-    press(Key::Interrupt);
+    press(TerminalId::MACHINE, Key::Interrupt);
     shown();
     ends_with(program, SUCCESS)
 }

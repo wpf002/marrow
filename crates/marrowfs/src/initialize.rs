@@ -3,7 +3,7 @@ use crate::layout::{
     INODE_SIZE, INODES_PER_BLOCK, Inode, MAXIMUM_BLOCKS, MINIMUM_BLOCKS, Pointer, ROOT_INODE,
     SUPERBLOCKS, Superblock, Tree,
 };
-use crate::{BLOCK_SIZE, BlockDevice, Kind, VolumeId, memory};
+use crate::{Attributes, BLOCK_SIZE, BlockDevice, Kind, VolumeId, memory};
 
 const FIRST_GENERATION: u64 = 0;
 const TABLE_BLOCK: u64 = 1;
@@ -21,7 +21,7 @@ pub fn format<D: BlockDevice>(device: &mut D, id: VolumeId) -> Result<(), Error<
     }
     device.flush().map_err(Error::Device)?;
 
-    let root = Inode::empty(Kind::Directory, ROOT_INODE);
+    let root = Inode::empty(Kind::Directory, ROOT_INODE, Attributes::DEFAULT);
     root.encode(&mut block[ROOT_INODE as usize * INODE_SIZE..][..INODE_SIZE]);
     let table = Pointer { block: TABLE_BLOCK, checksum: crc32::checksum(&block) };
     device.write(TABLE_BLOCK, &block).map_err(Error::Device)?;

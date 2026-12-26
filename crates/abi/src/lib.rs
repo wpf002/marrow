@@ -32,7 +32,7 @@ pub use processes::{
     ExitStatus, InvalidExitStatus, ProcessState, RawExitStatus, RawPipe, RawProcessEntry,
     RawStartRequest, StartFlags,
 };
-pub use users::{Access, FIRST_USER, Mode, SAME_USER, SYSTEM_USER};
+pub use users::{Access, FIRST_USER, LAST_USER, Mode, SAME_MODE, SAME_USER, SYSTEM_USER};
 
 /// Where the parts of a process lie. Everything else in the lower half stays unmapped.
 pub mod layout {
@@ -55,6 +55,10 @@ pub mod layout {
     /// and written but not executed. What follows it in its last page is zero.
     pub const ARGUMENTS_START: u64 = 0x0000_0020_0000_0000;
 
+    /// [`Call::MapSharedMemory`](super::Call::MapSharedMemory) maps objects in
+    /// `SHARED_START..SHARED_END`.
+    pub const SHARED_START: u64 = 0x0000_0030_0000_0000;
+    pub const SHARED_END: u64 = SHARED_START + 1024 * 1024 * 1024;
     /// The page below `STACK_BOTTOM` is never mapped, so an overflow faults.
     pub const STACK_TOP: u64 = 0x0000_7fff_fff0_0000;
     pub const STACK_SIZE: u64 = 64 * 1024;
@@ -107,6 +111,35 @@ pub mod limits {
     pub const HOST_NAME_BYTES: usize = 253;
     /// Addresses that a name is resolved to. A name with more loses the rest.
     pub const RESOLVED_ADDRESSES: usize = 8;
+    /// Channels in total.
+    pub const CHANNELS: usize = 32;
+    /// Messages that wait in one direction of a channel.
+    pub const CHANNEL_MESSAGES: usize = 32;
+    /// Bytes in one message.
+    pub const MESSAGE_BYTES: usize = 128;
+    /// Objects of shared memory in total. A process can also have that many mappings of them.
+    pub const SHARED_OBJECTS: usize = 64;
+    /// Bytes of all shared memory objects that one process has made. All together can take half of
+    /// the memory that was free after the boot, and those of one user who isn't the system half of
+    /// that.
+    pub const SHARED_BYTES: u64 = 128 * 1024 * 1024;
+    /// Entries in one [`Call::Poll`](super::Call::Poll).
+    pub const POLL_ENTRIES: usize = 32;
+    /// Rectangles in one [`Call::Present`](super::Call::Present).
+    pub const RECTANGLES: usize = 32;
+    /// Events that one [`Call::ReadInput`](super::Call::ReadInput) gives.
+    pub const INPUT_EVENTS: usize = 64;
+    /// Terminals for windows. That of the machine isn't among them.
+    pub const TERMINALS: usize = 12;
+    /// What the size of such a terminal can be.
+    pub const TERMINAL_COLUMNS: core::ops::RangeInclusive<u64> = 20..=512;
+    pub const TERMINAL_ROWS: core::ops::RangeInclusive<u64> = 4..=256;
+    /// Bytes in one [`Call::Random`](super::Call::Random).
+    pub const RANDOM_BYTES: usize = 256;
+    /// Processes of one user who isn't the system.
+    pub const USER_PROCESSES: usize = 48;
+    /// TCP connections of one user who isn't the system.
+    pub const USER_CONNECTIONS: usize = 48;
 }
 
 /// Paths are absolute, UTF-8 and at most [`limits::PATH_BYTES`] long. Repeated slashes and one at the
@@ -187,8 +220,7 @@ pub enum Call {
     WaitAny = 24,
     /// `(process_id)`: ends a process, which gets [`ExitStatus::Terminated`]. It is over once its
     /// parent's wait returns, and runs no instruction of its program after this call. A process can end
-    /// those of its own session, except for the first one of it. `init` can end all others. Nobody can
-    /// end `init`.
+    /// itself and those of its user, and one of the system can end all others. Nobody can end `init`.
     Terminate = 25,
     /// `(ends)`: makes a pipe and writes the descriptors of its ends as a [`RawPipe`].
     ///
@@ -245,10 +277,72 @@ pub enum Call {
     /// Connections and sockets that used an address that goes away fail with
     /// [`Error::Unreachable`].
     ConfigureNetwork = 40,
+    /// `(entries, count, nanoseconds)`: waits until something in an array of up to
+    /// [`limits::POLL_ENTRIES`] [`RawPollEntry`] is ready, writes what is ready into each entry, and
+    /// returns how many have any. Returns 0 after that time. The time counts as for
+    /// [`Call::WaitAny`]. Channels, ends of pipes, terminals and the display can be waited for.
+    Poll = 41,
+    /// `(ends)`: makes a channel and writes the descriptors of its two ends as a [`RawPair`].
+    CreateChannel = 42,
+    /// `(descriptor, message, length, attached)`: sends 1 to [`limits::MESSAGE_BYTES`] bytes to the
+    /// other end, with another reference to a shared memory object unless `attached` is `u32::MAX`.
+    /// Never waits: a full queue gives [`Error::WouldBlock`], and [`Error::BrokenPipe`] means that
+    /// nobody has the other end.
+    Send = 43,
+    /// `(descriptor, buffer, attached)`: takes the oldest message into a buffer of
+    /// [`limits::MESSAGE_BYTES`] bytes, writes the new descriptor of its shared memory or `u32::MAX`
+    /// to the `u32` at `attached`, and returns the length. Never waits: [`Error::WouldBlock`] means
+    /// that there is none yet, and [`Error::BrokenPipe`] that none can come any more. A message whose
+    /// descriptor finds no place stays, with [`Error::LimitReached`].
+    Receive = 44,
+    /// `(byte_length)`: makes an object of zeroed memory, rounded up to whole pages, and returns its
+    /// descriptor. The memory is free again when no descriptor, message or mapping has it.
+    CreateSharedMemory = 45,
+    /// `(descriptor, is_writable)`: maps a whole object to be read, or with 1 also to be written, and
+    /// returns the address. It stays mapped when the descriptor is closed.
+    MapSharedMemory = 46,
+    /// `(address)`: takes back a mapping of [`Call::MapSharedMemory`].
+    UnmapSharedMemory = 47,
+    /// `(display)`: takes the screen and all input, writes a [`RawDisplay`] and returns a
+    /// descriptor. Only the system can do this. [`Error::Busy`] means that somebody has it, and
+    /// [`Error::NotFound`] that the machine has no usable screen. The kernel shows its own text again
+    /// once the descriptor is closed.
+    OpenDisplay = 48,
+    /// `(display, shared_memory, rectangles, count)`: copies up to [`limits::RECTANGLES`]
+    /// [`RawRectangle`]s to the screen from an object that holds all its pixels without gaps, row by
+    /// row, and nothing else. None may be empty or reach outside the screen.
+    Present = 49,
+    /// `(display, events, count)`: writes up to `count` [`RawInputEvent`]s, at most
+    /// [`limits::INPUT_EVENTS`], and returns how many there were. Never waits.
+    ReadInput = 50,
+    /// `(columns, rows, ends)`: makes a terminal and writes a [`RawPair`]: the side for a window and
+    /// the side for programs.
+    ///
+    /// The window writes keys as a terminal at a serial line sends them. That never waits, and what
+    /// doesn't fit is lost. It reads what is to be shown: printable ASCII, tabs, line feeds, and the
+    /// bytes that move the cursor back and erase the rest of a row. When its side is closed, programs
+    /// read the end of the input, their writes give [`Error::BrokenPipe`], and all processes whose
+    /// terminal it was are ended.
+    CreateTerminal = 51,
+    /// `(descriptor, columns, rows)`: tells a terminal the size of its window, whose side the
+    /// descriptor must be.
+    ResizeTerminal = 52,
+    /// `(descriptor, buffer, length)`: as [`Call::Read`] on a terminal, which shows nothing of the
+    /// line except its end. The kernel keeps no copy.
+    ReadSecret = 53,
+    /// `(path, path_length, owner, mode)`: changes the owner and the [`Mode`] of a file or directory.
+    /// `u32::MAX` leaves one as it is. The owner can change the mode. Only the system can change the
+    /// owner, which takes away [`Mode::RUNS_AS_OWNER`] unless a mode is given too, and set that bit.
+    SetAccess = 54,
+    /// `()`: returns the user of the caller, and in the upper 32 bits the one who started it.
+    UserId = 55,
+    /// `(buffer, length)`: fills up to [`limits::RANDOM_BYTES`] bytes with numbers that nobody can
+    /// guess.
+    Random = 56,
 }
 
 impl Call {
-    pub const ALL: [Self; 41] = [
+    pub const ALL: [Self; 57] = [
         Self::Exit,
         Self::Log,
         Self::Yield,
@@ -290,6 +384,22 @@ impl Call {
         Self::Resolve,
         Self::NetworkStatus,
         Self::ConfigureNetwork,
+        Self::Poll,
+        Self::CreateChannel,
+        Self::Send,
+        Self::Receive,
+        Self::CreateSharedMemory,
+        Self::MapSharedMemory,
+        Self::UnmapSharedMemory,
+        Self::OpenDisplay,
+        Self::Present,
+        Self::ReadInput,
+        Self::CreateTerminal,
+        Self::ResizeTerminal,
+        Self::ReadSecret,
+        Self::SetAccess,
+        Self::UserId,
+        Self::Random,
     ];
 
     pub fn from_number(number: u64) -> Option<Self> {
@@ -376,10 +486,12 @@ pub enum Error {
     AddressInUse = -36,
     /// The name servers say that the name doesn't exist or has no address.
     NoSuchName = -37,
+    /// The call would have to wait, and it never does.
+    WouldBlock = -38,
 }
 
 impl Error {
-    pub const ALL: [Self; 37] = [
+    pub const ALL: [Self; 38] = [
         Self::UnknownCall,
         Self::BadAddress,
         Self::InvalidArgument,
@@ -417,6 +529,7 @@ impl Error {
         Self::TimedOut,
         Self::AddressInUse,
         Self::NoSuchName,
+        Self::WouldBlock,
     ];
 }
 
@@ -444,8 +557,9 @@ const _: () = {
     assert!(USER_START <= IMAGE_START && IMAGE_END <= MAP_START);
     assert!(MAP_END <= ARGUMENTS_START);
     assert!(
-        ARGUMENTS_START + (limits::ARGUMENT_BYTES as u64) < STACK_BOTTOM && STACK_TOP <= USER_END
+        ARGUMENTS_START + (limits::ARGUMENT_BYTES as u64) < SHARED_START && STACK_TOP <= USER_END
     );
+    assert!(SHARED_END < STACK_BOTTOM && limits::SHARED_BYTES < SHARED_END - SHARED_START);
     assert!(limits::MAPPED_PAGES * PAGE_SIZE <= MAP_END - MAP_START);
 };
 
@@ -458,7 +572,7 @@ mod tests {
         for (number, call) in (0..).zip(Call::ALL) {
             assert_eq!(Call::from_number(number), Some(call));
         }
-        assert_eq!(Call::from_number(41), None);
+        assert_eq!(Call::from_number(57), None);
         assert_eq!(Call::from_number(1 << 32), None);
         assert_eq!(Call::from_number(u64::MAX), None);
     }
@@ -470,6 +584,6 @@ mod tests {
         }
         assert_eq!(encode_result(Err(Error::BadAddress)), 0xffff_ffff_ffff_fffe);
         assert_eq!(decode_result(1 << 63), None);
-        assert_eq!(decode_result(-38_i64 as u64), None);
+        assert_eq!(decode_result(-39_i64 as u64), None);
     }
 }

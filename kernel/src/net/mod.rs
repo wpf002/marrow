@@ -4,7 +4,6 @@
 //! those who wait for the changed sockets after giving the lock back.
 
 mod references;
-mod seed;
 pub mod sockets;
 mod threads;
 
@@ -12,7 +11,7 @@ use crate::drivers::network::NetworkDevice;
 use crate::drivers::registry::network_devices;
 use crate::sync::SpinLock;
 use crate::time::{self, Instant};
-use crate::{error, info};
+use crate::{error, info, random_numbers};
 use abi::{Error, RawNetworkConfiguration, RawNetworkStatus};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -28,8 +27,8 @@ static STACK: SpinLock<Option<Stack>> = SpinLock::new(None);
 pub fn start(cards: Vec<Arc<dyn NetworkDevice>>) {
     let mut cards = cards.into_iter();
     let card = cards.next();
-    let mut stack = Stack::new(seed::hardware_seed());
-    seed::stir_time_stamps(&mut stack);
+    let mut stack = Stack::new(random_numbers::hardware_seed());
+    random_numbers::stir_time_stamps(|reading| stack.stir(reading));
     if let Some(card) = &card {
         stack.attach_card(card.mac_address().0);
         stack.stir(&card.mac_address().0);

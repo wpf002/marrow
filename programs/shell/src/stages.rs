@@ -93,10 +93,7 @@ impl Connections {
                     let file = open(path, flags)
                         .and_then(|file| match file.status()?.kind {
                             FileKind::Directory => Err(Error::IsDirectory),
-                            FileKind::File
-                            | FileKind::Terminal
-                            | FileKind::Pipe
-                            | FileKind::Socket => Ok(file),
+                            _ => Ok(file),
                         })
                         .map_err(|error| OpenError { path, error })?;
                     self.connect(stream, file);

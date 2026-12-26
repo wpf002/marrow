@@ -1,5 +1,6 @@
 //! The roles of the programs that a scenario starts.
 
+use crate::desktop;
 use crate::network;
 use crate::program::{NONE, command, start};
 use crate::stream::Stream;
@@ -65,6 +66,7 @@ pub fn play(block: &'static [u8]) -> i32 {
             .in_foreground(true)
             .start()
             .map(drop),
+        role if role.starts_with("desktop-") => desktop::play(role),
         role if role.starts_with("network-") => network::play(role, number(1)),
         role => panic!("unknown role {role}"),
     };

@@ -1,6 +1,6 @@
 //! Keys from a terminal at the serial port.
 
-use super::press;
+use super::{TerminalId, press};
 use crate::drivers::legacy_interrupts::route_legacy_interrupt;
 use crate::drivers::serial_interrupt;
 use crate::interrupts::InterruptLine;
@@ -41,7 +41,7 @@ fn run(receiver: &Receiver<Com1>, line: Option<&InterruptLine>) {
         // The interrupt is an edge when the first byte arrives, so none must be left before the wait.
         let is_empty = (0..MOST_BYTES_IN_A_ROW).any(|_| match receiver.receive() {
             Some(byte) => {
-                decoder.decode(byte).into_iter().for_each(press);
+                decoder.decode(byte).into_iter().for_each(|key| press(TerminalId::MACHINE, key));
                 false
             }
             None => true,

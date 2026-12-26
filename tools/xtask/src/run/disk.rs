@@ -115,7 +115,7 @@ fn read(file: &File, offset: u64, length: u64) -> io::Result<Vec<u8>> {
 mod tests {
     use std::path::PathBuf;
 
-    use marrowfs::{Kind, Name, NodeId, Volume};
+    use marrowfs::{Attributes, Kind, Name, NodeId, Volume};
 
     use super::*;
     use crate::image::{self, ROOT_FIRST_BLOCK};
@@ -177,7 +177,7 @@ mod tests {
     }
 
     fn write(volume: &mut Volume<PartitionFile>, directory: NodeId, file: &str, text: &str) {
-        let node = volume.create(directory, name(file), Kind::File).unwrap();
+        let node = volume.create(directory, name(file), Kind::File, Attributes::DEFAULT).unwrap();
         volume.write_at(node, 0, text.as_bytes()).unwrap();
     }
 
@@ -192,7 +192,7 @@ mod tests {
         let mut volume = open_root(&disk, false).unwrap();
         let bin = volume.lookup(ROOT, name("bin")).unwrap().node;
         write(&mut volume, ROOT, "mine", "kept");
-        volume.create(bin, name("folder"), Kind::Directory).unwrap();
+        volume.create(bin, name("folder"), Kind::Directory, Attributes::DEFAULT).unwrap();
         volume.sync().unwrap();
         drop(volume);
 
@@ -243,7 +243,7 @@ mod tests {
         let mut volume = open_root(&disk, false).unwrap();
         let bin = volume.lookup(ROOT, name("bin")).unwrap().node;
         volume.remove(bin, name("hello")).unwrap();
-        volume.create(bin, name("hello"), Kind::Directory).unwrap();
+        volume.create(bin, name("hello"), Kind::Directory, Attributes::DEFAULT).unwrap();
         volume.sync().unwrap();
         drop(volume);
         let before = fs::read(&disk).unwrap();

@@ -1,7 +1,11 @@
 //! The memory of one process.
 
 use super::address_space::{read_entry, write_entry};
-use super::{allocate_user_frame, direct_map_address, free_frame, kernel_root, map_window};
+use super::objects::ObjectId;
+use super::shared_window::SharedWindow;
+use super::{
+    allocate_user_frame, direct_map_address, free_frame, kernel_root, map_window, shared_memory,
+};
 use crate::arch::mmu;
 use abi::Error;
 use abi::layout::{ARGUMENTS_START, PAGE_SIZE, STACK_BOTTOM, STACK_TOP};
@@ -40,14 +44,16 @@ impl From<PagingError> for OutOfMemory {
     }
 }
 
-/// Owns every frame behind its lower half and the tables that map them. Must not be dropped while
+/// Owns every frame behind its lower half and the tables that map them, except shared memory, to
+/// which it has references. Must not be dropped while
 /// the CPU uses it.
 pub struct UserSpace {
     tables: ManuallyDrop<PageTables<UserTables>>,
     /// Pages from [`UserSpace::map`].
     mapped_pages: u64,
-    /// All others.
+    /// All others except shared ones.
     loaded_pages: u64,
+    shared: SharedWindow<ObjectId>,
 }
 
 impl UserSpace {
@@ -55,7 +61,12 @@ impl UserSpace {
     pub fn new() -> Result<Self, OutOfMemory> {
         // SAFETY: the kernel's tables are in frames as well, and never go away.
         let tables = unsafe { PageTables::with_upper_half(UserTables, kernel_root()) }?;
-        Ok(Self { tables: ManuallyDrop::new(tables), mapped_pages: 0, loaded_pages: 0 })
+        Ok(Self {
+            tables: ManuallyDrop::new(tables),
+            mapped_pages: 0,
+            loaded_pages: 0,
+            shared: SharedWindow::EMPTY,
+        })
     }
 
     /// Physical address of the root table.
@@ -84,7 +95,7 @@ impl UserSpace {
             .try_for_each(|(data, page)| self.load_page(page, Permissions::ReadWrite, data))
     }
 
-    /// Pages that the program can use.
+    /// Pages that belong to the program alone.
     pub fn page_count(&self) -> u64 {
         self.loaded_pages + self.mapped_pages
     }
@@ -157,6 +168,42 @@ impl UserSpace {
         })
     }
 
+    /// As [`abi::Call::MapSharedMemory`]. The caller has a reference to the object.
+    pub fn map_shared(&mut self, object: ObjectId, is_writable: bool) -> Result<u64, Error> {
+        let frames = shared_memory::frames(object);
+        let permissions = if is_writable { Permissions::ReadWrite } else { Permissions::ReadOnly };
+        let start = self.shared.insert(object, frames.pages())?;
+        for page in 0..frames.pages() {
+            let address = start + page * PAGE_SIZE;
+            if self.tables.map_user_page(address, frames.frame(page), permissions).is_err() {
+                self.shared.remove(start);
+                self.unmap_shared_pages(start, page);
+                return Err(Error::OutOfMemory);
+            }
+        }
+        shared_memory::retain(object);
+        Ok(start)
+    }
+
+    /// As [`abi::Call::UnmapSharedMemory`].
+    pub fn unmap_shared(&mut self, address: u64) -> Result<(), Error> {
+        let (object, pages) = self.shared.remove(address).ok_or(Error::InvalidArgument)?;
+        self.unmap_shared_pages(address, pages);
+        shared_memory::release(object);
+        Ok(())
+    }
+
+    fn unmap_shared_pages(&mut self, start: u64, pages: u64) {
+        for address in (0..pages).map(|page| start + page * PAGE_SIZE) {
+            // SAFETY: only the program uses the page, and it gave it up or never got its address. The
+            // frame belongs to the object, which lives until all its entries are gone.
+            if let Err(error) = unsafe { self.tables.unmap(address) } {
+                panic!("can't unmap a shared page: {error}");
+            }
+            mmu::flush_page(address);
+        }
+    }
+
     /// The page must come from [`Self::map`].
     fn unmap_page(&mut self, page: u64) {
         let address = map_window::address(page);
@@ -178,6 +225,9 @@ impl Drop for UserSpace {
     /// Frees one frame at a time, so interrupts are never masked for long.
     fn drop(&mut self) {
         assert!(mmu::page_table_root() != self.root(), "the CPU still uses this address space");
+        while let Some(address) = self.shared.first_address() {
+            self.unmap_shared(address).expect("something is mapped there");
+        }
         // SAFETY: the tables are taken once. The CPU left them by loading another root, which also
         // emptied the TLB.
         let teardown = unsafe { ManuallyDrop::take(&mut self.tables).into_teardown() };

@@ -4,6 +4,7 @@ members = [
     "boot",
     "crates/abi",
     "crates/bootinfo",
+    "crates/chacha20",
     "crates/crc32",
     "crates/diskimage",
     "crates/elf",

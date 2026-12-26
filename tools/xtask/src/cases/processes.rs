@@ -5,6 +5,7 @@ use crate::evidence::Evidence;
 use crate::harness::TestCase;
 
 const CALLS_PASSED: &str = "[info] test passed: process-calls";
+const DESKTOP_PASSED: &str = "[info] test passed: desktop-calls";
 const NETWORK_CALLS_PASSED: &str = "[info] test passed: net-calls";
 
 pub const ALL: &[TestCase] = &[
@@ -18,6 +19,8 @@ pub const ALL: &[TestCase] = &[
     user_case("process-init", "[info] test passed: process-init", check_no_kills),
     user_case("process-calls", CALLS_PASSED, check_no_kills),
     old_cpu_case("process-calls-old-cpu", "process-calls", CALLS_PASSED, check_no_kills),
+    user_case("desktop-calls", DESKTOP_PASSED, check_no_kills),
+    old_cpu_case("desktop-calls-old-cpu", "desktop-calls", DESKTOP_PASSED, check_no_kills),
     user_case("process-terminal", "[info] test passed: process-terminal", check_no_kills),
     TestCase {
         counts_instructions: true,

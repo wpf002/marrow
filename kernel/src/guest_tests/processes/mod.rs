@@ -12,9 +12,10 @@ use crate::fs::path::Path;
 use crate::memory::stack::KernelStack;
 use crate::process::table::{Parent, Relations};
 use crate::process::{self, Argument, ProcessId, Setup, SpawnError};
-use crate::{error, fs, info, log, programs, task, terminal, time};
+use crate::terminal::{self, TerminalId};
+use crate::{error, fs, info, log, programs, random_numbers, task, time};
 use abi::limits::TRANSFER_BYTES;
-use abi::{Error, ExitStatus, OpenFlags};
+use abi::{Error, ExitStatus, FIRST_USER, Mode, OpenFlags, SYSTEM_USER};
 use alloc::vec::Vec;
 use core::iter;
 use core::time::Duration;
@@ -29,11 +30,12 @@ fn install_program() -> Result<(), Error> {
     let program = programs::find(PROGRAM).ok_or(Error::NoSuchProgram)?;
     fs::with_root(|root| {
         let flags = OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::TRUNCATE;
-        let mut file = root.open(Path::parse(FILE.as_bytes())?, flags)?;
+        let mut file = root.open(SYSTEM_USER, Path::parse(FILE.as_bytes())?, flags)?;
         for part in program.file.chunks(TRANSFER_BYTES) {
             root.transfer_buffer(part.len()).copy_from_slice(part);
             file.position = root.write(&file, part.len())?;
         }
+        root.set_access(SYSTEM_USER, Path::parse(FILE.as_bytes())?, None, Some(Mode::PROGRAM))?;
         root.sync()
     })
 }
@@ -63,7 +65,7 @@ fn play(number: u64) -> bool {
 fn start_at_terminal(number: u64, is_init: bool) -> Option<ProcessId> {
     let relations =
         Relations { takes_foreground: true, is_init, ..Relations::child_of(Parent::Kernel) };
-    let descriptors = [Some(Descriptor::Terminal); 3];
+    let descriptors = [Some(Descriptor::Terminal(TerminalId::MACHINE)); 3];
     let setup = Setup {
         relations,
         descriptors,
@@ -102,15 +104,21 @@ pub fn terminate() -> bool {
     with_program(|| strangers_are_safe() && keys::states_can_be_ended() && bomb_ends())
 }
 
-/// A process of another session, which `Terminate` must not reach.
+/// A process of another user, which `Terminate` must not reach.
 fn strangers_are_safe() -> bool {
     const MILLISECONDS: u32 = 1500;
     const CODE: i32 = 12;
     let Some(stranger) = start_plain("exiter", exiter::argument(MILLISECONDS, CODE)) else {
         return false;
     };
-    play(scenario::TERMINATE_STRANGER | stranger.get())
-        && ends_with(stranger, ExitStatus::Exited(CODE))
+    let relations = Relations { user: Some(FIRST_USER), ..Relations::child_of(Parent::Kernel) };
+    let setup = Setup {
+        relations,
+        ..Setup::simple(Parent::Kernel, scenario::TERMINATE_STRANGER | stranger.get())
+    };
+    let user = process::spawn_embedded(PROGRAM, &setup)
+        .inspect_err(|error| error!("process-terminate: no program of a user: {error}"));
+    user.is_ok_and(|user| ends_with(user, SUCCESS)) && ends_with(stranger, ExitStatus::Exited(CODE))
 }
 
 /// Programs that start each other for ever all end with one key.
@@ -123,7 +131,7 @@ fn bomb_ends() -> bool {
         let Some(first) = start_at_terminal(scenario::BOMB, false) else { return false };
         task::sleep(TIME_TO_SPREAD);
         let count = process::count();
-        terminal::press(::terminal::Key::InterruptAll);
+        terminal::press(TerminalId::MACHINE, ::terminal::Key::InterruptAll);
         info!("process-terminate: ended a bomb of {count} processes");
         // It ends because its child has. The others may still be on their way out.
         let has_ended = ends_with(first, SUCCESS);
@@ -142,7 +150,7 @@ fn bomb_ends() -> bool {
 pub fn leaks() -> bool {
     with_program(|| {
         let Ok([reader, writer]) = descriptors::add_pipe(true) else { return false };
-        let streams = [reader, writer, Descriptor::Terminal];
+        let streams = [reader, writer, Descriptor::Terminal(TerminalId::MACHINE)];
         let all_hold = play(scenario::LEAKS)
             && starts_without_memory(streams)
             && starts_without_stacks(streams);
@@ -216,6 +224,11 @@ pub fn init() -> bool {
 
 pub fn calls() -> bool {
     with_program(|| play(scenario::CALLS))
+}
+
+pub fn desktop_calls() -> bool {
+    random_numbers::start();
+    with_program(|| play(scenario::DESKTOP_CALLS))
 }
 
 pub fn network_calls() -> bool {
