@@ -1,0 +1,15 @@
+[package]
+name = "windows"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+abi = { path = "../abi" }
+graphics = { path = "../graphics" }
+
+[dev-dependencies]
+random = { path = "../random" }

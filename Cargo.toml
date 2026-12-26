@@ -8,6 +8,7 @@ members = [
     "crates/diskimage",
     "crates/elf",
     "crates/font",
+    "crates/graphics",
     "crates/heap",
     "crates/marrowfs",
     "crates/netstack",
@@ -15,6 +16,7 @@ members = [
     "crates/random",
     "crates/terminal",
     "crates/usertests",
+    "crates/windows",
     "kernel",
     "programs/init",
     "programs/shell",
@@ -47,6 +49,13 @@ opt-level = 2
 
 # Its tests move many transfers over bad links and give the stack a million broken frames.
 [profile.dev.package.netstack]
+opt-level = 2
+
+# Its tests compose thousands of whole screens.
+[profile.dev.package.windows]
+opt-level = 2
+
+[profile.dev.package.graphics]
 opt-level = 2
 
 [profile.release]

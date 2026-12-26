@@ -67,6 +67,14 @@ name = "font"
 version = "0.1.0"
 
 [[package]]
+name = "graphics"
+version = "0.1.0"
+dependencies = [
+ "font",
+ "random",
+]
+
+[[package]]
 name = "heap"
 version = "0.1.0"
 dependencies = [
@@ -275,6 +283,15 @@ version = "0.1.0"
 dependencies = [
  "abi",
  "user",
+]
+
+[[package]]
+name = "windows"
+version = "0.1.0"
+dependencies = [
+ "abi",
+ "graphics",
+ "random",
 ]
 
 [[package]]
