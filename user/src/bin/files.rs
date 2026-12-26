@@ -164,9 +164,15 @@ mod program {
 
     fn fill_disk() {
         const FILES: u64 = 3;
+        /// Room for directories, however little the files leave, but not for a piece of a file.
+        const SPARE: Extent = Extent { start: 0, length: 40_000, seed: 0 };
+        const { assert!(SPARE.length < PIECE as u64) };
         let buffer = map_buffer(PIECE);
         write_extents("/keep", &SMALL, buffer);
         for round in 0..2 {
+            let spare = File::create("/spare").expect("there is room");
+            write_pattern(&spare, &SPARE, buffer).expect("there is room");
+            drop(spare);
             let mut written = 0;
             for number in 0..FILES {
                 let Ok(file) = File::create(path!("/filler-{number}")) else { continue };
@@ -175,6 +181,8 @@ mod program {
                 written += file.status().expect("it is open").size;
             }
             user::log!("round {round}: {} KiB fit", written >> 10);
+            remove("/spare").expect("a full disk lets files go");
+            sync().expect("a full disk can be synced");
             fill_with_directories();
             sync().expect("a full disk can be synced");
             check_filler(0, buffer);
@@ -192,8 +200,8 @@ mod program {
 
     /// Uses up what is too little for a piece of a file, and gives it back.
     fn fill_with_directories() {
-        const MOST: u32 = 200;
-        files::make_directory("/crumbs").expect("a piece of a file needs more");
+        const MOST: u32 = 1000;
+        files::make_directory("/crumbs").expect("the spare file has made room");
         let count = (0..MOST)
             .find(|number| match files::make_directory(path!("/crumbs/{number}")) {
                 Ok(()) => false,
