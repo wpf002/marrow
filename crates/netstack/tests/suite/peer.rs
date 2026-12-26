@@ -593,3 +593,67 @@ fn numbers_and_ports_differ_between_seeds_and_connections() {
     assert_ne!(start(1, &[]), start(2, &[]));
     assert_ne!(start(1, &[]), start(1, &[0]));
 }
+
+#[test]
+fn an_acknowledgement_counts_at_the_edge_of_the_window() {
+    let (mut peer, id) = Peer::opened();
+    peer.write(id, 10);
+    // A peer whose data fills our window acknowledges with the number after it.
+    let edge = peer.next.wrapping_add(32_768);
+    assert_eq!(peer.exchange(ACK, edge, peer.expected.wrapping_add(10), &[]), []);
+    peer.expected = peer.expected.wrapping_add(10);
+    assert_eq!(peer.wait(seconds(100)), []);
+}
+
+#[test]
+fn acknowledgements_stay_inside_a_closed_window() {
+    let (mut peer, id) = Peer::opened();
+    // After a probe that had no room, the number is still the one that the peer expects.
+    peer.window = 0;
+    peer.send(0, &[]);
+    peer.write(id, 10);
+    assert_eq!(peer.wait(milliseconds(400)).len(), 1);
+    peer.send(0, &[1; 1460]);
+    assert_eq!(peer.send(0, &[1; 1460])[0].sequence, peer.expected);
+}
+
+#[test]
+fn an_end_before_data_that_is_here_already_is_not_believed() {
+    let (mut peer, id) = Peer::opened();
+    let (next, expected) = (peer.next, peer.expected);
+    peer.exchange(ACK, next.wrapping_add(5), expected, b"fghij");
+    peer.exchange(ACK | FIN, next.wrapping_add(2), expected, b"c");
+    peer.exchange(ACK, next, expected, b"abcde");
+    assert_eq!(peer.read(id), Ok(Some(b"abcdefghij".to_vec())));
+    assert_eq!(peer.read(id), Ok(Some(vec![])));
+}
+
+#[test]
+fn a_slow_peer_still_gets_all_that_was_written_before_the_close() {
+    let (mut peer, id) = Peer::opened();
+    peer.window = 1000;
+    peer.send(0, &[]);
+    peer.write(id, 4000);
+    peer.stack.close_connection(id, peer.now);
+    for _ in 0..4 {
+        peer.wait(seconds(50));
+        peer.expected = peer.expected.wrapping_add(1000);
+        assert!(peer.send(0, &[]).iter().all(|segment| segment.flags & RST == 0));
+    }
+    let end = peer.expected.wrapping_add(1);
+    peer.exchange(ACK | FIN, peer.next, end, &[]);
+    assert_eq!(peer.stack.status(peer.now).connections, 1);
+    let sent = peer.wait(seconds(61));
+    assert!(sent.is_empty() && peer.connections() == 0);
+}
+
+#[test]
+fn segments_that_were_sent_twice_are_not_measured() {
+    let (mut peer, id) = Peer::opened();
+    peer.write(id, 10);
+    assert_eq!(peer.wait(milliseconds(850)).len(), 1);
+    peer.expected = peer.expected.wrapping_add(10);
+    peer.send(0, &[]);
+    peer.write(id, 10);
+    assert_eq!(peer.wait(milliseconds(300)).len(), 1);
+}

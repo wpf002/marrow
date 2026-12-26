@@ -163,6 +163,9 @@ fn a_lease_is_asked_for_checked_renewed_and_rebound() {
     assert!(renewal.data[12..16] == LEASED && renewal.option(50).is_none());
     assert_eq!(network.state(), LeaseState::Renewing);
     let data = answer(renewal, ACKNOWLEDGE, LEASED, &standard_options(1000));
+    let other = answer(renewal, ACKNOWLEDGE, [10, 0, 0, 51], &standard_options(1000));
+    network.deliver(LEASED, &other);
+    assert_eq!((network.state(), network.address()), (LeaseState::Renewing, LEASED));
     network.deliver(LEASED, &data);
     assert_eq!(network.state(), LeaseState::Bound);
     assert_eq!(network.stack.status(network.now).lease_seconds, 999);

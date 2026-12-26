@@ -288,6 +288,12 @@ fn compressed_names_end_and_broken_answers_do_no_harm() {
             network.stack.end_query(id);
         }
     }
+    // A pointer may only go back, even if the right name is there.
+    let id = network.start("a.org");
+    let question = network.question();
+    let later = end + 2 + fields.len() as u8;
+    network.answer(&question, 0, &[[&[0xc0, later], &fields[..], &name("a.org")].concat()]);
+    assert_eq!(network.result(id), Some(Err(Error::NoSuchName)));
 }
 
 #[test]

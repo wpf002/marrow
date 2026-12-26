@@ -234,7 +234,9 @@ fn nothing_is_believed_that_nobody_asked_for() {
     let stack = &mut link.stacks[0];
     let socket = open(stack, [0; 4], 7);
     let peer = SocketAddress::new(PEER, 7);
-    // A reply without a request, an announcement, and a request teach the stack nothing.
+    // A reply without a request, an announcement, and requests teach the stack nothing. A machine
+    // that asks twice at once gets one answer.
+    stack.receive_frame(&arp_frame(1, PEER, OWN), now);
     stack.receive_frame(&arp_frame(2, PEER, OWN), now);
     stack.receive_frame(&arp_frame(1, PEER, PEER), now);
     stack.receive_frame(&arp_frame(1, PEER, OWN), now);
@@ -242,6 +244,8 @@ fn nothing_is_believed_that_nobody_asked_for() {
     assert_eq!(stack.next_frame(now, &mut frame), Some(42));
     assert_eq!((frame[21], &frame[22..32]), (2, &[2, 0, 0, 0, 0, 1, 10, 0, 0, 1][..]));
     assert_eq!(send(stack, socket, peer, b"x"), Ok(true));
+    // The address is wanted, but the request for it isn't out yet.
+    stack.receive_frame(&arp_frame(2, PEER, OWN), now);
     assert_eq!(stack.next_frame(now, &mut frame), Some(42));
     assert_eq!((frame[21], &frame[..6]), (1, &[0xff; 6][..]));
     stack.receive_frame(&arp_frame(2, NOBODY, OWN), now);
