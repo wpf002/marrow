@@ -1,5 +1,7 @@
 //! The cases for keyboards. The host types a script, and the guest must log exactly that.
 
+mod lights;
+
 use std::cell::Cell;
 use std::fs::File;
 use std::path::Path;
@@ -7,6 +9,8 @@ use std::thread;
 use std::time::Duration;
 
 use super::{DEFAULT_MEMORY, LARGE_MEMORY, check_case};
+use lights::Lights;
+
 use crate::evidence::Evidence;
 use crate::guest::{Guest, Progress};
 use crate::harness::{Expectation, TestCase};
@@ -141,6 +145,18 @@ pub const ALL: &[TestCase] = &[
             |evidence| check_typed(evidence, &all_keys()),
         )
     },
+    TestCase {
+        machine: "q35,usb=off",
+        rig: Some(|directory| Lights::build(directory, false)),
+        ..typing_case("ps2-lights", "keys", KEYS_PASSED, |_| Ok(()))
+    },
+    usb_case(
+        "usb-lights",
+        "keys",
+        KEYS_PASSED,
+        |directory| Lights::build(directory, true),
+        |_| Ok(()),
+    ),
     // Full speed, another controller, and devices that the driver must leave alone.
     usb_case("usb-among-others", "keys", KEYS_PASSED, among_others, |evidence| {
         check_typed(evidence, &fast_typing())?;
@@ -184,6 +200,8 @@ const LOSSES_WARNING: &str = "USB port 5: the connection doesn't last";
 const QEMU_CONTROLLER: &[&str] = &["-device", "qemu-xhci", "-device", "usb-kbd,id=keyboard"];
 /// Keys that type only with Num Lock or Shift.
 const KEYPAD_WITH_TWO_MEANINGS: &[&str] = &["kp_1", "kp_0", "kp_decimal"];
+/// How the line starts that the guest logs for each USB keyboard.
+const USB_KEYBOARD_LINE: &str = "[info] USB keyboard ";
 const OTHER_DEVICES: usize = 3;
 
 /// Without a PS/2 controller, because QEMU gives keys to only one keyboard.
@@ -202,7 +220,7 @@ const fn usb_case(
 }
 
 fn usb_typist(arguments: &[&str], steps: Vec<Step>) -> Result<Box<dyn Rig>, String> {
-    typist(arguments, Some("[info] USB keyboard "), steps)
+    typist(arguments, Some(USB_KEYBOARD_LINE), steps)
 }
 
 fn among_others(directory: &Path) -> Result<Box<dyn Rig>, String> {
@@ -493,6 +511,10 @@ fn wait_for_count(
         None if count_lines(lines, &is_counted) >= count => Progress::Done,
         None => Progress::Running,
     })
+}
+
+fn wait_for_keyboard_line(guest: &mut Guest) -> Result<(), String> {
+    wait_for_count(guest, 1, |line| line.starts_with(USB_KEYBOARD_LINE))
 }
 
 impl Rig for Typist {

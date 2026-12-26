@@ -12,6 +12,7 @@ use crate::guest::Guest;
 use crate::guest::session::Session;
 use crate::harness::{Expectation, Startup, TestCase};
 use crate::qemu::{DEFAULT_CPU, DEFAULT_IMAGE_INTERFACE, DEFAULT_MACHINE};
+use crate::qmp::MouseButton;
 use crate::rig::{BuildRig, Rig};
 
 const NAME: &str = "ada";
@@ -21,6 +22,9 @@ const OTHER_NAME: &str = "bela";
 const OTHER_PASSWORD: &str = "wax_Lantern 17";
 
 const USB_INPUT: &[&str] = &["-device", "qemu-xhci", "-device", "usb-kbd", "-device", "usb-mouse"];
+
+const MOUSE_ID: &str = "mouse";
+const USB_MOUSE: &str = "usb-mouse,id=mouse";
 
 type Exercise = fn(&mut Desktop) -> Result<(), String>;
 
@@ -85,6 +89,9 @@ const fn case(name: &'static str, rig: BuildRig) -> TestCase {
 pub const ALL: &[TestCase] = &[
     case("desktop-first-boot-ps2", |directory| person(directory, &[], first_boot)),
     case("desktop-first-boot-usb", |directory| person(directory, USB_INPUT, first_boot)),
+    case("desktop-mouse-replug", |directory| {
+        person(directory, &["-device", "qemu-xhci", "-device", USB_MOUSE], replug_mouse)
+    }),
     case("desktop-size-800", |directory| {
         person(directory, &["-device", "VGA,xres=800,yres=600"], size_800)
     }),
@@ -233,6 +240,35 @@ fn keyboard_only(desktop: &mut Desktop) -> Result<(), String> {
     desktop.wait_for("Password")?;
     log_in(desktop, NAME, PASSWORD)?;
     desktop.wait_for("Log Out").map(drop)
+}
+
+/// A mouse that is pulled out lets go of the window that it drags. The next one goes on from there.
+fn replug_mouse(desktop: &mut Desktop) -> Result<(), String> {
+    create_first_user(desktop)?;
+    open(desktop, "Terminal")?;
+    desktop.wait_for("/home/ada$")?;
+    let before = desktop.wait_for_window("Terminal")?;
+    let (x, y) = (before.x as i32 + 200, before.y as i32 + 14);
+    for round in 1..=3 {
+        let (x, y) = (x + (round - 1) * 50, y + (round - 1) * 20);
+        desktop.move_to(x, y)?;
+        desktop.button(MouseButton::Left, true)?;
+        desktop.move_to(x + 50, y + 20)?;
+        let steps = round as usize;
+        let place = (before.x + steps * 50, before.y + steps * 20);
+        desktop.wait_for_frame("Terminal", |frame| (frame.x, frame.y) == place)?;
+        desktop.guest.qmp()?.unplug(MOUSE_ID)?;
+        thread::sleep(Duration::from_millis(500));
+        // QEMU remembers its button, which the new mouse must not press.
+        desktop.button(MouseButton::Left, false)?;
+        desktop.guest.qmp()?.plug(&[("driver", "usb-mouse"), ("id", MOUSE_ID)])?;
+        desktop.guest.wait_for_lines_with("[info] USB mouse ", steps + 1)?;
+        desktop.move_to(x + 150, y + 220)?;
+        desktop.move_to(x + 50, y + 20)?;
+        thread::sleep(Duration::from_millis(500));
+        desktop.wait_for_frame("Terminal", |frame| (frame.x, frame.y) == place)?;
+    }
+    Ok(())
 }
 
 /// On a machine without a screen the login at the serial port does everything.
