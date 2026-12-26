@@ -1,0 +1,12 @@
+[package]
+name = "accounts"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+abi = { path = "../abi" }
+argon2 = { path = "../argon2" }

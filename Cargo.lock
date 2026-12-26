@@ -7,6 +7,14 @@ name = "abi"
 version = "0.1.0"
 
 [[package]]
+name = "accounts"
+version = "0.1.0"
+dependencies = [
+ "abi",
+ "argon2",
+]
+
+[[package]]
 name = "acpi"
 version = "5.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

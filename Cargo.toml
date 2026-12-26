@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "boot",
     "crates/abi",
+    "crates/accounts",
     "crates/argon2",
     "crates/bootinfo",
     "crates/crc32",
