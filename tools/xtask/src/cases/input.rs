@@ -182,7 +182,9 @@ pub const ALL: &[TestCase] = &[
 const LOSSES_WARNING: &str = "USB port 5: the connection doesn't last";
 
 const QEMU_CONTROLLER: &[&str] = &["-device", "qemu-xhci", "-device", "usb-kbd,id=keyboard"];
-const OTHER_DEVICES: usize = 4;
+/// Keys that type only with Num Lock or Shift.
+const KEYPAD_WITH_TWO_MEANINGS: &[&str] = &["kp_1", "kp_0", "kp_decimal"];
+const OTHER_DEVICES: usize = 3;
 
 /// Without a PS/2 controller, because QEMU gives keys to only one keyboard.
 const fn usb_case(
@@ -294,6 +296,10 @@ fn all_keys() -> Vec<Step> {
         steps.extend(["q", "1", "slash", "up", "kp_enter"].into_iter().flat_map(tap));
         steps.push(Step::Key(modifier, false));
     }
+    steps.extend(["num_lock", "kp_1"].into_iter().flat_map(tap));
+    steps.push(Step::Key("shift", true));
+    steps.extend(["kp_decimal", "num_lock", "kp_0"].into_iter().flat_map(tap));
+    steps.push(Step::Key("shift", false));
     let chord = ["ctrl_r", "shift", "a", "o", "m", "left"];
     steps.extend(chord.map(|key| Step::Key(key, true)));
     steps.extend(chord.map(|key| Step::Key(key, false)));
@@ -342,26 +348,33 @@ fn flapping() -> Vec<Step> {
     steps
 }
 
+#[derive(Clone, Copy)]
+struct Locks {
+    caps: bool,
+    num: bool,
+}
+
 /// What the kernel must log for the steps.
 fn expected_lines(steps: &[Step]) -> Vec<String> {
     let mut lines = Vec::new();
     let mut held: Vec<&str> = Vec::new();
-    let mut has_caps_lock = false;
+    let mut locks = Locks { caps: false, num: true };
     for step in steps {
         match *step {
             Step::Key(key, true) => {
                 held.push(key);
-                has_caps_lock ^= key == "caps_lock";
-                lines.push(expected_line(key, true, &held, has_caps_lock));
+                locks.caps ^= key == "caps_lock";
+                locks.num ^= key == "num_lock";
+                lines.push(expected_line(key, true, &held, locks));
             }
             Step::Key(key, false) => {
                 held.retain(|other| *other != key);
-                lines.push(expected_line(key, false, &held, has_caps_lock));
+                lines.push(expected_line(key, false, &held, locks));
             }
             Step::Unplug => {
                 while !held.is_empty() {
                     let key = held.remove(0);
-                    lines.push(expected_line(key, false, &held, has_caps_lock));
+                    lines.push(expected_line(key, false, &held, locks));
                 }
             }
             Step::Plug | Step::PlugBriefly(_) | Step::Flap => {}
@@ -370,7 +383,7 @@ fn expected_lines(steps: &[Step]) -> Vec<String> {
     lines
 }
 
-fn expected_line(key: &str, is_pressed: bool, held: &[&str], has_caps_lock: bool) -> String {
+fn expected_line(key: &str, is_pressed: bool, held: &[&str], locks: Locks) -> String {
     let modifiers: Vec<&str> =
         MODIFIERS.iter().filter(|(key, _)| held.contains(key)).map(|(_, name)| *name).collect();
     let modifier = MODIFIERS.iter().find(|(name, _)| *name == key).map(|(_, name)| (*name, None));
@@ -383,15 +396,16 @@ fn expected_line(key: &str, is_pressed: bool, held: &[&str], has_caps_lock: bool
         line.push_str(" +");
         line.push_str(modifier);
     }
-    if has_caps_lock {
+    if locks.caps {
         line.push_str(" +caps");
     }
     let has_shift = modifiers.iter().any(|name| name.ends_with("Shift"));
     let makes_command = modifiers.iter().any(|name| !name.ends_with("Shift"));
     if let Some((plain, shifted)) = types
         && !makes_command
+        && (!KEYPAD_WITH_TWO_MEANINGS.contains(&key) || locks.num != has_shift)
     {
-        let is_shifted = has_shift != (has_caps_lock && plain.is_ascii_lowercase());
+        let is_shifted = has_shift != (locks.caps && plain.is_ascii_lowercase());
         line.push_str(&format!(" {:?}", if is_shifted { shifted } else { plain }));
     }
     line

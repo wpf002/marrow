@@ -22,6 +22,9 @@ pub struct Port {
     protocol: Option<PortProtocol>,
     /// Something has happened since the thread last looked.
     pub has_changed: bool,
+    /// When the first of the events came that the thread hasn't looked at. It can be busy with
+    /// another port for longer than the back-off counts.
+    first_event_at: Option<Instant>,
     slot: Option<u8>,
     /// Nothing more is tried until the device is unplugged.
     is_given_up: bool,
@@ -35,11 +38,17 @@ impl Port {
         Self {
             protocol,
             has_changed: true,
+            first_event_at: None,
             slot: None,
             is_given_up: false,
             has_reset_dead_link: false,
             back_off: BackOff::default(),
         }
+    }
+
+    pub fn note_event(&mut self, now: Instant) {
+        self.has_changed = true;
+        self.first_event_at.get_or_insert(now);
     }
 
     /// How long the port must be left alone before it needs service.
@@ -84,6 +93,7 @@ impl Controller {
     /// Brings what the kernel knows about a port up to date.
     pub fn serve_port(&mut self, port: u8) -> Result<(), UsbError> {
         self.port(port).has_changed = false;
+        let changed_at = self.port(port).first_event_at.take().unwrap_or_else(time::now);
         let Some(protocol) = self.port(port).protocol else { return Ok(()) };
         let status = self.port_status(port);
         self.write_port(port, status.acknowledgement());
@@ -93,7 +103,7 @@ impl Controller {
                 return Ok(());
             }
             self.port(port).slot = None;
-            self.port(port).back_off.note_change(time::now());
+            self.port(port).back_off.note_change(changed_at);
             self.remove_device(slot)?;
             self.note_loss(port);
             return Ok(());
@@ -116,6 +126,7 @@ impl Controller {
         if self.port(port).is_given_up {
             return Ok(());
         }
+        self.port(port).back_off.note_change(changed_at);
         self.attach(port, protocol)
     }
 
@@ -136,7 +147,6 @@ impl Controller {
     }
 
     fn attach(&mut self, port: u8, protocol: PortProtocol) -> Result<(), UsbError> {
-        self.port(port).back_off.note_change(time::now());
         if !self.is_stable(port)? {
             self.note_loss(port);
             return Ok(());

@@ -1,4 +1,5 @@
-//! Brings up the keyboard controller (8042) and the keyboard behind its first port.
+//! Brings up the keyboard controller (8042), the keyboard behind its first port, and the second port,
+//! where a mouse can be.
 //!
 //! In laptops the embedded controller plays both, and often not completely. So only an answer to the
 //! first question is required. Any later step that fails is noted, and the next one follows.
@@ -19,10 +20,13 @@ const ABSENT: u8 = 0xff;
 const READ_CONFIGURATION: u8 = 0x20;
 const WRITE_CONFIGURATION: u8 = 0x60;
 const DISABLE_SECOND_PORT: u8 = 0xa7;
+const ENABLE_SECOND_PORT: u8 = 0xa8;
 const TEST_CONTROLLER: u8 = 0xaa;
 const TEST_FIRST_PORT: u8 = 0xab;
 const DISABLE_FIRST_PORT: u8 = 0xad;
 const ENABLE_FIRST_PORT: u8 = 0xae;
+/// The next byte goes to the device behind the second port.
+const TO_SECOND_PORT: u8 = 0xd4;
 const CONTROLLER_PASSED: u8 = 0x55;
 const PORT_PASSED: u8 = 0x00;
 
@@ -69,12 +73,28 @@ pub struct Findings {
     pub is_translating: bool,
     pub keyboard_passed: bool,
     pub is_scanning: bool,
+    /// Says nothing about a mouse behind it.
+    pub has_mouse_port: bool,
 }
 
 impl Findings {
     pub fn has_keyboard(&self) -> bool {
         self.keyboard_passed || self.is_scanning
     }
+}
+
+/// Which ports may raise interrupts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Interrupts {
+    pub keyboard: bool,
+    pub mouse: bool,
+}
+
+/// A byte from the device behind the first or the second port.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Input {
+    Keyboard(u8),
+    Mouse(u8),
 }
 
 pub struct Controller<P> {
@@ -86,9 +106,9 @@ impl<P: Ports> Controller<P> {
         Self { ports }
     }
 
-    /// Returns `None` if there is no controller. The keyboard's interrupt is on afterwards if
-    /// `uses_interrupt` is set, and the second port is off.
-    pub fn start(&self, uses_interrupt: bool) -> Option<Findings> {
+    /// Returns `None` if there is no controller. The second port is on afterwards if there is one.
+    /// The mouse behind it hasn't been told anything.
+    pub fn start(&self, interrupts: Interrupts) -> Option<Findings> {
         if self.ports.read_status() == ABSENT {
             return None;
         }
@@ -117,32 +137,73 @@ impl<P: Ports> Controller<P> {
             self.send_to_keyboard(SET_DEFAULTS, ANSWER_TIME);
         }
         let is_scanning = self.send_to_keyboard(ENABLE_SCANNING, ANSWER_TIME);
-        if uses_interrupt {
-            self.configure(configuration | FIRST_PORT_INTERRUPT);
+        let has_mouse_port = self.enable_second_port();
+        let mut final_configuration = configuration;
+        if interrupts.keyboard {
+            final_configuration |= FIRST_PORT_INTERRUPT;
         }
+        if has_mouse_port {
+            final_configuration &= !SECOND_PORT_DISABLED;
+            if interrupts.mouse {
+                final_configuration |= SECOND_PORT_INTERRUPT;
+            }
+        }
+        self.configure(final_configuration);
         Some(Findings {
             controller_passed,
             port_passed,
             is_translating,
             keyboard_passed,
             is_scanning,
+            has_mouse_port,
         })
     }
 
-    /// True if [`Self::take_byte`] has something to do.
+    /// A controller with one port doesn't know the command, so the port still counts as disabled.
+    fn enable_second_port(&self) -> bool {
+        self.command(ENABLE_SECOND_PORT);
+        let has_port = self
+            .ask(READ_CONFIGURATION, ANSWER_TIME)
+            .is_some_and(|configuration| configuration & SECOND_PORT_DISABLED == 0);
+        if !has_port {
+            self.disable_second_port();
+        }
+        has_port
+    }
+
+    /// For a mouse that is broken and leaves the keyboard no room.
+    pub fn disable_second_port(&self) {
+        self.command(DISABLE_SECOND_PORT);
+    }
+
+    /// Sends a byte and doesn't wait for the answer, which comes as input.
+    pub fn write_to_keyboard(&self, byte: u8) {
+        self.send(byte);
+    }
+
+    /// As [`Self::write_to_keyboard`].
+    pub fn write_to_mouse(&self, byte: u8) {
+        self.command(TO_SECOND_PORT);
+        self.send(byte);
+    }
+
+    /// True if [`Self::take_input`] has something to do.
     pub fn has_input(&self) -> bool {
         let status = self.ports.read_status();
         status != ABSENT && status & STATUS_OUTPUT_FULL != 0
     }
 
-    /// Reads one byte. `Some(None)` is one from the second port, which nobody wants.
-    pub fn take_byte(&self) -> Option<Option<u8>> {
+    pub fn take_input(&self) -> Option<Input> {
         let status = self.ports.read_status();
         if status == ABSENT || status & STATUS_OUTPUT_FULL == 0 {
             return None;
         }
         let byte = self.ports.read_data();
-        Some((status & STATUS_FROM_SECOND_PORT == 0).then_some(byte))
+        Some(if status & STATUS_FROM_SECOND_PORT == 0 {
+            Input::Keyboard(byte)
+        } else {
+            Input::Mouse(byte)
+        })
     }
 
     fn disable_ports(&self) {
@@ -156,7 +217,7 @@ impl<P: Ports> Controller<P> {
             if !self.ports.wait_for(NEXT_BYTE_TIME, &mut || self.has_input()) {
                 return;
             }
-            self.take_byte();
+            self.take_input();
         }
     }
 
@@ -189,7 +250,10 @@ impl<P: Ports> Controller<P> {
     fn answer(&self, timeout: Duration) -> Option<u8> {
         let mut answer = None;
         self.ports.wait_for(timeout, &mut || {
-            answer = self.take_byte().flatten();
+            answer = match self.take_input() {
+                Some(Input::Keyboard(byte)) => Some(byte),
+                Some(Input::Mouse(_)) | None => None,
+            };
             answer.is_some()
         });
         answer
@@ -238,6 +302,7 @@ mod tests {
         ignores_keyboard_reset: bool,
         resends_wanted: usize,
         never_empties: bool,
+        has_one_port: bool,
     }
 
     struct Fake {
@@ -251,6 +316,8 @@ mod tests {
         expects_configuration: bool,
         resends_left: usize,
         keyboard_commands: Vec<u8>,
+        is_for_mouse: bool,
+        mouse_commands: Vec<u8>,
     }
 
     impl Fake {
@@ -261,6 +328,8 @@ mod tests {
                 expects_configuration: false,
                 resends_left: faults.resends_wanted,
                 keyboard_commands: Vec::new(),
+                is_for_mouse: false,
+                mouse_commands: Vec::new(),
             };
             Controller::new(Self { faults, state: RefCell::new(state) })
         }
@@ -291,6 +360,18 @@ mod tests {
                 return;
             }
             let answer = match value {
+                ENABLE_SECOND_PORT if !self.faults.has_one_port => {
+                    state.configuration &= !SECOND_PORT_DISABLED;
+                    return;
+                }
+                DISABLE_SECOND_PORT => {
+                    state.configuration |= SECOND_PORT_DISABLED;
+                    return;
+                }
+                TO_SECOND_PORT => {
+                    state.is_for_mouse = true;
+                    return;
+                }
                 READ_CONFIGURATION => state.configuration,
                 WRITE_CONFIGURATION => {
                     state.expects_configuration = true;
@@ -313,6 +394,10 @@ mod tests {
             let mut state = self.state.borrow_mut();
             if core::mem::take(&mut state.expects_configuration) {
                 state.configuration = value;
+                return;
+            }
+            if core::mem::take(&mut state.is_for_mouse) {
+                state.mouse_commands.push(value);
                 return;
             }
             state.keyboard_commands.push(value);
@@ -342,31 +427,54 @@ mod tests {
         is_translating: true,
         keyboard_passed: true,
         is_scanning: true,
+        has_mouse_port: true,
     };
+    const BOTH: Interrupts = Interrupts { keyboard: true, mouse: true };
     const EXPECTED_CONFIGURATION: u8 =
-        FIRST_PORT_INTERRUPT | 1 << 2 | SECOND_PORT_DISABLED | TRANSLATION;
+        FIRST_PORT_INTERRUPT | SECOND_PORT_INTERRUPT | 1 << 2 | TRANSLATION;
 
     #[test]
     fn a_good_controller_ends_up_configured_and_empty() {
         for forgets_configuration_in_test in [false, true] {
             let controller =
                 Fake::new(Faults { forgets_configuration_in_test, ..Faults::default() });
-            assert_eq!(controller.start(true), Some(ALL_WORKED));
+            assert_eq!(controller.start(BOTH), Some(ALL_WORKED));
             assert!(!controller.has_input());
             let state = controller.ports.state.borrow();
             assert_eq!(state.configuration, EXPECTED_CONFIGURATION);
             assert_eq!(state.keyboard_commands, [RESET_KEYBOARD, ENABLE_SCANNING]);
         }
         let controller = Fake::new(Faults::default());
-        controller.start(false);
+        controller.start(Interrupts { keyboard: false, mouse: true });
         let configuration = controller.ports.state.borrow().configuration;
         assert_eq!(configuration, EXPECTED_CONFIGURATION & !FIRST_PORT_INTERRUPT);
     }
 
     #[test]
+    fn a_missing_second_port_stays_off() {
+        let controller = Fake::new(Faults { has_one_port: true, ..Faults::default() });
+        let expected = Findings { has_mouse_port: false, ..ALL_WORKED };
+        assert_eq!(controller.start(BOTH), Some(expected));
+        let configuration = controller.ports.state.borrow().configuration;
+        let without_mouse = EXPECTED_CONFIGURATION & !SECOND_PORT_INTERRUPT | SECOND_PORT_DISABLED;
+        assert_eq!(configuration, without_mouse);
+    }
+
+    #[test]
+    fn bytes_reach_the_device_that_they_are_for() {
+        let controller = Fake::new(Faults::default());
+        controller.start(BOTH);
+        controller.write_to_mouse(0xf4);
+        controller.write_to_keyboard(0xed);
+        let state = controller.ports.state.borrow();
+        assert_eq!(state.mouse_commands, [0xf4]);
+        assert_eq!(state.keyboard_commands.last(), Some(&0xed));
+    }
+
+    #[test]
     fn a_missing_or_silent_controller_is_none() {
-        assert_eq!(Fake::new(Faults { is_absent: true, ..Faults::default() }).start(true), None);
-        assert_eq!(Fake::new(Faults { is_silent: true, ..Faults::default() }).start(true), None);
+        assert_eq!(Fake::new(Faults { is_absent: true, ..Faults::default() }).start(BOTH), None);
+        assert_eq!(Fake::new(Faults { is_silent: true, ..Faults::default() }).start(BOTH), None);
     }
 
     #[test]
@@ -374,7 +482,7 @@ mod tests {
         let faults =
             Faults { fails_tests: true, ignores_keyboard_reset: true, ..Faults::default() };
         let controller = Fake::new(faults);
-        let findings = controller.start(true).unwrap();
+        let findings = controller.start(BOTH).unwrap();
         assert!(!findings.controller_passed && !findings.port_passed && !findings.keyboard_passed);
         assert!(findings.is_scanning && findings.has_keyboard());
         let state = controller.ports.state.borrow();
@@ -385,7 +493,7 @@ mod tests {
     #[test]
     fn commands_are_sent_again_a_few_times() {
         let start = |resends_wanted| {
-            Fake::new(Faults { resends_wanted, ..Faults::default() }).start(true).unwrap()
+            Fake::new(Faults { resends_wanted, ..Faults::default() }).start(BOTH).unwrap()
         };
         assert_eq!(start(2), ALL_WORKED);
         assert!(!start(100).has_keyboard());
@@ -393,18 +501,18 @@ mod tests {
 
     #[test]
     fn a_missing_keyboard_and_an_endless_one_are_survived() {
-        let findings = Fake::new(Faults { has_no_keyboard: true, ..Faults::default() }).start(true);
+        let findings = Fake::new(Faults { has_no_keyboard: true, ..Faults::default() }).start(BOTH);
         assert!(!findings.unwrap().has_keyboard());
-        let endless = Fake::new(Faults { never_empties: true, ..Faults::default() }).start(true);
+        let endless = Fake::new(Faults { never_empties: true, ..Faults::default() }).start(BOTH);
         assert!(endless.is_some());
     }
 
     #[test]
     fn bytes_from_the_second_port_are_told_apart() {
         let controller = Fake::new(Faults::default());
-        assert_eq!(controller.take_byte(), Some(Some(0x1e)));
-        assert_eq!(controller.take_byte(), Some(None));
-        assert_eq!(controller.take_byte(), Some(Some(0x9e)));
-        assert_eq!(controller.take_byte(), None);
+        assert_eq!(controller.take_input(), Some(Input::Keyboard(0x1e)));
+        assert_eq!(controller.take_input(), Some(Input::Mouse(0x08)));
+        assert_eq!(controller.take_input(), Some(Input::Keyboard(0x9e)));
+        assert_eq!(controller.take_input(), None);
     }
 }

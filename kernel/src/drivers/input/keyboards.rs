@@ -17,6 +17,13 @@ pub struct KeyEvent {
     pub character: Option<char>,
 }
 
+/// What the lights of all keyboards show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Lights {
+    pub caps_lock: bool,
+    pub num_lock: bool,
+}
+
 /// A place in the table of keyboards.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KeyboardId(usize);
@@ -27,7 +34,7 @@ pub struct KeyboardId(usize);
 pub struct Keyboards {
     /// The keys that each keyboard holds down.
     held: [Option<KeySet>; MOST_KEYBOARDS],
-    caps_lock: bool,
+    lights: Lights,
     queue: VecDeque<KeyEvent>,
     /// The keys that are down according to all events so far.
     announced: KeySet,
@@ -40,7 +47,8 @@ impl Keyboards {
     pub const fn new() -> Self {
         Self {
             held: [None; MOST_KEYBOARDS],
-            caps_lock: false,
+            // People expect digits from a keypad.
+            lights: Lights { caps_lock: false, num_lock: true },
             queue: VecDeque::new(),
             announced: KeySet::EMPTY,
             owed_releases: KeySet::EMPTY,
@@ -96,8 +104,10 @@ impl Keyboards {
         if is_held == was_held {
             return;
         }
-        if is_held && key == KeyCode::CapsLock {
-            self.caps_lock = !self.caps_lock;
+        match key {
+            KeyCode::CapsLock if is_held => self.lights.caps_lock ^= true,
+            KeyCode::NumLock if is_held => self.lights.num_lock ^= true,
+            _ => {}
         }
         self.announce(key, is_held);
     }
@@ -156,7 +166,11 @@ impl Keyboards {
         self.held.iter().flatten().fold(KeySet::EMPTY, |all, held| all.union(held))
     }
 
-    fn modifiers(&self) -> Modifiers {
+    pub fn lights(&self) -> Lights {
+        self.lights
+    }
+
+    pub fn modifiers(&self) -> Modifiers {
         let held = self.all_held();
         Modifiers {
             left_shift: held.contains(KeyCode::LeftShift),
@@ -167,7 +181,8 @@ impl Keyboards {
             right_alt: held.contains(KeyCode::RightAlt),
             left_super: held.contains(KeyCode::LeftSuper),
             right_super: held.contains(KeyCode::RightSuper),
-            caps_lock: self.caps_lock,
+            caps_lock: self.lights.caps_lock,
+            num_lock: self.lights.num_lock,
         }
     }
 }
@@ -244,6 +259,20 @@ mod tests {
             keyboards.set_key(keyboard, KeyCode::CapsLock, is_pressed);
             assert_eq!(keyboards.next_event().unwrap().modifiers.caps_lock, expected);
         }
+    }
+
+    #[test]
+    fn num_lock_begins_on_and_all_keyboards_share_it() {
+        let mut keyboards = Keyboards::new();
+        let [first, second] = [(); 2].map(|()| keyboards.attach().unwrap());
+        assert_eq!(keyboards.lights(), Lights { caps_lock: false, num_lock: true });
+        keyboards.set_key(second, KeyCode::Keypad7, true);
+        assert_eq!(next(&mut keyboards), Some((KeyCode::Keypad7, true, Some('7'))));
+        keyboards.set_key(first, KeyCode::NumLock, true);
+        assert_eq!(keyboards.lights(), Lights { caps_lock: false, num_lock: false });
+        keyboards.set_key(second, KeyCode::Keypad8, true);
+        assert_eq!(next(&mut keyboards), Some((KeyCode::NumLock, true, None)));
+        assert_eq!(next(&mut keyboards), Some((KeyCode::Keypad8, true, None)));
     }
 
     #[test]

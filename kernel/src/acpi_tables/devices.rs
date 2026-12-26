@@ -1,4 +1,4 @@
-//! Finds PCI configuration space, the I/O APICs and the wiring of the keyboard's interrupt.
+//! Finds PCI configuration space, the I/O APICs and the wiring of the interrupts of old devices.
 
 use super::{
     AcpiTablesError, HEADER_SIZE, TableReader, madt_entries, open_tables, read_u16, read_u32,
@@ -28,6 +28,8 @@ const TRIGGER_MASK: u16 = 0b11 << 2;
 const TRIGGER_LEVEL: u16 = 0b11 << 2;
 
 const KEYBOARD_IRQ: u8 = 1;
+/// Of the second port of the PS/2 controller.
+const MOUSE_IRQ: u8 = 12;
 /// Of the first serial port.
 const SERIAL_IRQ: u8 = 4;
 
@@ -43,6 +45,7 @@ pub struct DeviceHardware {
     pub pci_segments: Vec<PciSegment>,
     pub io_apics: Vec<IoApicLocation>,
     pub keyboard_interrupt: LegacyInterrupt,
+    pub mouse_interrupt: LegacyInterrupt,
     pub serial_interrupt: LegacyInterrupt,
 }
 
@@ -81,6 +84,7 @@ pub fn find_device_hardware(
         pci_segments: mcfg.map_or(Vec::new(), |mcfg| read_segments(table_bytes(&mcfg))),
         io_apics: find_io_apics(table_bytes(&madt))?,
         keyboard_interrupt: find_legacy_interrupt(table_bytes(&madt), KEYBOARD_IRQ)?,
+        mouse_interrupt: find_legacy_interrupt(table_bytes(&madt), MOUSE_IRQ)?,
         serial_interrupt: find_legacy_interrupt(table_bytes(&madt), SERIAL_IRQ)?,
     })
 }

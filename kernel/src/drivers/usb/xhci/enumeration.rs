@@ -4,25 +4,25 @@ use super::contexts::{
     CONTROL_ENDPOINT, Place, context_number, control_context, interrupt_context, write_input,
 };
 use super::controller::{Controller, UsbError};
-use super::device::Device;
-use super::interrupt_pipe::{InterruptPipe, PipeState};
+use super::device::{Device, KeyboardLights};
+use super::interrupt_pipe::{InterruptPipe, PipeState, ReportSink};
 use super::registers::Speed;
-use super::trb::{CompletionCode, Setup, Trb};
+use super::trb::{CompletionCode, DEVICE_TO_HOST, Setup, Trb};
 use crate::drivers::dma::{OutOfDmaMemory, PAGE_SIZE};
-use crate::drivers::input::Keyboard;
+use crate::drivers::input::{self, Keyboard, Mouse};
 use crate::drivers::usb::descriptors::{
-    self, CONFIGURATION, CONFIGURATION_HEADER_SIZE, DEVICE, DEVICE_SIZE, DEVICE_START_SIZE,
-    DeviceIdentity, KeyboardInterface,
+    self, BootDevice, BootInterface, CONFIGURATION, CONFIGURATION_HEADER_SIZE, DEVICE, DEVICE_SIZE,
+    DEVICE_START_SIZE, DeviceIdentity,
 };
 use crate::log::{self, Level};
 use crate::{info, warning};
 use alloc::vec;
+use alloc::vec::Vec;
 use core::time::Duration;
 
 /// A device may take 2 ms to get used to its address.
 const ADDRESS_RECOVERY_TIME: Duration = Duration::from_millis(5);
 
-const DEVICE_TO_HOST: u8 = 0x80;
 const HOST_TO_DEVICE: u8 = 0x00;
 const HOST_TO_ENDPOINT: u8 = 0x02;
 /// Requests that only HID devices know.
@@ -30,12 +30,15 @@ const HOST_TO_HID_INTERFACE: u8 = 0x21;
 const CLEAR_FEATURE: u8 = 1;
 const GET_DESCRIPTOR: u8 = 6;
 const SET_CONFIGURATION: u8 = 9;
+const SET_REPORT: u8 = 0x09;
 const SET_IDLE: u8 = 0x0a;
 const SET_PROTOCOL: u8 = 0x0b;
 const ENDPOINT_HALT: u16 = 0;
 const BOOT_PROTOCOL: u16 = 0;
 /// Reports come only when something changes.
 const NO_REPEATS: u16 = 0;
+/// The report for the lights, which has no number.
+const OUTPUT_REPORT: u16 = 2 << 8;
 
 const MOST_PIPE_ERRORS: u32 = 5;
 const PAUSE_AFTER_ERROR: Duration = Duration::from_millis(20);
@@ -74,13 +77,11 @@ impl Controller {
         }
     }
 
-    /// Frees everything that a device had. Its keys are released first, because the controller can
-    /// take a while to answer.
+    /// Frees everything that a device had. Its keys and buttons are released first, because the
+    /// controller can take a while to answer.
     pub fn remove_device(&mut self, slot: u8) -> Result<(), UsbError> {
         let Some(device) = self.devices[usize::from(slot)].take() else { return Ok(()) };
-        if let Some(pipe) = &device.pipe {
-            pipe.keyboard.release_all();
-        }
+        device.pipes.iter().for_each(InterruptPipe::release_all);
         match self.execute("disabling a slot", Trb::disable_slot(slot)) {
             Ok(_) => {}
             // Its memory is lost then, but the controller may still use it.
@@ -114,9 +115,14 @@ impl Controller {
             .ok_or(UsbError::Device("the configuration descriptor is invalid"))?;
         let mut configuration = vec![0; length.min(PAGE_SIZE)];
         let length = self.read_descriptor(slot, CONFIGURATION, &mut configuration)?;
-        match descriptors::find_boot_keyboard(&configuration[..length]) {
-            Some(interface) => self.start_keyboard(slot, place, identity, interface),
-            None => {
+        let configuration = &configuration[..length];
+        let interfaces = descriptors::find_boot_interfaces(configuration);
+        match descriptors::configuration_value(configuration) {
+            Some(value) if !interfaces.is_empty() => {
+                self.configure(slot, place, value, &interfaces)?;
+                self.start_interfaces(slot, place, identity, &interfaces)
+            }
+            _ => {
                 let DeviceIdentity { vendor, product } = identity;
                 log::write_to_serial(
                     Level::Info,
@@ -135,7 +141,7 @@ impl Controller {
         let device = self.device(slot);
         let context = control_context(packet_size, device.control_ring.position());
         let input = &mut device.input_context;
-        write_input(input, context_size, place, CONTROL_ENDPOINT, context);
+        write_input(input, context_size, place, &[(CONTROL_ENDPOINT, context)]);
     }
 
     /// The start of the descriptor fits into the smallest packet, and says how large they can be.
@@ -164,58 +170,133 @@ impl Controller {
         self.read("reading a descriptor", slot, setup, answer)
     }
 
-    fn start_keyboard(
+    /// Gives every interface a pipe and selects the configuration.
+    fn configure(
         &mut self,
         slot: u8,
         place: Place,
-        identity: DeviceIdentity,
-        KeyboardInterface { configuration, interface, endpoint }: KeyboardInterface,
+        value: u8,
+        interfaces: &[BootInterface],
     ) -> Result<(), UsbError> {
-        let keyboard =
-            Keyboard::attach().ok_or(UsbError::Device("there are too many keyboards"))?;
-        let mut pipe = InterruptPipe::allocate(endpoint, self.layout.address_width, keyboard)?;
         let context_size = self.layout.context_size;
-        let context = interrupt_context(endpoint, place.speed, pipe.ring.position());
-        let number = context_number(endpoint);
-        pipe.fill();
+        let mut contexts = Vec::with_capacity(interfaces.len());
+        for BootInterface { kind, endpoint, .. } in interfaces {
+            let sink = match kind {
+                BootDevice::Keyboard => Keyboard::attach().map(ReportSink::Keyboard),
+                BootDevice::Mouse => Mouse::attach().map(ReportSink::Mouse),
+            };
+            let sink = sink.ok_or(UsbError::Device("there are too many keyboards or mice"))?;
+            let mut pipe = InterruptPipe::allocate(*endpoint, self.layout.address_width, sink)?;
+            let context = interrupt_context(*endpoint, place.speed, pipe.ring.position());
+            contexts.push((context_number(*endpoint), context));
+            pipe.fill();
+            // From here on the pipe goes away together with the device.
+            self.device(slot).pipes.push(pipe);
+        }
         let device = self.device(slot);
-        write_input(&mut device.input_context, context_size, place, number, context);
+        write_input(&mut device.input_context, context_size, place, &contexts);
         let input = device.input_context.physical_address(0);
-        // From here on the pipe goes away together with the device.
-        device.pipe = Some(pipe);
-        self.execute("setting up the endpoint", Trb::configure_endpoint(slot, input))?;
+        self.execute("setting up the endpoints", Trb::configure_endpoint(slot, input))?;
+        let select = Setup {
+            kind: HOST_TO_DEVICE,
+            request: SET_CONFIGURATION,
+            value: value.into(),
+            index: 0,
+        };
+        self.request("selecting the configuration", slot, select)
+    }
 
-        let to_device = |request, value| Setup { kind: HOST_TO_DEVICE, request, value, index: 0 };
-        let select = to_device(SET_CONFIGURATION, configuration.into());
-        self.request("selecting the configuration", slot, select)?;
+    /// Fails only if no interface works.
+    fn start_interfaces(
+        &mut self,
+        slot: u8,
+        place: Place,
+        DeviceIdentity { vendor, product }: DeviceIdentity,
+        interfaces: &[BootInterface],
+    ) -> Result<(), UsbError> {
+        let mut last_error = None;
+        let mut has_started = false;
+        for interface in interfaces {
+            let name = match interface.kind {
+                BootDevice::Keyboard => "keyboard",
+                BootDevice::Mouse => "mouse",
+            };
+            match self.start_interface(slot, interface) {
+                Ok(()) => {
+                    has_started = true;
+                    info!("USB {name} {vendor:04x}:{product:04x} at port {}", place.port);
+                }
+                Err(error @ (UsbError::Refused(..) | UsbError::Device(_))) => {
+                    last_error = Some(error);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        match last_error {
+            Some(error) if !has_started => Err(error),
+            Some(error) => {
+                warning!("USB port {}: a part of the device doesn't work: {error}", place.port);
+                Ok(())
+            }
+            None => Ok(()),
+        }
+    }
+
+    fn start_interface(&mut self, slot: u8, interface: &BootInterface) -> Result<(), UsbError> {
         let to_interface = |request, value| Setup {
             kind: HOST_TO_HID_INTERFACE,
             request,
             value,
-            index: interface.into(),
+            index: interface.number.into(),
         };
         let boot_protocol = to_interface(SET_PROTOCOL, BOOT_PROTOCOL);
         self.request("selecting the boot protocol", slot, boot_protocol)?;
         match self.request("turning off repeats", slot, to_interface(SET_IDLE, NO_REPEATS)) {
-            // Not every keyboard knows this request or answers it. Repeated reports change nothing.
+            // Not every device knows this request or answers it. Repeated reports change nothing.
             Ok(()) | Err(UsbError::Refused(..) | UsbError::Device(_)) => {}
             Err(error) => return Err(error),
         }
-        self.ring_doorbell(slot, number);
-        let DeviceIdentity { vendor, product } = identity;
-        info!("USB keyboard {vendor:04x}:{product:04x} at port {}", place.port);
+        if interface.kind == BootDevice::Keyboard {
+            let lights = KeyboardLights { interface: interface.number, shown: None };
+            self.device(slot).lights = Some(lights);
+        }
+        self.ring_doorbell(slot, context_number(interface.endpoint));
         Ok(())
     }
 
-    /// Makes the endpoint of a keyboard work again after an error, unless there were too many.
-    pub fn recover_keyboard(&mut self, slot: u8) -> Result<(), UsbError> {
+    /// Tells a keyboard what its lights should show. One that refuses isn't asked again.
+    pub fn show_lights(&mut self, slot: u8) -> Result<(), UsbError> {
+        let Some(KeyboardLights { interface, .. }) = self.device(slot).lights else {
+            return Ok(());
+        };
+        let wanted = input::lights();
+        self.device(slot).lights = Some(KeyboardLights { interface, shown: Some(wanted) });
+        let setup = Setup {
+            kind: HOST_TO_HID_INTERFACE,
+            request: SET_REPORT,
+            value: OUTPUT_REPORT,
+            index: interface.into(),
+        };
+        let report = u8::from(wanted.num_lock) | u8::from(wanted.caps_lock) << 1;
+        match self.write("setting the lights", slot, setup, &[report]) {
+            Err(error @ UsbError::Controller(_)) => Err(error),
+            Err(UsbError::Refused(..) | UsbError::Device(_)) => {
+                self.device(slot).lights = None;
+                Ok(())
+            }
+            Ok(()) | Err(UsbError::Unplugged) => Ok(()),
+        }
+    }
+
+    /// Makes an endpoint work again after an error, unless there were too many.
+    pub fn recover_pipe(&mut self, slot: u8, endpoint: u8) -> Result<(), UsbError> {
         let port = self.device(slot).place.port;
-        match self.restart_pipe(slot) {
+        match self.restart_pipe(slot, endpoint) {
             Ok(()) | Err(UsbError::Unplugged) => Ok(()),
             Err(error @ UsbError::Controller(_)) => Err(error),
             Err(error) => {
                 if self.port_status(port).is_connected() {
-                    warning!("USB port {port}: the keyboard has failed: {error}");
+                    warning!("USB port {port}: the device has failed: {error}");
                 }
                 self.give_up_port(port);
                 self.remove_device(slot)
@@ -223,20 +304,20 @@ impl Controller {
         }
     }
 
-    fn restart_pipe(&mut self, slot: u8) -> Result<(), UsbError> {
+    fn restart_pipe(&mut self, slot: u8, endpoint: u8) -> Result<(), UsbError> {
         // Errors are also what an unplugged device looks like at first.
         self.pause(PAUSE_AFTER_ERROR)?;
         let port = self.device(slot).place.port;
         if self.port(port).has_changed {
             return Ok(());
         }
-        let Some(pipe) = &self.device(slot).pipe else { return Ok(()) };
-        let (number, address) = (pipe.number, pipe.endpoint.address());
+        let Some(pipe) = self.device(slot).pipe(endpoint) else { return Ok(()) };
+        let address = pipe.endpoint.address();
         let PipeState::Halted(code) = pipe.state else { return Ok(()) };
         if pipe.errors_in_a_row > MOST_PIPE_ERRORS {
             return Err(UsbError::Refused("reading reports", code));
         }
-        self.restart_endpoint(slot, number)?;
+        self.restart_endpoint(slot, endpoint)?;
         if code == CompletionCode::STALL {
             let setup = Setup {
                 kind: HOST_TO_ENDPOINT,
@@ -246,10 +327,10 @@ impl Controller {
             };
             self.request("clearing a halt", slot, setup)?;
         }
-        if let Some(pipe) = &mut self.device(slot).pipe {
+        if let Some(pipe) = self.device(slot).pipe(endpoint) {
             pipe.fill();
         }
-        self.ring_doorbell(slot, number);
+        self.ring_doorbell(slot, endpoint);
         Ok(())
     }
 }

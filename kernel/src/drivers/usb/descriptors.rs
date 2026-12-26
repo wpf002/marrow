@@ -1,5 +1,7 @@
 //! What a device says about itself. None of it can be trusted.
 
+use alloc::vec::Vec;
+
 pub const DEVICE: u8 = 1;
 pub const CONFIGURATION: u8 = 2;
 const INTERFACE: u8 = 4;
@@ -12,8 +14,9 @@ pub const CONFIGURATION_HEADER_SIZE: usize = 9;
 const INTERFACE_SIZE: usize = 9;
 const ENDPOINT_SIZE: usize = 7;
 
-/// Class, subclass and protocol of a keyboard that has the boot protocol.
+/// Class, subclass and protocol of interfaces that have the boot protocol.
 const BOOT_KEYBOARD: [u8; 3] = [3, 1, 1];
+const BOOT_MOUSE: [u8; 3] = [3, 1, 2];
 
 const ENDPOINT_IN: u8 = 1 << 7;
 const ENDPOINT_NUMBER: u8 = 0x0f;
@@ -93,40 +96,64 @@ impl InterruptInEndpoint {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct KeyboardInterface {
-    /// The value that selects the configuration.
-    pub configuration: u8,
-    pub interface: u8,
+pub enum BootDevice {
+    Keyboard,
+    Mouse,
+}
+
+/// A part of a device that acts as a keyboard or a mouse and has the boot protocol.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BootInterface {
+    pub kind: BootDevice,
+    pub number: u8,
     pub endpoint: InterruptInEndpoint,
 }
 
-/// Finds the first keyboard with the boot protocol. The search ends at the first descriptor that
-/// doesn't fit.
-pub fn find_boot_keyboard(configuration: &[u8]) -> Option<KeyboardInterface> {
-    configuration_length(configuration)?;
+/// Finds the first keyboard and the first mouse with the boot protocol. The search ends at the first
+/// descriptor that doesn't fit.
+pub fn find_boot_interfaces(configuration: &[u8]) -> Vec<BootInterface> {
+    let mut found: Vec<BootInterface> = Vec::new();
+    if configuration_length(configuration).is_none() {
+        return found;
+    }
     let mut rest = configuration;
-    let mut keyboard = None;
+    let mut interface = None;
     while let Some(&length) = rest.first().filter(|length| **length >= 2) {
-        let (descriptor, next) = rest.split_at_checked(length.into())?;
+        let Some((descriptor, next)) = rest.split_at_checked(length.into()) else { break };
         rest = next;
         match descriptor[1] {
-            INTERFACE => {
-                keyboard = (descriptor.len() >= INTERFACE_SIZE
-                    && descriptor[3] == 0
-                    && descriptor[5..8] == BOOT_KEYBOARD)
-                    .then(|| descriptor[2]);
-            }
+            INTERFACE => interface = parse_boot_interface(descriptor),
             ENDPOINT => {
-                let endpoint = InterruptInEndpoint::parse(descriptor);
-                if let (Some(interface), Some(endpoint)) = (keyboard, endpoint) {
-                    let configuration = configuration[5];
-                    return Some(KeyboardInterface { configuration, interface, endpoint });
+                let Some((kind, number)) = interface else { continue };
+                let Some(endpoint) = InterruptInEndpoint::parse(descriptor) else { continue };
+                // An endpoint belongs to one interface only.
+                let is_free =
+                    |it: &BootInterface| it.kind != kind && it.endpoint.number != endpoint.number;
+                if found.iter().all(is_free) {
+                    found.push(BootInterface { kind, number, endpoint });
                 }
             }
             _ => {}
         }
     }
-    None
+    found
+}
+
+/// The value that selects a configuration, from its header.
+pub fn configuration_value(header: &[u8]) -> Option<u8> {
+    configuration_length(header).map(|_| header[5])
+}
+
+fn parse_boot_interface(descriptor: &[u8]) -> Option<(BootDevice, u8)> {
+    if descriptor.len() < INTERFACE_SIZE || descriptor[3] != 0 {
+        return None;
+    }
+    let kind = match [descriptor[5], descriptor[6], descriptor[7]] {
+        BOOT_KEYBOARD => BootDevice::Keyboard,
+        BOOT_MOUSE => BootDevice::Mouse,
+        _ => return None,
+    };
+    Some((kind, descriptor[2]))
 }
 
 fn word(bytes: &[u8], offset: usize) -> u16 {
@@ -143,33 +170,54 @@ mod tests {
     const HID: [u8; 9] = [9, 0x21, 0x11, 1, 0, 1, 0x22, 63, 0];
     const OUT: [u8; 7] = [7, 5, 0x02, 3, 8, 0, 10];
     const IN: [u8; 7] = [7, 5, 0x81, 3, 8, 0, 10];
+    const IN_2: [u8; 7] = [7, 5, 0x82, 3, 8, 0, 10];
 
     fn configuration(parts: &[&[u8]]) -> Vec<u8> {
         parts.concat()
     }
 
+    fn kinds(parts: &[&[u8]]) -> Vec<(BootDevice, u8)> {
+        let found = find_boot_interfaces(&configuration(parts));
+        found.into_iter().map(|interface| (interface.kind, interface.number)).collect()
+    }
+
     #[test]
-    fn the_keyboard_is_found_behind_other_interfaces() {
-        let bytes = configuration(&[&HEADER, &MOUSE, &HID, &IN, &KEYBOARD, &HID, &OUT, &IN]);
+    fn a_keyboard_and_a_mouse_are_found_in_one_device() {
+        let bytes = configuration(&[&HEADER, &MOUSE, &HID, &IN_2, &KEYBOARD, &HID, &OUT, &IN]);
         let endpoint =
             InterruptInEndpoint { number: 1, packet_size: 8, extra_packets: 0, interval: 10 };
-        let expected = KeyboardInterface { configuration: 7, interface: 1, endpoint };
-        assert_eq!(find_boot_keyboard(&bytes), Some(expected));
+        let mouse = BootInterface {
+            kind: BootDevice::Mouse,
+            number: 0,
+            endpoint: InterruptInEndpoint { number: 2, ..endpoint },
+        };
+        let keyboard = BootInterface { kind: BootDevice::Keyboard, number: 1, endpoint };
+        assert_eq!(find_boot_interfaces(&bytes), [mouse, keyboard]);
+        assert_eq!(configuration_value(&bytes), Some(7));
         assert_eq!(endpoint.address(), 0x81);
-        assert_eq!(find_boot_keyboard(&configuration(&[&HEADER, &MOUSE, &IN])), None);
+    }
+
+    #[test]
+    fn only_the_first_of_a_kind_counts_and_no_endpoint_twice() {
+        assert_eq!(kinds(&[&HEADER, &MOUSE, &IN, &KEYBOARD, &IN]), [(BootDevice::Mouse, 0)]);
+        assert_eq!(kinds(&[&HEADER, &MOUSE, &IN, &IN_2]), [(BootDevice::Mouse, 0)]);
+        let mut other_setting = MOUSE;
+        other_setting[3] = 1;
+        assert_eq!(kinds(&[&HEADER, &other_setting, &IN]), []);
     }
 
     #[test]
     fn broken_descriptors_end_the_search() {
         let good = configuration(&[&HEADER, &KEYBOARD, &HID, &IN]);
         for length in 0..good.len() {
-            assert_eq!(find_boot_keyboard(&good[..length]), None, "{length}");
+            assert_eq!(find_boot_interfaces(&good[..length]), [], "{length}");
         }
         for stop in [&[0, 0][..], &[1, 4], &[200, 0x21, 0]] {
-            assert_eq!(find_boot_keyboard(&configuration(&[&HEADER, &KEYBOARD, stop, &IN])), None);
+            assert_eq!(kinds(&[&HEADER, &KEYBOARD, stop, &IN]), []);
+            let before = kinds(&[&HEADER, &KEYBOARD, &IN, stop, &MOUSE, &IN_2]);
+            assert_eq!(before, [(BootDevice::Keyboard, 1)]);
         }
-        let short_interface = [5, 4, 1, 0, 2];
-        assert_eq!(find_boot_keyboard(&configuration(&[&HEADER, &short_interface, &IN])), None);
+        assert_eq!(kinds(&[&HEADER, &[5, 4, 1, 0, 2], &IN]), []);
     }
 
     #[test]
@@ -177,7 +225,7 @@ mod tests {
         for (offset, value) in [(2, 0x80), (2, 0x01), (3, 2), (4, 0)] {
             let mut endpoint = IN;
             endpoint[offset] = value;
-            assert_eq!(find_boot_keyboard(&configuration(&[&HEADER, &KEYBOARD, &endpoint])), None);
+            assert_eq!(kinds(&[&HEADER, &KEYBOARD, &endpoint]), []);
         }
         let mut endpoint = IN;
         [endpoint[4], endpoint[5]] = 0xffff_u16.to_le_bytes();

@@ -21,11 +21,12 @@ pub struct BackOff {
 }
 
 impl BackOff {
-    /// Comes before a device is set up or removed.
+    /// Comes before a device is set up or removed. `now` is when the port reported it.
     pub fn note_change(&mut self, now: Instant) {
         if self.quiet_since.is_some_and(|start| start + QUIET_TIME <= now) {
             self.losses = 0;
         }
+        self.quiet_since = None;
     }
 
     /// For a port that was found without a device.
@@ -100,6 +101,18 @@ mod tests {
                 assert_eq!(back_off.note_loss(at(1000 + quiet)), begins_to_rest);
             }
         }
+    }
+
+    #[test]
+    fn a_device_that_could_not_be_set_up_ends_the_quiet_time() {
+        let mut back_off = BackOff::default();
+        lose_four(&mut back_off);
+        back_off.note_empty(at(1000));
+        back_off.note_change(at(1100));
+        // Given up, and unplugged soon after.
+        back_off.note_empty(at(1290));
+        back_off.note_change(at(1310));
+        assert!(back_off.note_loss(at(1310)));
     }
 
     #[test]

@@ -97,11 +97,11 @@ mod kernel_drivers {
             }
         };
         attach_io_apics(&hardware.io_apics);
-        let keyboard_interrupt = hardware.keyboard_interrupt;
+        let ps2_interrupts = [hardware.keyboard_interrupt, hardware.mouse_interrupt];
         *SERIAL_INTERRUPT.lock() = Some(hardware.serial_interrupt);
         attach_pci_devices(hardware);
         // Comes after the USB controllers, whose firmware may have played a PS/2 keyboard until then.
-        ps2::init(keyboard_interrupt);
+        ps2::init(ps2_interrupts);
     }
 
     fn attach_pci_devices(hardware: DeviceHardware) {

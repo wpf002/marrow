@@ -137,6 +137,7 @@ pub struct Modifiers {
     pub right_super: bool,
     /// Changes with every press of the key.
     pub caps_lock: bool,
+    pub num_lock: bool,
 }
 
 impl Modifiers {
@@ -155,12 +156,33 @@ impl Modifiers {
     }
 }
 
+/// The key that this one stands for. A keypad has digits or other keys on it, which Num Lock and
+/// Shift select.
+pub fn effective_key(key: KeyCode, modifiers: Modifiers) -> KeyCode {
+    if modifiers.num_lock != modifiers.has_shift() {
+        return key;
+    }
+    match key {
+        KeyCode::Keypad0 => KeyCode::Insert,
+        KeyCode::Keypad1 => KeyCode::End,
+        KeyCode::Keypad2 => KeyCode::Down,
+        KeyCode::Keypad3 => KeyCode::PageDown,
+        KeyCode::Keypad4 => KeyCode::Left,
+        KeyCode::Keypad6 => KeyCode::Right,
+        KeyCode::Keypad7 => KeyCode::Home,
+        KeyCode::Keypad8 => KeyCode::Up,
+        KeyCode::Keypad9 => KeyCode::PageUp,
+        KeyCode::KeypadDecimal => KeyCode::Delete,
+        _ => key,
+    }
+}
+
 /// What a key types on a US keyboard.
 pub fn typed_character(key: KeyCode, modifiers: Modifiers) -> Option<char> {
     if modifiers.makes_commands() {
         return None;
     }
-    let (plain, shifted) = key.characters()?;
+    let (plain, shifted) = effective_key(key, modifiers).characters()?;
     let is_shifted = modifiers.has_shift() != (modifiers.caps_lock && plain.is_ascii_lowercase());
     Some(if is_shifted { shifted } else { plain })
 }
@@ -238,6 +260,7 @@ mod tests {
         left_super: false,
         right_super: false,
         caps_lock: false,
+        num_lock: false,
     };
 
     #[test]
@@ -264,6 +287,24 @@ mod tests {
         assert_eq!(typed_character(KeyCode::Digit2, both), Some('@'));
         assert_eq!(typed_character(KeyCode::Q, Modifiers { left_control: true, ..NONE }), None);
         assert_eq!(typed_character(KeyCode::F1, NONE), None);
+    }
+
+    #[test]
+    fn num_lock_and_shift_select_what_the_keypad_means() {
+        let locked = Modifiers { num_lock: true, ..NONE };
+        let shifted = Modifiers { left_shift: true, ..NONE };
+        let both = Modifiers { left_shift: true, ..locked };
+        for digits in [locked, shifted] {
+            assert_eq!(typed_character(KeyCode::Keypad4, digits), Some('4'));
+            assert_eq!(typed_character(KeyCode::KeypadDecimal, digits), Some('.'));
+        }
+        for other in [NONE, both] {
+            assert_eq!(effective_key(KeyCode::Keypad4, other), KeyCode::Left);
+            assert_eq!(effective_key(KeyCode::KeypadDecimal, other), KeyCode::Delete);
+            assert_eq!(typed_character(KeyCode::Keypad4, other), None);
+            assert_eq!(typed_character(KeyCode::KeypadAdd, other), Some('+'));
+            assert_eq!(effective_key(KeyCode::A, other), KeyCode::A);
+        }
     }
 
     #[test]

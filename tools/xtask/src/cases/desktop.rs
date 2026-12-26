@@ -151,6 +151,7 @@ fn first_boot(desktop: &mut Desktop) -> Result<(), String> {
 
     desktop.enter("yes | head -n 60; echo at the end")?;
     desktop.wait_for("at the end")?;
+    desktop.move_to(corner.0 - 300, corner.1 - 200)?;
     desktop.turn_wheel(-30)?;
     desktop.wait_for("5")?;
     desktop.turn_wheel(30)?;

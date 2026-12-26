@@ -1,5 +1,6 @@
 //! Input for the program that has the display.
 
+use super::keys::effective_key;
 use super::{KeyEvent, Modifiers};
 use abi::limits::INPUT_EVENTS;
 use abi::{InputKind, RawInputEvent, modifiers as bits};
@@ -83,6 +84,7 @@ pub fn modifier_bits(modifiers: Modifiers) -> u32 {
         (modifiers.left_alt || modifiers.right_alt, bits::ALT),
         (modifiers.left_super || modifiers.right_super, bits::SYSTEM),
         (modifiers.caps_lock, bits::CAPS_LOCK),
+        (modifiers.num_lock, bits::NUM_LOCK),
     ]
     .into_iter()
     .filter(|(is_set, _)| *is_set)
@@ -99,7 +101,7 @@ pub fn key_event(event: &KeyEvent, is_repeated: bool) -> RawInputEvent {
     let character = event.character.filter(|character| matches!(character, ' '..='~'));
     RawInputEvent {
         kind: kind as u32,
-        code: event.key as u32,
+        code: effective_key(event.key, event.modifiers) as u32,
         modifiers: modifier_bits(event.modifiers),
         character: character.map_or(0, u32::from),
         ..NO_EVENT
@@ -153,5 +155,12 @@ mod tests {
         assert_eq!(key_event(&key(KeyCode::Enter, true, Some('\n')), true).character, 0);
         assert_eq!(key_event(&key(KeyCode::Enter, true, None), true).kind, 2);
         assert_eq!(key_event(&key(KeyCode::Enter, false, None), true).kind, 3);
+        assert_eq!(key_event(&key(KeyCode::Keypad8, true, None), false).code, 0x60);
+        let locked = KeyEvent {
+            modifiers: Modifiers { num_lock: true, ..modifiers },
+            ..key(KeyCode::Keypad8, true, None)
+        };
+        let up = key_event(&locked, false);
+        assert_eq!((up.code, up.modifiers & bits::NUM_LOCK), (KeyCode::Up as u32, bits::NUM_LOCK));
     }
 }

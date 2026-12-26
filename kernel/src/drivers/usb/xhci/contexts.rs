@@ -50,20 +50,24 @@ pub fn interrupt_context(endpoint: InterruptInEndpoint, speed: Speed, ring: u64)
     [interval, kind, ring as u32, (ring >> 32) as u32, packet_size | per_interval << 16]
 }
 
-/// Fills `buffer` with an input context that tells the controller about the slot and one endpoint.
+/// Fills `buffer` with an input context that tells the controller about the slot and some endpoints,
+/// each with the number of its context.
 pub fn write_input(
     buffer: &mut DmaBuffer,
     context_size: usize,
     place: Place,
-    endpoint: u8,
-    endpoint_context: [u32; 5],
+    endpoints: &[(u8, [u32; 5])],
 ) {
     buffer.clear(0, buffer.byte_length());
     const ADDED: usize = 4;
-    buffer.write(ADDED, 1_u32 | 1 << endpoint);
+    let added = endpoints.iter().fold(1_u32, |added, (number, _)| added | 1 << number);
+    buffer.write(ADDED, added);
+    let last_endpoint = endpoints.iter().map(|(number, _)| *number).max().unwrap_or(0);
     // The input control context comes before the slot's.
-    write_context(buffer, context_size, place.slot_context(endpoint));
-    write_context(buffer, context_size * (1 + usize::from(endpoint)), endpoint_context);
+    write_context(buffer, context_size, place.slot_context(last_endpoint));
+    for (number, context) in endpoints {
+        write_context(buffer, context_size * (1 + usize::from(*number)), *context);
+    }
 }
 
 fn write_context(buffer: &mut DmaBuffer, offset: usize, words: [u32; 5]) {
@@ -81,16 +85,18 @@ mod tests {
         InterruptInEndpoint { number: 15, packet_size: 8, extra_packets: 2, interval: 10 };
 
     #[test]
-    fn an_input_context_has_the_slot_and_the_endpoint() {
+    fn an_input_context_has_the_slot_and_the_endpoints() {
         for context_size in [32, 64] {
             let mut buffer = DmaBuffer::allocate(PAGE_SIZE, AddressWidth::Bits64).unwrap();
             let place = Place { port: 5, speed: Speed::Low };
             let number = context_number(ENDPOINT);
             assert_eq!(number, 31);
             let context = interrupt_context(ENDPOINT, Speed::Low, 0x1_0000_2001);
-            write_input(&mut buffer, context_size, place, number, context);
+            let other = [1, 2, 3, 4, 5];
+            write_input(&mut buffer, context_size, place, &[(number, context), (3, other)]);
             let word = |offset| buffer.read::<u32>(offset);
-            assert_eq!((word(0), word(4)), (0, 1 << 31 | 1));
+            assert_eq!((word(0), word(4)), (0, 1 << 31 | 1 << 3 | 1));
+            assert_eq!(word(4 * context_size + 16), 5);
             assert_eq!((word(context_size), word(context_size + 4)), (31 << 27 | 2 << 20, 5 << 16));
             let endpoint = 32 * context_size;
             assert_eq!((word(endpoint), word(endpoint + 4)), (6 << 16, 8 << 16 | 7 << 3 | 3 << 1));

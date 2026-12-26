@@ -34,6 +34,7 @@ const IMMEDIATE_DATA: u32 = 1 << 6;
 /// For the data and status stages.
 const DIRECTION_IN: u32 = 1 << 16;
 const SETUP_WITHOUT_DATA: u32 = 0 << 16;
+const SETUP_WITH_DATA_OUT: u32 = 2 << 16;
 const SETUP_WITH_DATA_IN: u32 = 3 << 16;
 /// The event has data from a block instead of its address. No block here asks for that.
 const EVENT_DATA: u32 = 1 << 2;
@@ -62,6 +63,9 @@ pub struct Trb {
     /// Without the cycle bit.
     pub control: u32,
 }
+
+/// In [`Setup::kind`]: the device sends the data.
+pub const DEVICE_TO_HOST: u8 = 1 << 7;
 
 /// A request to a device's control endpoint.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,7 +122,7 @@ impl Trb {
         Self::command(SET_DEQUEUE_POINTER, position, details)
     }
 
-    /// The blocks of a request that reads `length` bytes to `buffer`, or that has no data.
+    /// The blocks of a request with `length` bytes of data at `buffer`, which can be none.
     pub fn control_transfer(setup: Setup, buffer: u64, length: u16) -> [Option<Self>; 3] {
         let [value_low, value_high] = setup.value.to_le_bytes();
         let [index_low, index_high] = setup.index.to_le_bytes();
@@ -134,7 +138,13 @@ impl Trb {
             length_high,
         ];
         let has_data = length != 0;
-        let stages = if has_data { SETUP_WITH_DATA_IN } else { SETUP_WITHOUT_DATA };
+        let is_answer = setup.kind & DEVICE_TO_HOST != 0;
+        let stages = match (has_data, is_answer) {
+            (false, _) => SETUP_WITHOUT_DATA,
+            (true, true) => SETUP_WITH_DATA_IN,
+            (true, false) => SETUP_WITH_DATA_OUT,
+        };
+        let data_direction = if is_answer { DIRECTION_IN } else { 0 };
         let setup_stage = Self {
             parameter: u64::from_le_bytes(bytes),
             status: bytes.len() as u32,
@@ -143,10 +153,10 @@ impl Trb {
         let data_stage = Self {
             parameter: buffer,
             status: length.into(),
-            control: DATA << TYPE_SHIFT | DIRECTION_IN | INTERRUPT_ON_SHORT_PACKET,
+            control: DATA << TYPE_SHIFT | data_direction | INTERRUPT_ON_SHORT_PACKET,
         };
         // Goes in the other direction than the data.
-        let status_direction = if has_data { 0 } else { DIRECTION_IN };
+        let status_direction = if has_data && is_answer { 0 } else { DIRECTION_IN };
         let status_stage = Self {
             parameter: 0,
             status: 0,
@@ -220,6 +230,15 @@ mod tests {
         assert_eq!((second.parameter, second.status), (0x5000, 18));
         assert_eq!(second.control, 3 << 10 | 1 << 16 | 1 << 2);
         assert_eq!(third.control, 4 << 10 | 1 << 5);
+    }
+
+    #[test]
+    fn data_can_go_to_the_device_too() {
+        let setup = Setup { kind: 0x21, request: 9, value: 0x0200, index: 0 };
+        let [first, second, third] = Trb::control_transfer(setup, 0x5000, 1).map(Option::unwrap);
+        assert_eq!(first.control, 2 << 10 | 1 << 6 | 2 << 16);
+        assert_eq!((second.status, second.control), (1, 3 << 10 | 1 << 2));
+        assert_eq!(third.control, 4 << 10 | 1 << 5 | 1 << 16);
     }
 
     #[test]

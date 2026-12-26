@@ -1,12 +1,12 @@
 //! The controller's thread: events, waiting, and what happens when the controller fails.
 
 use super::device::Device;
-use super::interrupt_pipe::PipeState;
 use super::ports::Port;
 use super::registers::{self, Layout, PortStatus};
 use super::start::Memory;
 use super::trb::{CompletionCode, Event, Trb};
 use crate::drivers::dma::before_handing_over;
+use crate::drivers::input;
 use crate::drivers::pci::{InterruptKind, PciDevice};
 use crate::drivers::registers::{MappedRegisters, Registers};
 use crate::drivers::wait::wait_for;
@@ -99,7 +99,7 @@ impl Controller {
         let address = self.pci.info().address;
         let Err(error) = self.start().and_then(|()| self.serve());
         warning!("USB controller at {address}: {error}");
-        // Releases all keys. The memory is never used again, because the controller may still
+        // Releases all keys and buttons. The memory is never used again, because the controller may still
         // write to it.
         self.devices.clear();
         self.registers.write_u32(self.layout.operational(registers::COMMAND), 0);
@@ -116,6 +116,7 @@ impl Controller {
         if !wait_for(START_TIME, || self.status() & registers::STATUS_HALTED == 0) {
             return Err(UsbError::Controller("it doesn't start"));
         }
+        input::watch_lights(self.line);
         self.power_ports()
     }
 
@@ -125,7 +126,9 @@ impl Controller {
             self.check_health()?;
             if !self.has_work() {
                 let events = &self.memory.events;
-                self.line.wait_until(self.time_to_wait(), || events.has_event());
+                self.line.wait_until(self.time_to_wait(), || {
+                    events.has_event() || self.slot_without_lights().is_some()
+                });
                 continue;
             }
             for port in 1..=self.layout.port_count {
@@ -134,9 +137,12 @@ impl Controller {
                 }
             }
             for slot in 1..=self.layout.slot_count {
-                if self.is_halted(slot) {
-                    self.recover_keyboard(slot)?;
+                if let Some(endpoint) = self.halted_endpoint(slot) {
+                    self.recover_pipe(slot, endpoint)?;
                 }
+            }
+            if let Some(slot) = self.slot_without_lights() {
+                self.show_lights(slot)?;
             }
         }
     }
@@ -150,12 +156,20 @@ impl Controller {
     fn has_work(&self) -> bool {
         let now = time::now();
         self.ports.iter().any(|port| port.needs_service(now))
-            || (1..=self.layout.slot_count).any(|slot| self.is_halted(slot))
+            || (1..=self.layout.slot_count).any(|slot| self.halted_endpoint(slot).is_some())
+            || self.slot_without_lights().is_some()
     }
 
-    fn is_halted(&self, slot: u8) -> bool {
-        let pipe = self.devices[usize::from(slot)].as_ref().and_then(|device| device.pipe.as_ref());
-        pipe.is_some_and(|pipe| matches!(pipe.state, PipeState::Halted(_)))
+    fn halted_endpoint(&self, slot: u8) -> Option<u8> {
+        self.devices[usize::from(slot)].as_ref()?.halted_endpoint()
+    }
+
+    /// A keyboard whose lights don't show what they should.
+    fn slot_without_lights(&self) -> Option<u8> {
+        let wanted = input::lights();
+        let needs_lights =
+            |device: &Option<Device>| device.as_ref().is_some_and(|it| it.needs_lights(wanted));
+        self.devices.iter().position(needs_lights).map(|slot| slot as u8)
     }
 
     fn status(&self) -> u32 {
@@ -240,7 +254,7 @@ impl Controller {
             }
             Event::PortChange { port } => {
                 if let Some(port) = self.ports.get_mut(usize::from(port).wrapping_sub(1)) {
-                    port.has_changed = true;
+                    port.note_event(time::now());
                 }
             }
             Event::Transfer { slot, endpoint, block, code, missing } => {
@@ -269,8 +283,7 @@ impl Controller {
             return;
         }
         let device = self.devices.get_mut(usize::from(slot)).and_then(Option::as_mut);
-        let pipe = device.and_then(|device| device.pipe.as_mut());
-        if let Some(pipe) = pipe.filter(|pipe| pipe.number == endpoint)
+        if let Some(pipe) = device.and_then(|device| device.pipe(endpoint))
             && pipe.handle(block, code, missing)
         {
             self.ring_doorbell(slot, endpoint);

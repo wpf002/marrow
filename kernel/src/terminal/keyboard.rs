@@ -1,6 +1,6 @@
 //! What the keys of a keyboard mean to a terminal.
 
-use crate::drivers::input::keys::typed_character;
+use crate::drivers::input::keys::{effective_key, typed_character};
 use crate::drivers::input::{KeyCode, KeyEvent, Modifiers};
 use terminal::Key;
 
@@ -17,7 +17,7 @@ pub fn key_for(event: &KeyEvent) -> Option<Key> {
     if modifiers.makes_commands() {
         return None;
     }
-    match key {
+    match effective_key(key, modifiers) {
         KeyCode::Left => Some(Key::Left),
         KeyCode::Right => Some(Key::Right),
         KeyCode::Up => Some(Key::Up),
@@ -57,6 +57,8 @@ mod tests {
         assert_eq!(press(KeyCode::Backspace, none), Some(Key::Backspace));
         assert_eq!(press(KeyCode::Home, none), Some(Key::Home));
         assert_eq!(press(KeyCode::Delete, shift), Some(Key::Delete));
+        assert_eq!(press(KeyCode::Keypad7, none), Some(Key::Home));
+        assert_eq!(press(KeyCode::Keypad7, shift), Some(Key::Character(b'7')));
         for unused in [KeyCode::Escape, KeyCode::Tab, KeyCode::F1, KeyCode::LeftShift] {
             assert_eq!(press(unused, none), None, "{unused:?}");
         }

@@ -68,6 +68,18 @@ impl Controller {
         Ok(received)
     }
 
+    /// Sends a request with a few bytes of data.
+    pub fn write(
+        &mut self,
+        what: &'static str,
+        slot: u8,
+        setup: Setup,
+        data: &[u8],
+    ) -> Result<(), UsbError> {
+        self.device(slot).data.copy_from(0, data);
+        self.transfer(what, slot, setup, data.len() as u16).map(drop)
+    }
+
     fn transfer(
         &mut self,
         what: &'static str,
@@ -129,9 +141,9 @@ impl Controller {
     /// Makes a stopped endpoint go on behind everything in its ring.
     fn skip_ring(&mut self, slot: u8, endpoint: u8) -> Result<(), UsbError> {
         let device = self.device(slot);
-        let position = match &device.pipe {
-            Some(pipe) if pipe.number == endpoint => pipe.ring.position(),
-            _ => device.control_ring.position(),
+        let position = match device.pipe(endpoint) {
+            Some(pipe) => pipe.ring.position(),
+            None => device.control_ring.position(),
         };
         let command = Trb::set_dequeue_pointer(slot, endpoint, position);
         self.execute("moving an endpoint", command).map(drop)
