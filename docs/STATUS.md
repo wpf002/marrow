@@ -31,12 +31,12 @@ Last updated: 2026-12-26
 | One process has one thread | Not planned before a program needs more |
 | The loader's page tables stay marked as loader memory and are never reused | Not planned. They take well under 1 MiB |
 | Page tables that become empty when a stack is unmapped are kept for the next one | Not planned. Their number is bounded by the stack range |
-| Heap allocation time grows with the number of free blocks, and the heap never shrinks | M9, if the measured load needs it |
+| The kernel's heap never shrinks, and the time of an allocation grows with the number of free blocks | Not planned. With 12 windows open, and in the tests that open and close connections, an allocation looked at 7 free blocks at most |
 | The `panic-without-stack` case can't tell which fault came first, because that one has no output. It checks only the second | Not planned |
 | A machine whose firmware leaves the local APIC in x2APIC mode stops with an error | M11 |
 | A machine without the ACPI power management timer stops with an error, because the clock has no other reference | M11 |
 | `task::exit` runs no destructors, so memory owned by values on the thread's stack is lost | Not planned. Returning from the entry function drops them |
-| Keyboards behind a USB hub, a dock or a monitor aren't found, nor those that lack the boot protocol | M9, with the USB mouse |
+| Keyboards and mice behind a USB hub, a dock or a monitor aren't found, nor devices without the boot protocol, such as tablets and most touchpads | M11. Hubs need split transactions, and the others a parser for report descriptors. Which of them the test laptop has decides what comes first. Built-in keyboards and touchpads mostly also answer as PS/2 |
 | The only physical network card with a driver is the Intel 82574L. Laptops mostly have Intel I219, I225 or I226, or Realtek chips, and Wi-Fi. None of those works | M11, for the chip of the test laptop |
 | Disks behind Intel RST, VMD or another RAID mode aren't found. The firmware must be set to AHCI or NVMe | M11, in `docs/HARDWARE.md` |
 | Disks can't be added while the system runs. A SATA drive that is away for more than a second while a request needs it is given up until the next boot | Not planned |
@@ -47,29 +47,24 @@ Last updated: 2026-12-26
 | A mount checks the trees but not the contents of directories and files. Damage there shows when they are read | Not planned. The installer and `xtask` can check a whole volume |
 | If the commit that runs every 5 seconds is the first to get `WritesLost`, only the log says so. The changes stay in memory and are written again, so a later `Sync` that returns `Ok` is right | Not planned |
 | A system started from a USB stick has no root volume, because there is no driver for USB storage | M11 |
-| Any program can replace the files in `/bin`, also `init` and the shell, because files have no owners. If `init` is damaged, the kernel says so on the screen and there is no shell | M9, with the login |
-| Within a session every program can end every other one except the shell | M9, with the login |
 | Programs have no environment variables, and the shell has no wildcards, functions or job control | Not planned. The grammar refuses `*`, `(` and backquotes, so they can be added later |
 | There is no command to shut down. `sync` and closing the machine is safe | M10, with shutting down |
-| Ctrl+C has no effect if it arrives when the first commands of a pipeline have ended and the shell hasn't started the next one yet. Pressing it again works | M9 |
-| A program that loses the foreground while a line is typed for it, and later reads again before anybody else does, goes on with that line | M9 |
-| No test makes a pipe fail in the middle of a pipeline. The command after it then gets an empty input | M9 |
 | If the serial port stops taking data, the kernel waits for up to 100,000 reads of its status with preemption off. That takes about 3 ms in QEMU and may take 100 ms on real hardware. It happens once for each stall | M11 |
 | Only the first partition with MarrowFS is tried. If its mount fails, there is no root | M10 |
 | An xHCI controller that fails for good isn't started again, so its keyboards stay dead until the next boot | M11, if it happens |
-| The count of a USB port that keeps losing its devices can start anew too early, if the driver was busy with another port for 300 ms or after a set-up was given up. The pauses then begin at 250 ms again | M9, with the USB mouse |
 | Only the first network card is used | Not planned before a machine needs two |
-| Any program can change the network configuration, use every port except 68 and send to every address, because there are no users | M9, with the login |
 | A connection whose other end vanishes without a word stays open while neither side sends, because there is no keep-alive. `SetTimeout` lets a program give up | Not planned |
-| There are 64 connections for the whole system, and one program can use them all | M9, with the login |
 | TCP has no window scaling, no selective acknowledgements and no timestamps, so a connection moves at most 32 KiB in each round trip | Not planned before a real link needs more |
 | No IPv6, no fragments, no DNS over TCP, no multicast | Not planned |
 | There is no TLS, so nothing that programs send is secret or signed | Not planned |
-| After an outage of the link, a transfer of 200 kB took about 5 s of virtual time in a host test. Why it isn't faster hasn't been traced | M9 |
-| No keyboard LEDs and no key repeat. The keypad always gives digits | M9 |
 | All SATA drives spin up at the same time | Not planned |
 | PCI devices whose BARs the firmware left without an address are skipped | M11 |
 | `crates/diskimage` handles 512-byte sectors only | M10 |
+| A user can fill the disk, because there are no quotas | Not planned before two people share a machine |
+| Within one user every program can read, change and end everything else of that user | Not planned. It is the model: a user is the boundary |
+| The desktop has one screen size, that of the firmware's mode at the start, and one screen | M11 |
+| There is no clipboard, no scroll bar to drag, and no way to change the colours or the keyboard layout | Not planned |
+| The viewer of the file browser opens no file larger than 128 KiB, and says so | Not planned |
 
 Unverified:
 
@@ -94,7 +89,9 @@ Unverified:
 - A panic while the scheduler's lock is held has no automated case. It was run by hand once from a thread and once from a tick, and both reports were complete.
 - `bootstrap.sh` upgrading a real old QEMU. Only its version check was run.
 - Nothing has run on physical hardware. That includes the PIC delays and a CPU without SMEP, SMAP or UMIP, which was only emulated.
-- A framebuffer above 4 GiB, and RGB pixel order or padded stride in a real boot.
+- A framebuffer above 4 GiB, and RGB pixel order in a real boot. A stride that differs from the width runs in QEMU only by using a part of the screen, because no display of QEMU has one.
+- Mice and keyboard lights on real hardware, and one USB device that is a keyboard and a mouse at once. QEMU has none with the boot protocol for both, so only the parser of the descriptors is tested with one.
+- Ctrl+C between two stages of a pipeline in a running system. The moment can't be hit on purpose, so unit tests of the process table cover it.
 - A panic in the middle of drawing to the screen. The test covers a panic while the log lock is held.
 - A third fault, during the report of a second. It should halt without output.
 - The error paths of `memory::init` in a boot. The checks on the memory map are unit tested.
@@ -194,3 +191,19 @@ Unverified:
 | 2026-12-26 | An address that is being asked for keeps its place in the ARP table | If it lost its place to the next one, more than 32 of them would push each other out and ask without end |
 | 2026-12-26 | Packets of closed sockets share one part of the queue | A new socket can't inherit the errors or use up the share of the one before it |
 | 2026-12-26 | The new process itself logs the start of `init`, before its program runs | A program that ends at once could be logged before its own start |
+| 2026-12-26 | The compositor, window manager and login screen are one user program. The kernel knows no windows | A fault in it ends one program, and `init` starts it again. The kernel only checks rectangles, copies pixels and hands over input |
+| 2026-12-26 | The kernel copies to the framebuffer, and no program maps it | Stride and pixel format stay in one place, a panic can always draw, and there are no half-drawn frames of a program that was ended |
+| 2026-12-26 | One channel is one window, and the desktop gives it to the program at the start | There are no window numbers that a program could guess |
+| 2026-12-26 | The desktop maps the surfaces of programs for reading only, and takes only pixels from them | A program can change its surface at any time, and every value is a valid pixel |
+| 2026-12-26 | Users are numbers, with rights for the owner and for all others. No groups | It covers what the tasks of a laptop need, and each check is one line |
+| 2026-12-26 | Programs with `RUNS_AS_OWNER` are `/bin/admin` and `/bin/user` only | Everything else that needs the system goes through them, with a password |
+| 2026-12-26 | Argon2id with 19 MiB, 2 passes and 1 lane | A setting that OWASP recommends. It takes about a second in QEMU and far less on a real CPU |
+| 2026-12-26 | Failures are counted on the disk before the password is checked | Neither a restart nor ending the check early saves an attempt |
+| 2026-12-26 | Volumes from before M9 mount, belong to the system, and get version 2 with their first commit | Files stay readable, no user can change what nobody owned, and an older kernel refuses the volume and doesn't lose the owners |
+| 2026-12-26 | A machine without a screen boots and uses the serial port. Without a mouse all of the desktop works with the keyboard | Both are tested. If the desktop fails three times, the login takes over the screen as text |
+| 2026-12-26 | `/system/startup` with the word `shell` starts a shell of the system and no login | The cases from before M9 go on unchanged. Only the system can write the file, and no image has it |
+| 2026-12-26 | Shared memory counts for the account that was logged in, also under `admin` | Otherwise a user could take the machine's memory through a program that runs as the system |
+| 2026-12-26 | Ctrl+C spares the process that a terminal was made for, as it spares the shell | It ends with its window instead |
+| 2026-12-26 | Num Lock is on after the start | Keypads gave digits before, and laptops without one ignore it |
+| 2026-12-26 | A window that takes no messages loses pointer movement first, and is told a new size only after it has drawn the last one | The desktop never waits for a program, and fast resizing doesn't fill the queue |
+| 2026-12-26 | After an outage of the link a transfer goes on within about 40 ms. The 5 s that were seen in M8 were those of the test's own clock | The host test now allows 1 s instead of 10 |

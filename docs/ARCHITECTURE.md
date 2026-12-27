@@ -6,11 +6,11 @@ This describes the intended design. [STATUS.md](STATUS.md) says which parts exis
 
 1. UEFI firmware starts `\EFI\BOOT\BOOTX64.EFI`, built from `boot/` for `x86_64-unknown-uefi`.
 2. The loader reads `\marrow\kernel.elf` from the partition it was started from and validates the ELF headers.
-3. It selects a GOP framebuffer mode and records the framebuffer address, stride and pixel format.
+3. It selects a GOP framebuffer mode and records the framebuffer address, stride and pixel format. If there is no screen, or its mode can't be drawn to, it says so and goes on without one.
 4. It builds new page tables, exits boot services, collects the final memory map, loads CR3 and jumps to the kernel.
 5. The kernel receives a pointer to `BootInfo`, a `#[repr(C)]` struct defined in `crates/bootinfo`. A magic value and version are checked before any other field is read.
 6. The kernel loads its own GDT, TSS and IDT, then its own page tables. The loader's tables also cover holes and device memory, so they serve only until then.
-7. It finds the local APIC through ACPI, calibrates its timer and the clock, and starts the scheduler. The boot code goes on as the thread `main`. It starts the drivers. A device that is missing or fails is reported and left out. It mounts the root filesystem, runs `/bin/hello` from it in user mode and waits for it, for at most 10 seconds. If the filesystem or that program fails, the kernel logs a warning and goes on. Without a root filesystem it runs the copy of `hello` in its own image. If that or anything else but a driver fails, it logs the reason and stops.
+7. It finds the local APIC through ACPI, calibrates its timer and the clock, and starts the scheduler. The boot code goes on as the thread `main`. It starts the drivers. A device that is missing or fails is reported and left out. It mounts the root filesystem, and starts `/bin/init` from it as [First process](#first-process) says. If the filesystem fails, the kernel logs a warning and goes on. If anything else but a driver fails, it logs the reason and stops.
 
 ## Virtual memory
 
@@ -70,7 +70,7 @@ The legacy PIC is remapped and masked. The local APIC is used through its regist
 
 Interrupt handlers run on the kernel stack of the interrupted thread with interrupts masked, and never log. For a device they only wake the threads that wait for its `InterruptLine`, and those do the work.
 
-PCI devices send their interrupts as MSI-X or MSI messages. PCI's shared interrupt pins aren't used: a driver whose device has no messages polls, by waiting for its line with a short timeout. The I/O APIC is used for the keyboard interrupt only.
+PCI devices send their interrupts as MSI-X or MSI messages. PCI's shared interrupt pins aren't used: a driver whose device has no messages polls, by waiting for its line with a short timeout. The I/O APIC is used for the interrupts of the PS/2 keyboard and mouse only.
 
 A page fault or debug exception from user mode arrives on an IST stack, but handling it can block. The entry code therefore first moves the frame to the kernel stack of the thread. Every entry clears the direction and alignment check flags, because the second one suspends SMAP and may be set by a program or by an interrupted copy of user memory.
 
@@ -105,7 +105,7 @@ A process is one thread with an address space of its own. `crates/abi` holds the
 
 - There are at most 64 processes, and 16 children for each. The kernel keeps nothing on its heap for a process, and gives processes no memory from the last 1024 free frames. Only the kernel stacks of their threads, 8 pages each and about 512 in total, may come from those. A program that comes from a file is on the heap while it is loaded.
 - Process ids are never reused. A parent waits for each child once. Children that have ended go with their parent. `init` adopts the running ones and has to wait for them. Without `init` they free themselves.
-- The last 8 entries of the process table can only be used by `init` and the programs that it started itself, so the user's shell can still start something when a program has filled the rest.
+- The last 8 entries of the process table can only be used by `init` and the programs that it started itself, and a user who isn't the system can have 48 processes. So a login can still start something when a program has filled the rest.
 - Everything a process had is free again when the wait for it returns: frames, page tables, kernel stack and table entry.
 - User frames are cleared before a program can see them.
 - Programs may use x87, MMX, SSE and SSE2. The state is saved with `FXSAVE` and restored with `FXRSTOR` at every switch, never lazily. AVX is off.
@@ -116,7 +116,7 @@ An exception in user mode ends the process with a line such as `[info] process 3
 
 #### Descriptors
 
-A descriptor names a file or directory, a terminal, one end of a pipe, or a socket. By convention 0 is the standard input, 1 the standard output and 2 the standard error. `Start` names the three descriptors of the caller that the child gets in these places. A child gets no others, so no end of a pipe can stay open by accident. After `Spawn` and `SpawnFile` a program has none.
+A descriptor names a file or directory, a terminal or the side of its window, one end of a pipe or a channel, a shared memory object, the display, or a socket. By convention 0 is the standard input, 1 the standard output and 2 the standard error. `Start` names the three descriptors of the caller that the child gets in these places. A child gets no others, so no end of a pipe can stay open by accident. After `Spawn` and `SpawnFile` a program has none.
 
 Open files are in one table of the kernel. A descriptor points to an entry there, so a child shares the position with its parent, and commands of a script that write to one file follow each other. An entry is free again when the last descriptor is closed.
 
@@ -124,9 +124,9 @@ A pipe holds 16 KiB. Reading waits for data and writing waits for room, both asl
 
 #### Groups, sessions and ending processes
 
-- A group is what the user starts with one command: all processes of a pipeline, and what they start. A session is a process that `init` started, with everything below it. Both stay the same for an adopted process.
-- `Terminate` lets a process end itself and all processes of its session except the first one, which is the shell. `init` can end every other process. Nobody can end `init`. There are no users yet, so within a session nothing is protected.
-- When the first process of a session ends, the kernel ends the rest of the session with the status `Terminated`. Nobody but `init` could end it later.
+- A group is what the user starts with one command: all processes of a pipeline, and what they start. A session is what one login started, see [Sessions](#sessions). Both stay the same for an adopted process.
+- `Terminate` lets a process end itself and all processes of its user. The system can end all others too, except `init`.
+- When the first process of a session ends, the kernel ends the rest of the session with the status `Terminated`.
 - A process that is to end runs no further instruction in user mode. It ends in the kernel on its way back to user mode. Sleeping, and waiting for a child, a pipe or a terminal, are cut short. Waiting for the disk isn't, because that always ends. What a process had is freed the same way, however it ends.
 - A process that is to end can't start another one, so ending a session or group reaches all of it. After Ctrl+C the parent can't add processes to that group either, and `Start` gives `Interrupted`.
 
@@ -140,9 +140,11 @@ After the kernel has logged `boot complete`, it starts `/bin/init` from the root
 
 The terminal is a device of the kernel that takes keys and shows text. The shell knows it only as a descriptor. Besides the one of the machine there can be terminals whose keys come from a window and whose text goes there, with the same line editor.
 
-- Keys come from every keyboard and from the serial port. Text goes to the screen and to the serial port. Characters that aren't printable ASCII, a line feed or a tab are shown as `?`, so programs can't send control sequences.
+- Keys come from the serial port and, while no desktop has the screen, from every keyboard. Text goes to the screen and to the serial port. Characters that aren't printable ASCII, a line feed or a tab are shown as `?`, so programs can't send control sequences.
 - `Read` gives at most one line, once Enter is pressed. A line has up to 1024 characters. Ctrl+D on an empty line gives 0 bytes, which means the end of the input.
-- The line is edited while a program reads. What is typed before that is kept and shown then, so it never mixes with the output of the program before. The keys are Left, Right, Home, End, Backspace, Delete, Ctrl+A, Ctrl+E, Ctrl+U and Ctrl+K. The line takes up one row. A longer one scrolls sideways within 80 columns.
+- The line is edited while a program reads. What is typed before that is kept and shown then, so it never mixes with the output of the program before. The keys are Left, Right, Home, End, Backspace, Delete, Ctrl+A, Ctrl+E, Ctrl+U and Ctrl+K. The line takes up one row. A longer one scrolls sideways within the columns of the terminal. When a window changes its size, the line is drawn again, in a row of its own if it no longer fits.
+- An unfinished line is dropped when another group gets the foreground. Its reader learns that at once.
+- `ReadSecret` shows nothing of the line, keeps it out of the history, and wipes it once it has been read.
 - `ReadLine` also offers Up and Down for earlier lines. Only the shell uses it, so the input of other programs isn't in its history.
 - `crates/terminal` holds the line editor, the history and the decoder for the escape sequences of a serial terminal. It has no access to hardware and is tested on the host.
 - One group has the terminal in the foreground. Others can write, but a read gives `NotPermitted`. `Start` can put the child's group there if the caller or the child has the terminal as a descriptor, so Ctrl+C also ends a command whose three streams are files. The foreground goes back to the caller's group once nobody outside the group waits for a running process of it. What a command leaves behind then runs on in the background, together with all groups that got the foreground from it.
@@ -237,12 +239,16 @@ What a device says is untrusted. Indexes, lengths, ids and offsets are read once
 
 A device that fails while its driver sets it up is reported as a `[warning]`, cut off from memory and left out. The boot goes on.
 
-#### Keyboards
+#### Keyboards and mice
 
 All keyboards give one stream of `KeyEvent`s: a key code, whether it was pressed or released, the modifiers, and the character on the US layout. A key counts as down until every keyboard has released it. Unplugging a keyboard releases its keys. Up to 256 events wait for a reader.
 
-- PS/2: the driver looks for the controller even if the ACPI tables say that there is none, discards what the firmware left in it, and tests the controller and its first port. The controller translates to scan code set 1. Interrupts come through the I/O APIC. If they can't be routed there, or until the first one arrives, the driver polls.
-- USB: the xHCI driver has one thread for each controller, which runs commands, watches the ports and sets up devices one after another. It drives keyboards with the boot protocol at the controller's own ports, and leaves all other devices alone. A device's memory is freed once the controller has confirmed that its slot is disabled.
+- A key that is held repeats after a pause, and starts again with each new key. The kernel does this for all keyboards alike, and what a keyboard repeats by itself changes nothing.
+- Caps Lock, Num Lock and Scroll Lock count for all keyboards, and all show the same lights. Num Lock is on after the start. While it is off, the keypad gives arrows, Home, End, Page Up, Page Down, Insert and Delete.
+- All mice move one pointer. A button counts as down until every mouse has released it, and unplugging a mouse releases its buttons. Movement that nobody has read yet is added up.
+
+- PS/2: the driver looks for the controller even if the ACPI tables say that there is none, discards what the firmware left in it, and tests the controller and both ports. The controller translates to scan code set 1. A mouse at the second port is asked for its wheel. One that is out of step is set up again. Interrupts come through the I/O APIC. If they can't be routed there, or until the first one arrives, the driver polls.
+- USB: the xHCI driver has one thread for each controller, which runs commands, watches the ports and sets up devices one after another. It drives keyboards and mice with the boot protocol at the controller's own ports, also if one device has both, and leaves all others alone. The wheel is read where the report has a fourth byte for it. A device's memory is freed once the controller has confirmed that its slot is disabled.
 
 #### Disks
 
@@ -352,7 +358,7 @@ The cache has 64 names. An entry lasts as long as the shortest lifetime in the a
 - A connection, a listener or a datagram socket is a descriptor. A child gets it like any other, and it closes with the last reference. `Read`, `Write` and `Close` work on connections as on pipes. The end of the peer's data reads as 0.
 - `Connect`, `Accept`, `Resolve`, `ReceiveFrom`, `Read` and `Write` wait asleep. `SetTimeout` limits the waits on a socket, for everybody who shares it. A process that is ended stops waiting at once.
 - `Connect` returns a descriptor only when the connection is open. If it fails or is interrupted, nothing is left.
-- Every program can use all ports except 68 and can change the configuration, because there are no users yet.
+- Every program can use all ports except 68. Only the system can change the configuration. One user can have 48 of the 64 connections. Beyond that a new one takes the place of the oldest half-open one, or is refused.
 
 ### Storage
 
@@ -384,7 +390,7 @@ All numbers are little-endian, and all bytes without a meaning are zero. A block
 
 | Superblock | Bytes |
 |---|---|
-| Magic `MarrowFS`, version 1, block size | 0, 8 and 12 |
+| Magic `MarrowFS`, version 1 or 2, block size | 0, 8 and 12 |
 | Number of blocks, generation, volume id | 16, 24 and 32 to 47 |
 | Pointer to the inode table, height of its tree | 48 to 63, 64 |
 | Number of inodes in the table, a multiple of 32 | 72 |
@@ -392,9 +398,11 @@ All numbers are little-endian, and all bytes without a meaning are zero. A block
 
 A pointer has 16 bytes: the block number, the CRC-32 of the block, and four zero bytes. A pointer of zeros stands for blocks that were never written and read as zeros. Files, directories and the inode table are trees. With height 0 the pointer leads to the only data block. Each level above has blocks of 256 pointers, up to height 4.
 
-An inode has 128 bytes: the kind (0 free, 1 file, 2 directory), the height of its tree, the size at byte 8, the pointer at 16, and at 32 the inode of the parent, for directories only. Inode 0 is never used, and inode 1 is the root directory, which is its own parent.
+An inode has 128 bytes: the kind (0 free, 1 file, 2 directory), the height of its tree, the size at byte 8, the pointer at 16, and at 32 the inode of the parent, for directories only. Version 2 adds the owner at 40, the mode at 44, and at 46 a byte that says whether it has an owner. Inode 0 is never used, and inode 1 is the root directory, which is its own parent.
 
 A directory is an array of entries of 128 bytes: the inode at byte 0, the length of the name at 8, the kind at 9, and the name from 16 on. A free entry is all zeros. Entries never move, so a listing continues where it stopped even if the directory changes meanwhile.
+
+Volumes from before M9 have version 1 and no owners. They mount as they are. What has no owner belongs to the system and can be read and run, but not changed, by everybody else. The first commit writes a superblock of version 2, which older kernels refuse. The inodes get their owners only when they are changed. A loss of power during that commit leaves the volume as it was.
 
 The disk has no list of free blocks. A mount walks all trees down to the pointers of the data blocks and marks what they use. This also finds blocks with two owners and pointers that lead outside. It reads one block for each MiB of file data, at most. If the walk fails, the volume is mounted read-only, and what is intact can still be read.
 
@@ -407,7 +415,7 @@ The disk has no list of free blocks. A mount walks all trees down to the pointer
 | Entries in a directory | 131072. Finding a name takes time proportional to their number |
 | Cache | 4 MiB, allocated at the mount |
 
-The last 64 free blocks are kept for removing files, because that needs new blocks before it frees old ones. There are no hard or symbolic links, owners, permissions or times. The kernel has no calendar yet.
+The last 64 free blocks are kept for removing files, because that needs new blocks before it frees old ones. There are no hard or symbolic links, and no times. The kernel has no calendar yet.
 
 #### In the kernel
 
@@ -455,6 +463,8 @@ All give 0 if everything worked, 1 if something failed, and 2 for wrong options,
 
 | Command | Does |
 |---|---|
+| `access [-m MODE] [-o USER] PATH…` | Changes the mode, such as `rwxr-x`, or the owner of files. [Users and permissions](#users-and-permissions) says who may |
+| `admin COMMAND [ARGUMENT…]` | Runs a command as the system, after the password of an administrator |
 | `cat [FILE…]` | Copies files to the output. Like `grep`, `head` and `hexdump`, refuses a file that is its output |
 | `connect [-r] [-w SECONDS] HOST PORT` | Opens a TCP connection, sends its input and prints what arrives, until both have ended. `-r`: sends nothing. `-w`: time limit for opening, 30 seconds without it |
 | `cp [-r] SOURCE… TARGET` | Copies files, and with `-r` directories. Into `TARGET` if that is a directory. Refuses a source that would replace what an earlier one has written |
@@ -465,12 +475,12 @@ All give 0 if everything worked, 1 if something failed, and 2 for wrong options,
 | `hexdump [FILE…]` | Prints bytes as hexadecimal numbers and text |
 | `kill ID…` | Ends processes |
 | `lookup NAME…` | Prints the addresses of names |
-| `ls [-l] [PATH…]` | Lists names in the order of their bytes. `-l`: kind and size too |
+| `ls [-l] [PATH…]` | Lists names in the order of their bytes. `-l`: kind, mode, owner and size too |
 | `mkdir [-p] PATH…` | Makes directories. `-p`: also those above, and none is an error |
 | `mv SOURCE… TARGET` | Moves or renames, with the same rule for several sources |
 | `network [off \| dhcp \| static ADDRESS/LENGTH [GATEWAY [SERVER…]]]` | Shows or sets the network configuration |
 | `ping [-c COUNT] [-i SECONDS] [-w SECONDS] HOST` | Sends echo requests, 4 without `-c`. Status 1 if nothing came back |
-| `ps` | Lists processes |
+| `ps` | Lists processes with their users |
 | `pwd` | Prints the current directory |
 | `rm [-f] [-r] PATH…` | Removes files, and with `-r` directories. `-f`: a missing one is no error |
 | `serve [-a ADDRESS] PORT` | Accepts one TCP connection and goes on like `connect` |
@@ -478,6 +488,7 @@ All give 0 if everything worked, 1 if something failed, and 2 for wrong options,
 | `sleep SECONDS` | Waits. Takes fractions |
 | `sort [-n] [-r] [-u] [FILE…]` | Sorts lines by their bytes, or with `-n` by the number at their start |
 | `sync` | Makes all changes safe from a loss of power |
+| `user [list \| add NAME \| remove NAME \| password [NAME]]` | Lists, adds and removes accounts, or changes a password |
 | `wc [-c] [-l] [-w] [FILE…]` | Counts lines, words and bytes |
 | `yes [TEXT]` | Prints a line until it is ended |
 
@@ -557,6 +568,8 @@ A case can expect a fault. The guest first logs the address it is about to use. 
 Every fault case gets an NMI from the host after the report, which must change nothing. Up to four cases run at once. Those that measure time run alone afterwards, with tolerances for a host that stops the virtual CPU.
 
 A supervisor process owns each headless QEMU and stops it when `xtask` ends, also by SIGKILL. QEMU stops by itself if the supervisor is killed.
+
+The `desktop-*` cases press keys and move the mouse over QMP, and read the text of the screen by comparing it with the glyphs of the font at every position. They find windows by their title bars. A case that needs a stride that differs from the width runs with the guest tests, whose kernel can use a part of the screen only, because no display of QEMU has such a stride.
 
 Logic that doesn't touch hardware builds on the host, in `no_std` crates or in the kernel crate itself, and is unit tested there. `crates/paging`, which builds page tables, is shared by the loader and the kernel.
 

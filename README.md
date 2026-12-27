@@ -27,7 +27,7 @@ cd marrow
 |---|---|
 | `make build` | Compile the loader and the kernel in release mode |
 | `make iso` | Build, then write the disk image `build/marrow.img` |
-| `make run` | Build the image and boot it in a QEMU window with the serial console on stdio. Files that the guest writes are kept, except in `/bin`, which gets the programs of the image |
+| `make run` | Build the image and boot it in a QEMU window with the serial console on stdio. Files and accounts are kept, except in `/bin`, which gets the programs of the image |
 | `make reset-disk` | Delete the disk of `make run`, so the next one starts afresh |
 | `make test` | Run the host unit tests, then boot the released and the guest test image in headless QEMU and check serial output and screen |
 | `make guest-test-iso` | Build the kernel with its built-in tests and write `build/marrow-guest-tests.img` |
@@ -40,18 +40,48 @@ cd marrow
 
 `make test` leaves the serial log and the screenshot of each QEMU test in `build/test/<case>/`, and the images of the disks that the test used.
 
-`make run` starts a machine with a PS/2 keyboard, a network card and the image on a SATA disk. The card is on a network that QEMU makes, from which the machine can reach the host and the internet.
+`make run` starts a machine with a PS/2 keyboard and mouse, a network card and the image on a SATA disk. The card is on a network that QEMU makes, from which the machine can reach the host and the internet.
+
+## Using the Desktop
+
+`make run` ends its boot at the login screen in the QEMU window. Click into the window to give it the mouse. Ctrl+Option+G gives it back.
+
+The first boot asks for a user name and a password for the first account, which is an administrator. No account and no password come with the image. A name has lower case letters, digits, `-` and `_`, and a password at least 8 characters. After that the screen asks for both at each login. Each wrong password after the second makes the next answer slower, up to 30 seconds.
+
+The panel at the bottom opens **Terminal** and **Files**, shows the open windows and logs out. Logging out ends everything that you started.
+
+| Keys | Effect |
+|---|---|
+| Ctrl+Escape, or the system key | Go to the panel, then Left, Right and Enter |
+| Alt+Tab, Alt+Shift+Tab | Next or previous window |
+| Alt+F4, Alt+F10 | Close or maximize the window |
+| Alt+F7, Alt+F8 | Move or resize it with the arrows. Enter keeps the change, Escape takes it back |
+| Shift+Page Up, Shift+Page Down | Scroll back in Terminal |
+| Enter, Backspace | Open what is selected in Files, or go up |
+| F2, F5, F6, F7, Delete | Rename, copy, move, new folder and delete in Files |
+| Ctrl+R | Read the folder again in Files |
+
+Each user has a folder `/home/NAME` that nobody else can open. In Terminal:
+
+| Command | Effect |
+|---|---|
+| `user add NAME` | Make another account. Asks for the password of an administrator first |
+| `user`, `user remove NAME`, `user password` | List the accounts, remove one, or change your own password |
+| `admin COMMAND` | Run one command as the system, such as `admin network off`, after your password |
+| `access -m rwxr-x PATH` | Set what the owner and all others may do with a file: read, write and run |
+
+To forget all accounts and files of `make run`, run `make reset-disk`.
 
 ## Using the Shell
 
-`make run` ends its boot at the prompt `/$ ` of the shell, both in the QEMU window and in the terminal that ran `make`. Type in either one. Close the QEMU window to stop the machine, because Ctrl+C in the terminal goes to MarrowOS. Run `sync` first to be sure that the last changes are on the disk. The system also writes them every 5 seconds.
+Terminal runs the shell. The terminal that ran `make` shows a login of its own on the serial port, which leads to the same shell without the desktop. Close the QEMU window to stop the machine, because Ctrl+C in that terminal goes to MarrowOS. Run `sync` first to be sure that the last changes are on the disk. The system also writes them every 5 seconds.
 
 `help` lists the programs, and `help ls` shows the options of one. For example:
 
 ```text
-/$ mkdir notes
-/$ echo 'milk and bread' > notes/list
-/$ cat notes/list | grep milk | wc -l
+/home/ada$ mkdir notes
+/home/ada$ echo 'milk and bread' > notes/list
+/home/ada$ cat notes/list | grep milk | wc -l
 1
 ```
 
@@ -59,7 +89,7 @@ cd marrow
 |---|---|
 | Up, Down | Earlier and later commands |
 | Ctrl+C | End the running command |
-| Ctrl+D | End of the input. At an empty prompt it ends the shell, and `init` starts a new one |
+| Ctrl+D | End of the input. At an empty prompt it ends the shell, and its window or its login with it |
 | Ctrl+\\ | End everything that was started from this shell |
 
 `sh file` runs a script. [The architecture document](docs/ARCHITECTURE.md) describes the grammar, the programs with their options and the exit statuses.
@@ -71,8 +101,8 @@ The system gets an address by DHCP while the shell is already there. In `make ru
 | Command | Effect |
 |---|---|
 | `network` | Show the address, the lease and the counts of frames and sockets |
-| `network static 10.0.2.20/24 10.0.2.2 10.0.2.3` | Set the address, the gateway and a name server by hand |
-| `network dhcp`, `network off` | Ask for an address again, or give it up |
+| `admin network static 10.0.2.20/24 10.0.2.2 10.0.2.3` | Set the address, the gateway and a name server by hand |
+| `admin network dhcp`, `admin network off` | Ask for an address again, or give it up |
 | `ping 10.0.2.2` | Ask a machine for answers |
 | `lookup example.com` | Print the addresses of a name |
 | `connect HOST PORT` | Send the input over a TCP connection and print what comes back. `-r` sends nothing |
@@ -87,7 +117,7 @@ nc -l 127.0.0.1 7000 < README.md
 and this in the shell:
 
 ```text
-/$ connect -r 10.0.2.2 7000 > readme
+/home/ada$ connect -r 10.0.2.2 7000 > readme
 ```
 
 To reach a server in the system from the host, start it with a port of the host that leads there. The port is open to the host itself only.
@@ -134,7 +164,7 @@ Boot from the stick through the computer's UEFI boot menu with Secure Boot turne
 | `kernel/` | Kernel |
 | `crates/` | `no_std` libraries shared between components |
 | `user/` | The runtime for user programs, `hello`, and the programs of the guest tests |
-| `programs/` | `init`, the shell and the utilities |
+| `programs/` | `init`, the login and accounts, the desktop with its programs, the shell and the utilities |
 | `tools/` | Host-side image builder and QEMU test runner |
 | `docs/` | Architecture, roadmap and status |
 
